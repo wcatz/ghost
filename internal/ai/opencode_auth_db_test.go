@@ -39,7 +39,7 @@ func writeV2AuthDB(t *testing.T, path string) {
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
-			db.Close()
+			_ = db.Close()
 			t.Fatalf("source db exec %q: %v", s, err)
 		}
 	}
@@ -56,12 +56,12 @@ func readDestTables(t *testing.T, path string) []string {
 	if err != nil {
 		t.Fatalf("open seeded db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
 	if err != nil {
 		t.Fatalf("list seeded tables: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var tables []string
 	for rows.Next() {
 		var name string
@@ -82,7 +82,7 @@ func readDestScalar(t *testing.T, path, query string) string {
 	if err != nil {
 		t.Fatalf("open seeded db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	var v string
 	if err := db.QueryRow(query).Scan(&v); err != nil {
 		t.Fatalf("query %q: %v", query, err)
@@ -292,6 +292,74 @@ func TestConfigureOpenCodeIsolationRefusesStrayDBWithoutAuthFile(t *testing.T) {
 	}
 }
 
+// TestConfigureOpenCodeIsolationSeedsAutoIncrementSequence pins the carried
+// sqlite_sequence state: a table declared AUTOINCREMENT already has its
+// counter row in the child, and sqlite_sequence has no unique constraint, so
+// seeding must UPDATE the existing row rather than INSERT a duplicate. A
+// duplicate row would leave the child's next id off by the source's high
+// watermark.
+func TestConfigureOpenCodeIsolationSeedsAutoIncrementSequence(t *testing.T) {
+	sourceRoot := t.TempDir()
+	opencodeDir := filepath.Join(sourceRoot, "opencode")
+	if err := os.MkdirAll(opencodeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(opencodeDir, "opencode.db"))
+	if err != nil {
+		t.Fatalf("create source db: %v", err)
+	}
+	stmts := []string{
+		`CREATE TABLE credential (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT, key TEXT)`,
+		`INSERT INTO credential (provider, key) VALUES ('opencode-go', 'sentinel-credential-key')`,
+		`INSERT INTO credential (provider, key) VALUES ('other', 'other-key')`,
+		`DELETE FROM credential WHERE provider = 'other'`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			_ = db.Close()
+			t.Fatalf("source db exec %q: %v", s, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close source db: %v", err)
+	}
+
+	dir := t.TempDir()
+	cmd := &exec.Cmd{Dir: dir, Env: []string{
+		"XDG_DATA_HOME=" + sourceRoot,
+		"HOME=" + filepath.Join(sourceRoot, "home"),
+		"OPENCODE_API_KEY=",
+	}}
+	if err := configureOpenCodeIsolation(cmd, openCodeAskConfig); err != nil {
+		t.Fatalf("configureOpenCodeIsolation: %v", err)
+	}
+	seeded := filepath.Join(dir, "opencode-data", "opencode", "opencode.db")
+
+	// One counter row for the carried table, carrying the source's value.
+	db2, err := sql.Open("sqlite", "file:"+seeded+"?mode=ro")
+	if err != nil {
+		t.Fatalf("open seeded db: %v", err)
+	}
+	defer func() { _ = db2.Close() }()
+	var count int
+	if err := db2.QueryRow(`SELECT COUNT(*) FROM sqlite_sequence WHERE name = 'credential'`).Scan(&count); err != nil {
+		t.Fatalf("count seeded sequence rows: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("sqlite_sequence rows for credential = %d, want exactly 1 (no duplicate from seeding)", count)
+	}
+	var seq int64
+	if err := db2.QueryRow(`SELECT seq FROM sqlite_sequence WHERE name = 'credential'`).Scan(&seq); err != nil {
+		t.Fatalf("read seeded sequence: %v", err)
+	}
+	if seq != 2 {
+		t.Errorf("seeded sequence for credential = %d, want 2 (the source's AUTOINCREMENT high watermark)", seq)
+	}
+	if got := readDestScalar(t, seeded, `SELECT key FROM credential WHERE provider='opencode-go'`); got != "sentinel-credential-key" {
+		t.Errorf("seeded credential key = %q, want the source row", got)
+	}
+}
+
 // TestConfigureOpenCodeIsolationIgnoresSessionOnlyDB pins the V1 shape: a
 // database with no auth tables (only the session store) seeds nothing, so the
 // child creates its own store as before.
@@ -306,7 +374,7 @@ func TestConfigureOpenCodeIsolationIgnoresSessionOnlyDB(t *testing.T) {
 		t.Fatalf("create session-only db: %v", err)
 	}
 	if _, err := db.Exec(`CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT)`); err != nil {
-		db.Close()
+		_ = db.Close()
 		t.Fatalf("create session table: %v", err)
 	}
 	if err := db.Close(); err != nil {
