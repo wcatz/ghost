@@ -1,0 +1,328 @@
+package ai
+
+import (
+	"database/sql"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"sort"
+	"testing"
+
+	_ "modernc.org/sqlite"
+)
+
+// writeV2AuthDB creates a fake OpenCode v2 store at path with the four auth
+// tables plus session-side tables whose rows must never cross into the
+// isolated child. The schema is deliberately minimal: the seeder is
+// schema-agnostic, so any shape proves the boundary.
+func writeV2AuthDB(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("create source auth db: %v", err)
+	}
+	stmts := []string{
+		`CREATE TABLE credential (provider TEXT PRIMARY KEY, key TEXT NOT NULL, kind TEXT)`,
+		`INSERT INTO credential VALUES ('opencode-go', 'sentinel-credential-key', 'api')`,
+		`CREATE TABLE account (id TEXT PRIMARY KEY, data TEXT)`,
+		`INSERT INTO account VALUES ('account-1', 'sentinel-account')`,
+		`CREATE TABLE account_state (id TEXT PRIMARY KEY, data TEXT)`,
+		`INSERT INTO account_state VALUES ('state-1', 'sentinel-state')`,
+		`CREATE TABLE control_account (id TEXT PRIMARY KEY, data TEXT)`,
+		`INSERT INTO control_account VALUES ('ctl-1', 'sentinel-control')`,
+		`CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, data TEXT)`,
+		`INSERT INTO session VALUES ('ses-user', '[user session]', 'session-body-must-not-cross')`,
+		`CREATE TABLE message (id TEXT PRIMARY KEY, data TEXT)`,
+		`INSERT INTO message VALUES ('msg-1', 'message-body-must-not-cross')`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			db.Close()
+			t.Fatalf("source db exec %q: %v", s, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close source auth db: %v", err)
+	}
+}
+
+// readDestTables lists every table name in a database file (excluding sqlite
+// internals), sorted.
+func readDestTables(t *testing.T, path string) []string {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatalf("open seeded db: %v", err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	if err != nil {
+		t.Fatalf("list seeded tables: %v", err)
+	}
+	defer rows.Close()
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan table name: %v", err)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate tables: %v", err)
+	}
+	return tables
+}
+
+func readDestScalar(t *testing.T, path, query string) string {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatalf("open seeded db: %v", err)
+	}
+	defer db.Close()
+	var v string
+	if err := db.QueryRow(query).Scan(&v); err != nil {
+		t.Fatalf("query %q: %v", query, err)
+	}
+	return v
+}
+
+// TestConfigureOpenCodeIsolationSeedsV2AuthDB pins the issue #1976 boundary:
+// an opencode v2 login lives in opencode.db (credential/account tables), so
+// the isolated child is seeded with exactly those tables and the session
+// store never follows. The source database is read read-only.
+func TestConfigureOpenCodeIsolationSeedsV2AuthDB(t *testing.T) {
+	sourceRoot := t.TempDir()
+	opencodeDir := filepath.Join(sourceRoot, "opencode")
+	if err := os.MkdirAll(opencodeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sourceDB := filepath.Join(opencodeDir, "opencode.db")
+	writeV2AuthDB(t, sourceDB)
+	before, err := os.ReadFile(sourceDB)
+	if err != nil {
+		t.Fatalf("read source db before: %v", err)
+	}
+
+	dir := t.TempDir()
+	cmd := &exec.Cmd{Dir: dir, Env: []string{
+		"XDG_DATA_HOME=" + sourceRoot,
+		"HOME=" + filepath.Join(sourceRoot, "home"),
+		"OPENCODE_API_KEY=",
+	}}
+	if err := configureOpenCodeIsolation(cmd, openCodeAskConfig); err != nil {
+		t.Fatalf("configureOpenCodeIsolation: %v", err)
+	}
+	seeded := filepath.Join(dir, "opencode-data", "opencode", "opencode.db")
+	if _, err := os.Stat(seeded); err != nil {
+		t.Fatalf("seeded child opencode.db missing: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(seeded)
+		if err != nil {
+			t.Fatalf("stat seeded db: %v", err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("seeded db mode = %o, want 600", info.Mode().Perm())
+		}
+	}
+	// Exactly the four auth tables crossed the boundary; the session store
+	// (session/message) did not.
+	want := []string{"account", "account_state", "control_account", "credential"}
+	sort.Strings(want)
+	if got := readDestTables(t, seeded); !reflect.DeepEqual(got, want) {
+		t.Errorf("seeded tables = %v, want exactly %v", got, want)
+	}
+	if got := readDestScalar(t, seeded, `SELECT key FROM credential WHERE provider='opencode-go'`); got != "sentinel-credential-key" {
+		t.Errorf("seeded credential key = %q, want the source row", got)
+	}
+	if got := readDestScalar(t, seeded, `SELECT data FROM account WHERE id='account-1'`); got != "sentinel-account" {
+		t.Errorf("seeded account data = %q, want the source row", got)
+	}
+	if got := readDestScalar(t, seeded, `SELECT data FROM account_state WHERE id='state-1'`); got != "sentinel-state" {
+		t.Errorf("seeded account_state data = %q, want the source row", got)
+	}
+	if got := readDestScalar(t, seeded, `SELECT data FROM control_account WHERE id='ctl-1'`); got != "sentinel-control" {
+		t.Errorf("seeded control_account data = %q, want the source row", got)
+	}
+	after, err := os.ReadFile(sourceDB)
+	if err != nil {
+		t.Fatalf("read source db after: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Error("source opencode.db changed while seeding; the source must be read read-only")
+	}
+	// No auth.json was invented for a database-only login.
+	if _, err := os.Stat(filepath.Join(dir, "opencode-data", "opencode", "auth.json")); !os.IsNotExist(err) {
+		t.Errorf("auth.json must not be synthesised from the v2 database (stat err=%v)", err)
+	}
+}
+
+// TestConfigureOpenCodeIsolationCarriesAuthFileAndDB pins that carrying the
+// database does not regress the file login: when both an auth.json and a v2
+// database are present, both reach the isolated child byte for byte / row
+// for row.
+func TestConfigureOpenCodeIsolationCarriesAuthFileAndDB(t *testing.T) {
+	sourceRoot := t.TempDir()
+	opencodeDir := filepath.Join(sourceRoot, "opencode")
+	if err := os.MkdirAll(opencodeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	auth := []byte(`{"opencode":{"type":"api","key":"test-only"}}`)
+	if err := os.WriteFile(filepath.Join(opencodeDir, "auth.json"), auth, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeV2AuthDB(t, filepath.Join(opencodeDir, "opencode.db"))
+
+	dir := t.TempDir()
+	cmd := &exec.Cmd{Dir: dir, Env: []string{
+		"XDG_DATA_HOME=" + sourceRoot,
+		"HOME=" + filepath.Join(sourceRoot, "home"),
+		"OPENCODE_API_KEY=",
+	}}
+	if err := configureOpenCodeIsolation(cmd, openCodeAskConfig); err != nil {
+		t.Fatalf("configureOpenCodeIsolation: %v", err)
+	}
+	gotAuth, err := os.ReadFile(filepath.Join(dir, "opencode-data", "opencode", "auth.json"))
+	if err != nil {
+		t.Fatalf("isolated auth file missing: %v", err)
+	}
+	if string(gotAuth) != string(auth) {
+		t.Fatalf("isolated auth file = %q, want seeded auth", gotAuth)
+	}
+	seeded := filepath.Join(dir, "opencode-data", "opencode", "opencode.db")
+	if got := readDestScalar(t, seeded, `SELECT key FROM credential WHERE provider='opencode-go'`); got != "sentinel-credential-key" {
+		t.Errorf("seeded credential key = %q, want the source row", got)
+	}
+}
+
+// TestConfigureOpenCodeIsolationSkipsDBWhenAPIKeySet pins that an exported
+// OPENCODE_API_KEY still short-circuits every file/database carry: the child
+// authenticates from the variable and needs neither.
+func TestConfigureOpenCodeIsolationSkipsDBWhenAPIKeySet(t *testing.T) {
+	sourceRoot := t.TempDir()
+	opencodeDir := filepath.Join(sourceRoot, "opencode")
+	if err := os.MkdirAll(opencodeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeV2AuthDB(t, filepath.Join(opencodeDir, "opencode.db"))
+
+	dir := t.TempDir()
+	cmd := &exec.Cmd{Dir: dir, Env: []string{
+		"XDG_DATA_HOME=" + sourceRoot,
+		"HOME=" + filepath.Join(sourceRoot, "home"),
+		"OPENCODE_API_KEY=opencode-key",
+	}}
+	if err := configureOpenCodeIsolation(cmd, openCodeAskConfig); err != nil {
+		t.Fatalf("configureOpenCodeIsolation: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "opencode-data", "opencode", "opencode.db")); !os.IsNotExist(err) {
+		t.Errorf("child opencode.db must not be seeded when OPENCODE_API_KEY is set (stat err=%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "opencode-data", "opencode", "auth.json")); !os.IsNotExist(err) {
+		t.Errorf("child auth.json must not be carried when OPENCODE_API_KEY is set (stat err=%v)", err)
+	}
+}
+
+// TestConfigureOpenCodeIsolationIgnoresStrayDBWhenAuthFilePresent pins the
+// failure policy: a file at the database path that is not a database must
+// not fail a call that already carries a working auth.json. Such a file can
+// be left by another process (the version probe in the session-store test
+// writes one), and the v1 file login stays valid regardless of it.
+func TestConfigureOpenCodeIsolationIgnoresStrayDBWhenAuthFilePresent(t *testing.T) {
+	sourceRoot := t.TempDir()
+	opencodeDir := filepath.Join(sourceRoot, "opencode")
+	if err := os.MkdirAll(opencodeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	auth := []byte(`{"opencode":{"type":"api","key":"test-only"}}`)
+	if err := os.WriteFile(filepath.Join(opencodeDir, "auth.json"), auth, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(opencodeDir, "opencode.db"), []byte("not a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	cmd := &exec.Cmd{Dir: dir, Env: []string{
+		"XDG_DATA_HOME=" + sourceRoot,
+		"HOME=" + filepath.Join(sourceRoot, "home"),
+		"OPENCODE_API_KEY=",
+	}}
+	if err := configureOpenCodeIsolation(cmd, openCodeAskConfig); err != nil {
+		t.Fatalf("configureOpenCodeIsolation with a stray db: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "opencode-data", "opencode", "auth.json"))
+	if err != nil {
+		t.Fatalf("isolated auth file missing: %v", err)
+	}
+	if string(got) != string(auth) {
+		t.Fatalf("isolated auth file = %q, want seeded auth", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "opencode-data", "opencode", "opencode.db")); !os.IsNotExist(err) {
+		t.Errorf("a stray non-database file must not be seeded (stat err=%v)", err)
+	}
+}
+
+// TestConfigureOpenCodeIsolationRefusesStrayDBWithoutAuthFile is the other
+// half of the failure policy: with no auth.json the database is the only
+// login, so an unreadable one fails the call now — with a clear error —
+// rather than letting the child fail later as a no-route model.
+func TestConfigureOpenCodeIsolationRefusesStrayDBWithoutAuthFile(t *testing.T) {
+	sourceRoot := t.TempDir()
+	opencodeDir := filepath.Join(sourceRoot, "opencode")
+	if err := os.MkdirAll(opencodeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(opencodeDir, "opencode.db"), []byte("not a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	cmd := &exec.Cmd{Dir: dir, Env: []string{
+		"XDG_DATA_HOME=" + sourceRoot,
+		"HOME=" + filepath.Join(sourceRoot, "home"),
+		"OPENCODE_API_KEY=",
+	}}
+	if err := configureOpenCodeIsolation(cmd, openCodeAskConfig); err == nil {
+		t.Fatal("configureOpenCodeIsolation succeeded with only a non-database file at the database path")
+	}
+}
+
+// TestConfigureOpenCodeIsolationIgnoresSessionOnlyDB pins the V1 shape: a
+// database with no auth tables (only the session store) seeds nothing, so the
+// child creates its own store as before.
+func TestConfigureOpenCodeIsolationIgnoresSessionOnlyDB(t *testing.T) {
+	sourceRoot := t.TempDir()
+	opencodeDir := filepath.Join(sourceRoot, "opencode")
+	if err := os.MkdirAll(opencodeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(opencodeDir, "opencode.db"))
+	if err != nil {
+		t.Fatalf("create session-only db: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT)`); err != nil {
+		db.Close()
+		t.Fatalf("create session table: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close session-only db: %v", err)
+	}
+
+	dir := t.TempDir()
+	cmd := &exec.Cmd{Dir: dir, Env: []string{
+		"XDG_DATA_HOME=" + sourceRoot,
+		"HOME=" + filepath.Join(sourceRoot, "home"),
+		"OPENCODE_API_KEY=",
+	}}
+	if err := configureOpenCodeIsolation(cmd, openCodeAskConfig); err != nil {
+		t.Fatalf("configureOpenCodeIsolation: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "opencode-data", "opencode", "opencode.db")); !os.IsNotExist(err) {
+		t.Errorf("child opencode.db must not be seeded from a session-only database (stat err=%v)", err)
+	}
+}

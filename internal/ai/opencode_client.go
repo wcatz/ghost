@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wcatz/ghost/internal/memory"
+	_ "modernc.org/sqlite"
 )
 
 type OpenCodeClient struct {
@@ -244,26 +247,42 @@ func copyOpenCodeAuth(env []string, dataDir string) error {
 	if harnessEnvValue(env, "OPENCODE_API_KEY") != "" {
 		return nil
 	}
-	source := openCodeAuthSource(env)
-	if source == "" {
-		return nil
-	}
-	contents, err := os.ReadFile(source)
-	if err != nil {
-		return fmt.Errorf("read opencode auth file: %w", err)
-	}
 	authDir := filepath.Join(dataDir, "opencode")
-	if err := os.MkdirAll(authDir, 0o700); err != nil {
-		return fmt.Errorf("create opencode auth directory: %w", err)
+	haveAuthFile := false
+	if source := openCodeAuthSource(env); source != "" {
+		contents, err := os.ReadFile(source)
+		if err != nil {
+			return fmt.Errorf("read opencode auth file: %w", err)
+		}
+		if err := os.MkdirAll(authDir, 0o700); err != nil {
+			return fmt.Errorf("create opencode auth directory: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(authDir, "auth.json"), contents, 0o600); err != nil {
+			return fmt.Errorf("copy opencode auth file: %w", err)
+		}
+		haveAuthFile = true
 	}
-	if err := os.WriteFile(filepath.Join(authDir, "auth.json"), contents, 0o600); err != nil {
-		return fmt.Errorf("copy opencode auth file: %w", err)
+	if source := openCodeDBSource(env); source != "" {
+		if err := seedOpenCodeAuthDB(source, filepath.Join(authDir, "opencode.db")); err != nil {
+			// A file login already reaches the child, so a database that
+			// cannot be read (a stray file the probe of another tool left
+			// at this path, a corrupt store) must not fail a call that
+			// can still authenticate. Without it the database is the
+			// only login and its failure is the call's failure, said
+			// now rather than surfacing as a no-route model error.
+			if !haveAuthFile {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
-func openCodeAuthSource(env []string) string {
-	var candidates []string
+// openCodeDataDirCandidates lists every directory an OpenCode install may
+// keep its own data in, in the order the file login was always discovered:
+// the XDG data home, then the home-relative roots, then the Windows roots.
+func openCodeDataDirCandidates(env []string) []string {
+	var dirs []string
 	seen := make(map[string]bool)
 	add := func(parts ...string) {
 		if len(parts) == 0 || parts[0] == "" {
@@ -272,31 +291,323 @@ func openCodeAuthSource(env []string) string {
 		path := filepath.Join(parts...)
 		if !seen[path] {
 			seen[path] = true
-			candidates = append(candidates, path)
+			dirs = append(dirs, path)
 		}
 	}
 
 	if dataHome := harnessEnvValue(env, "XDG_DATA_HOME"); dataHome != "" {
-		add(dataHome, "opencode", "auth.json")
+		add(dataHome, "opencode")
 	}
 	for _, homeKey := range []string{"HOME", "USERPROFILE"} {
 		if home := harnessEnvValue(env, homeKey); home != "" {
-			add(home, ".local", "share", "opencode", "auth.json")
-			add(home, ".config", "opencode", "auth.json")
-			add(home, "Library", "Application Support", "opencode", "auth.json")
+			add(home, ".local", "share", "opencode")
+			add(home, ".config", "opencode")
+			add(home, "Library", "Application Support", "opencode")
 		}
 	}
 	for _, dataKey := range []string{"LOCALAPPDATA", "APPDATA"} {
 		if dataHome := harnessEnvValue(env, dataKey); dataHome != "" {
-			add(dataHome, "opencode", "auth.json")
+			add(dataHome, "opencode")
 		}
 	}
-	for _, path := range candidates {
+	return dirs
+}
+
+func firstRegularFileIn(dirs []string, name string) string {
+	for _, dir := range dirs {
+		path := filepath.Join(dir, name)
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
 			return path
 		}
 	}
 	return ""
+}
+
+func openCodeAuthSource(env []string) string {
+	return firstRegularFileIn(openCodeDataDirCandidates(env), "auth.json")
+}
+
+func openCodeDBSource(env []string) string {
+	return firstRegularFileIn(openCodeDataDirCandidates(env), "opencode.db")
+}
+
+// openCodeAuthTables is the whole of an OpenCode v2 login that may cross
+// into the isolated child: the provider keys in credential, and the account
+// and subscription link in account, account_state and control_account. A
+// seeded child database holding just these tables authenticates the way the
+// user's own install does, while session history and config stay behind —
+// the isolation configureOpenCodeIsolation exists to provide. Nothing else
+// crosses, and this list is the boundary a test pins.
+var openCodeAuthTables = []string{"credential", "account", "account_state", "control_account"}
+
+// seedOpenCodeAuthDB writes a fresh database at dest carrying only the
+// openCodeAuthTables records found in the user's opencode.db at source, read
+// read-only. The copy is schema-agnostic: each table's own CREATE statement,
+// rows, indexes and triggers travel, so whatever shape a future v2 writes is
+// carried without a dependency on its column list. A source with none of the
+// four tables (a v1 session store) seeds nothing. On any failure the
+// partial database is removed, so the child never sees a half-seeded login.
+func seedOpenCodeAuthDB(source, dest string) error {
+	src, err := sql.Open("sqlite", readOnlyAuthDBDSN(source))
+	if err != nil {
+		return fmt.Errorf("open opencode auth database: %w", err)
+	}
+	src.SetMaxOpenConns(1)
+	defer src.Close()
+
+	present, err := authDBTablesPresent(src)
+	if err != nil {
+		return fmt.Errorf("read opencode auth database: %w", err)
+	}
+	var carry []string
+	for _, table := range openCodeAuthTables {
+		if present[table] {
+			carry = append(carry, table)
+		}
+	}
+	if len(carry) == 0 {
+		return nil
+	}
+
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return fmt.Errorf("create opencode auth directory: %w", err)
+	}
+	removeAuthDB(dest)
+	cleanup := func() { removeAuthDB(dest) }
+
+	dst, err := sql.Open("sqlite", writableAuthDBDSN(dest))
+	if err != nil {
+		return fmt.Errorf("create seeded opencode auth database: %w", err)
+	}
+	dst.SetMaxOpenConns(1)
+	done := false
+	defer func() {
+		dst.Close()
+		if !done {
+			cleanup()
+		}
+	}()
+
+	tx, err := dst.Begin()
+	if err != nil {
+		return fmt.Errorf("begin seeded opencode auth database: %w", err)
+	}
+	if err := carryAuthTables(src, tx, carry, present["sqlite_sequence"]); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit seeded opencode auth database: %w", err)
+	}
+	if err := dst.Close(); err != nil {
+		return fmt.Errorf("close seeded opencode auth database: %w", err)
+	}
+	if err := os.Chmod(dest, 0o600); err != nil {
+		cleanup()
+		return fmt.Errorf("set permissions on seeded opencode auth database: %w", err)
+	}
+	done = true
+	return nil
+}
+
+// carryAuthTables copies the rows of each named table from src into tx, with
+// their creating statement, indexes and triggers.
+func carryAuthTables(src *sql.DB, tx *sql.Tx, tables []string, hasSequence bool) error {
+	for _, table := range tables {
+		var createSQL sql.NullString
+		if err := src.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&createSQL); err != nil {
+			return fmt.Errorf("read opencode %s table definition: %w", table, err)
+		}
+		if !createSQL.Valid || createSQL.String == "" {
+			return fmt.Errorf("read opencode %s table definition: no statement", table)
+		}
+		if _, err := tx.Exec(createSQL.String); err != nil {
+			return fmt.Errorf("create seeded opencode %s table: %w", table, err)
+		}
+		cols, err := authDBColumns(src, table)
+		if err != nil {
+			return fmt.Errorf("read opencode %s columns: %w", table, err)
+		}
+		rows, err := readAuthDBRows(src, table, cols)
+		if err != nil {
+			return fmt.Errorf("read opencode %s rows: %w", table, err)
+		}
+		if err := insertAuthDBRows(tx, table, cols, rows); err != nil {
+			return fmt.Errorf("seed opencode %s rows: %w", table, err)
+		}
+		// Indexes and triggers belonging to this table travel with it; a
+		// seeded login missing its own indexes is still a different shape
+		// from the install it seeds.
+		stmtRows, err := src.Query(`SELECT sql FROM sqlite_master WHERE (type = 'index' OR type = 'trigger') AND tbl_name = ? AND sql IS NOT NULL AND sql <> ''`, table)
+		if err != nil {
+			return fmt.Errorf("read opencode %s indexes: %w", table, err)
+		}
+		var stmts []string
+		for stmtRows.Next() {
+			var s string
+			if err := stmtRows.Scan(&s); err != nil {
+				stmtRows.Close()
+				return fmt.Errorf("scan opencode %s index: %w", table, err)
+			}
+			stmts = append(stmts, s)
+		}
+		err = stmtRows.Err()
+		stmtRows.Close()
+		if err != nil {
+			return fmt.Errorf("read opencode %s indexes: %w", table, err)
+		}
+		for _, s := range stmts {
+			if _, err := tx.Exec(s); err != nil {
+				return fmt.Errorf("create seeded opencode %s index: %w", table, err)
+			}
+		}
+	}
+	if hasSequence {
+		// Keep AUTOINCREMENT counters for the carried tables, so the child's
+		// next insert does not reuse an id the source already handed out.
+		for _, table := range tables {
+			var seq int64
+			err := src.QueryRow(`SELECT seq FROM sqlite_sequence WHERE name = ?`, table).Scan(&seq)
+			if err == sql.ErrNoRows {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("read opencode %s sequence: %w", table, err)
+			}
+			if _, err := tx.Exec(`INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)`, table, seq); err != nil {
+				return fmt.Errorf("seed opencode %s sequence: %w", table, err)
+			}
+		}
+	}
+	return nil
+}
+
+// authDBTablesPresent returns the set of table names in db.
+func authDBTablesPresent(db *sql.DB) (map[string]bool, error) {
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	present := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		present[name] = true
+	}
+	return present, rows.Err()
+}
+
+// authDBColumns returns the column names of table in declaration order.
+func authDBColumns(db *sql.DB, table string) ([]string, error) {
+	rows, err := db.Query(`PRAGMA table_info(` + quoteAuthDBIdent(table) + `)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var cols []string
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull int
+		var dflt any
+		var pk int
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		cols = append(cols, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(cols) == 0 {
+		return nil, fmt.Errorf("table has no columns")
+	}
+	return cols, nil
+}
+
+// readAuthDBRows reads every row of table as a slice of values in cols order.
+func readAuthDBRows(db *sql.DB, table string, cols []string) ([][]any, error) {
+	quoted := make([]string, len(cols))
+	for i, c := range cols {
+		quoted[i] = quoteAuthDBIdent(c)
+	}
+	rows, err := db.Query(`SELECT ` + strings.Join(quoted, ", ") + ` FROM ` + quoteAuthDBIdent(table))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out [][]any
+	for rows.Next() {
+		values := make([]any, len(cols))
+		scan := make([]any, len(cols))
+		for i := range values {
+			scan[i] = &values[i]
+		}
+		if err := rows.Scan(scan...); err != nil {
+			return nil, err
+		}
+		out = append(out, values)
+	}
+	return out, rows.Err()
+}
+
+// insertAuthDBRows writes rows into table inside tx.
+func insertAuthDBRows(tx *sql.Tx, table string, cols []string, rows [][]any) error {
+	quoted := make([]string, len(cols))
+	placeholders := make([]string, len(cols))
+	for i, c := range cols {
+		quoted[i] = quoteAuthDBIdent(c)
+		placeholders[i] = "?"
+	}
+	stmt, err := tx.Prepare(`INSERT INTO ` + quoteAuthDBIdent(table) + ` (` + strings.Join(quoted, ", ") + `) VALUES (` + strings.Join(placeholders, ", ") + `)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, row := range rows {
+		if _, err := stmt.Exec(row...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// quoteAuthDBIdent quotes one identifier (a table or column name carried
+// from the source schema) for interpolation into a statement.
+func quoteAuthDBIdent(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+// removeAuthDB deletes the seeded database and its journal sidecars.
+func removeAuthDB(dest string) {
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		os.Remove(dest + suffix)
+	}
+}
+
+// readOnlyAuthDBDSN opens source with mode=ro so seeding never writes to the
+// user's database. The file: URI form is what makes modernc.org/sqlite
+// honour the flag; the path is escaped so a '?' in it cannot corrupt the
+// query.
+func readOnlyAuthDBDSN(dbPath string) string {
+	u := url.URL{
+		Scheme:   "file",
+		Opaque:   (&url.URL{Path: dbPath}).EscapedPath(),
+		RawQuery: "mode=ro&_pragma=busy_timeout(1000)",
+	}
+	return u.String()
+}
+
+// writableAuthDBDSN is the file: URI for the seeded database Ghost creates.
+func writableAuthDBDSN(dbPath string) string {
+	u := url.URL{
+		Scheme: "file",
+		Opaque: (&url.URL{Path: dbPath}).EscapedPath(),
+	}
+	return u.String()
 }
 
 func harnessEnvValue(env []string, key string) string {
