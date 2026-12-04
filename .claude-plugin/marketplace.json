@@ -18,8 +18,8 @@
       "homepage": "https://github.com/wcatz/ghost",
       "source": {
         "source": "archive",
-        "url": "https://github.com/wcatz/ghost/releases/download/v0.57.3/ghost-plugin.zip",
-        "sha256": "61017665d2201e2ea2f79fc3b0ace550a4de36939961caa7ce142f38138579a9"
+        "url": "https://github.com/wcatz/ghost/releases/download/v0.59.0/ghost-plugin.zip",
+        "sha256": "9875d9114ec921df8b331cf401103c5789cf1e6bb6946169839586672ae1bc29"
       }
     },
     {
@@ -33,8 +33,8 @@
       "homepage": "https://github.com/wcatz/ghost",
       "source": {
         "source": "archive",
-        "url": "https://github.com/wcatz/ghost/releases/download/v0.57.3/ghost-plugin-windows-amd64.zip",
-        "sha256": "f209cd569d90d38f7c92235a690c57fc9ac7561e08ee7970f50c9d9325c9c989"
+        "url": "https://github.com/wcatz/ghost/releases/download/v0.59.0/ghost-plugin-windows-amd64.zip",
+        "sha256": "a199f7b00954d8aa4c906543f0e4e3acb1d1ed30562e0a5fc9c21a1d86956147"
       }
     },
     {
@@ -48,8 +48,8 @@
       "homepage": "https://github.com/wcatz/ghost",
       "source": {
         "source": "archive",
-        "url": "https://github.com/wcatz/ghost/releases/download/v0.57.3/ghost-plugin-windows-arm64.zip",
-        "sha256": "2dfd90fde0e3bf6e2095ddc624f4e4490eb8c58747f7d9df8473087484f55b3f"
+        "url": "https://github.com/wcatz/ghost/releases/download/v0.59.0/ghost-plugin-windows-arm64.zip",
+        "sha256": "e51195e88e1a7671cca480993304010725eb7b2c9025cae037d5f98aeafa92e4"
       }
     }
   ]
