@@ -405,6 +405,9 @@ func seedOpenCodeAuthDB(source, dest string) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		return hadAuthTables, fmt.Errorf("create opencode auth directory: %w", err)
 	}
+	if info, err := os.Stat(dest); err == nil && info.IsDir() {
+		return hadAuthTables, fmt.Errorf("seed opencode auth database: destination is a directory")
+	}
 	removeAuthDB(dest)
 	cleanup := func() { removeAuthDB(dest) }
 
@@ -465,25 +468,36 @@ func carrySourceSchemaObjects(src interface {
 	Query(string, ...any) (*sql.Rows, error)
 }, tx *sql.Tx, types ...string) error {
 	for _, typ := range types {
-		rows, err := src.Query(`SELECT sql FROM sqlite_master WHERE type = ? AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY name`, typ)
+		rows, err := src.Query(`SELECT name, sql FROM sqlite_master WHERE type = ? AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY name`, typ)
 		if err != nil {
 			return fmt.Errorf("read opencode %s schema: %w", typ, err)
 		}
 		var stmts []string
 		for rows.Next() {
-			var stmt string
-			if err := rows.Scan(&stmt); err != nil {
+			var name, stmt string
+			if err := rows.Scan(&name, &stmt); err != nil {
 				_ = rows.Close()
 				return fmt.Errorf("scan opencode %s schema: %w", typ, err)
 			}
-			stmts = append(stmts, stmt)
+			stmts = append(stmts, name+"\x00"+stmt)
 		}
 		err = rows.Err()
 		_ = rows.Close()
 		if err != nil {
 			return fmt.Errorf("read opencode %s schema: %w", typ, err)
 		}
-		for _, stmt := range stmts {
+		for _, entry := range stmts {
+			parts := strings.SplitN(entry, "\x00", 2)
+			name, stmt := parts[0], parts[1]
+			if typ == "table" {
+				var n int
+				if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name).Scan(&n); err != nil {
+					return fmt.Errorf("check seeded opencode schema: %w", err)
+				}
+				if n > 0 {
+					continue
+				}
+			}
 			if _, err := tx.Exec(stmt); err != nil {
 				return fmt.Errorf("create seeded opencode %s schema: %w", typ, err)
 			}

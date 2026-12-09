@@ -325,9 +325,10 @@ func TestConfigureOpenCodeIsolationRefusesSeedFailureWhenDBHasAuthTables(t *test
 	writeV2AuthDB(t, filepath.Join(opencodeDir, "opencode.db"))
 
 	dir := t.TempDir()
-	// Make the destination data dir a file so the seeded DB cannot be created.
-	dataDir := filepath.Join(dir, "opencode-data")
-	if err := os.WriteFile(dataDir, []byte("blocked"), 0o600); err != nil {
+	// Pre-create the destination opencode.db path as a directory so seeding
+	// fails inside seedOpenCodeAuthDB after isolation created its dirs.
+	destDB := filepath.Join(dir, "opencode-data", "opencode", "opencode.db")
+	if err := os.MkdirAll(destDB, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	cmd := &exec.Cmd{Dir: dir, Env: []string{
@@ -335,8 +336,19 @@ func TestConfigureOpenCodeIsolationRefusesSeedFailureWhenDBHasAuthTables(t *test
 		"HOME=" + filepath.Join(sourceRoot, "home"),
 		"OPENCODE_API_KEY=",
 	}}
-	if err := configureOpenCodeIsolation(cmd, openCodeAskConfig); err == nil {
+	err := configureOpenCodeIsolation(cmd, openCodeAskConfig)
+	if err == nil {
 		t.Fatal("expected error when auth tables exist but seeding fails")
+	}
+	if runtime.GOOS == "windows" {
+		t.Fatalf("expected seeding error, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "begin seeded opencode auth database") && !strings.Contains(err.Error(), "commit seeded opencode auth database") && !strings.Contains(err.Error(), "create seeded opencode") && !strings.Contains(err.Error(), "seed opencode") && !strings.Contains(err.Error(), "opencode") {
+		t.Fatalf("expected seeding error, got: %v", err)
+	}
+	// The MkdirAll failure from an early isolated-dir error would mention a different prefix; ensure it came from seeding / copyOpenCodeAuth.
+	if strings.Contains(err.Error(), "opencode isolated dir") {
+		t.Fatalf("error came from MkdirAll, not seeding: %v", err)
 	}
 }
 
@@ -477,6 +489,56 @@ func TestConfigureOpenCodeIsolationTriggerDoesNotCopySessionRows(t *testing.T) {
 	}
 	if got := readDestScalarCount(t, seeded, `SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='credential_ai'`); got != 1 {
 		t.Errorf("trigger copied = %d, want 1", got)
+	}
+}
+
+func TestConfigureOpenCodeIsolationSeedsFTS5SchemaWithoutRows(t *testing.T) {
+	sourceRoot := t.TempDir()
+	opencodeDir := filepath.Join(sourceRoot, "opencode")
+	if err := os.MkdirAll(opencodeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(opencodeDir, "opencode.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("create source db: %v", err)
+	}
+	stmts := []string{
+		`CREATE VIRTUAL TABLE note_search USING fts5(title, body)`,
+		`INSERT INTO note_search(title, body) VALUES ('hello', 'should not cross')`,
+		`CREATE TABLE credential (provider TEXT PRIMARY KEY, key TEXT NOT NULL)`,
+		`INSERT INTO credential VALUES ('opencode-go', 'sentinel-credential-key')`,
+		`CREATE TABLE account (id TEXT PRIMARY KEY, data TEXT)`,
+		`INSERT INTO account VALUES ('account-1', 'sentinel-account')`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			_ = db.Close()
+			t.Fatalf("source db exec %q: %v", s, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close source db: %v", err)
+	}
+
+	dir := t.TempDir()
+	cmd := &exec.Cmd{Dir: dir, Env: []string{
+		"XDG_DATA_HOME=" + sourceRoot,
+		"HOME=" + filepath.Join(sourceRoot, "home"),
+		"OPENCODE_API_KEY=",
+	}}
+	if err := configureOpenCodeIsolation(cmd, openCodeAskConfig); err != nil {
+		t.Fatalf("configureOpenCodeIsolation: %v", err)
+	}
+	seeded := filepath.Join(dir, "opencode-data", "opencode", "opencode.db")
+	if got := readDestScalarCount(t, seeded, `SELECT COUNT(*) FROM note_search`); got != 0 {
+		t.Errorf("fts rows = %d, want 0", got)
+	}
+	if got := readDestScalarCount(t, seeded, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='note_search'`); got != 1 {
+		t.Errorf("virtual table present = %d, want 1", got)
+	}
+	if got := readDestScalar(t, seeded, `SELECT key FROM credential WHERE provider='opencode-go'`); got != "sentinel-credential-key" {
+		t.Errorf("seeded credential = %q", got)
 	}
 }
 
