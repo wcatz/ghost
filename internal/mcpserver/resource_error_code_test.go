@@ -112,10 +112,13 @@ func TestTemplates_MissingArgumentsAreInvalidParams(t *testing.T) {
 		name, want string
 		args       map[string]string
 	}{
-		{"recall_project", "project_id argument is required", nil},
+		// An absent required argument is refused by the go-sdk (>= 1.9.0)
+		// before the handler runs, so only the code and the argument's name
+		// are ours to pin. An empty value still reaches the handler.
+		{"recall_project", "project_id", nil},
 		{"recall_project", "project_id argument is required", map[string]string{"project_id": ""}},
-		{"record_decision", "project_id and topic arguments are required", map[string]string{"project_id": "test-project"}},
-		{"record_decision", "project_id and topic arguments are required", map[string]string{"topic": "storage"}},
+		{"record_decision", "topic", map[string]string{"project_id": "test-project"}},
+		{"record_decision", "project_id", map[string]string{"topic": "storage"}},
 	} {
 		_, err := session.GetPrompt(context.Background(), &mcp.GetPromptParams{Name: tc.name, Arguments: tc.args})
 		wire := wireErrorOf(t, tc.name, err)
