@@ -70,6 +70,15 @@ func forbiddenDataDirs(getenv func(string) string) string {
 	return strings.Join(dirs, string(os.PathListSeparator))
 }
 
+// seedOpencodeAuth copies an opencode credential into the run's own data dir, so
+// the sandboxed opencode child finds it under the XDG_DATA_HOME it was given
+// (internal/ai's own copy step looks there first) instead of under the
+// developer's home. Both consumers read that same scratch environment: the
+// ghost child processes carry it directly, and the in-process agent is built
+// with it (newAgent), so the seeded file is what the sessions authenticate
+// with. An empty path is a no-op: a local run that already exports
+// OPENCODE_API_KEY needs nothing copied. This is eval/cycle's mechanism, flag
+// name included.
 func seedOpencodeAuth(scratch, authFile string) error {
 	if authFile == "" {
 		return nil
