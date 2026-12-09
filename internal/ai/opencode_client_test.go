@@ -321,6 +321,33 @@ printf '%s\n' '{"type":"text","part":{"type":"text","text":"'"$auth"'"}}'
 	}
 }
 
+func TestNewOpenCodeClientWithEnv_EmptyEnvDoesNotInheritProcess(t *testing.T) {
+	// A non-nil but empty env means "no inherited environment", not
+	// "use the process environment". The copy must preserve non-nil-ness
+	// so baseEnv does not fall back to os.Environ().
+	bin := fakeOpenCodeBinary(t, `
+if [ "$1" = "--version" ]; then echo '1.18.32'; exit 0; fi
+marker="${TEST_MARKER:-missing}"
+printf '%s\n' '{"type":"text","part":{"type":"text","text":"'"$marker"'"}}'
+`)
+	t.Setenv("TEST_MARKER", "leaked")
+	c := NewOpenCodeClientWithEnv(bin, "opencode/big-pickle", []string{})
+	got := c.baseEnv()
+	if got == nil {
+		t.Fatal("baseEnv() = nil, want non-nil empty slice for an explicit empty env")
+	}
+	if len(got) != 0 {
+		t.Fatalf("baseEnv() = %v, want empty", got)
+	}
+	text, _, err := c.Reflect(context.Background(), "prompt")
+	if err != nil {
+		t.Fatalf("Reflect: %v", err)
+	}
+	if text != "missing" {
+		t.Fatalf("child saw TEST_MARKER=%q, want process env not inherited", text)
+	}
+}
+
 func TestSubprocessEnvConfinesTempDir(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("GHOST_SCRATCH_DIR", root)

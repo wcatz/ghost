@@ -49,14 +49,16 @@ func NewOpenCodeClientWithBinaryAndModel(binary, model string) *OpenCodeClient {
 
 // NewOpenCodeClientWithEnv is NewOpenCodeClientWithBinaryAndModel plus the
 // base environment a child is built from, instead of the process
-// environment. A nil env keeps the process environment, which is what every
-// long-lived caller wants; an in-process caller that seeded a credential
-// into a scratch tree passes that tree's environment, so the child
+// environment. A nil env keeps the process environment; a non-nil env,
+// including an empty one, is used as-is so a caller can request an empty
+// environment. An in-process caller that seeded an auth file into a
+// scratch tree passes that tree's environment, so the child
 // authenticates from the seeded file.
 func NewOpenCodeClientWithEnv(binary, model string, env []string) *OpenCodeClient {
 	var copied []string
 	if env != nil {
-		copied = append([]string(nil), env...)
+		copied = make([]string, len(env))
+		copy(copied, env)
 	}
 	return &OpenCodeClient{binary: binary, model: model, env: copied}
 }
