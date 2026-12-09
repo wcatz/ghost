@@ -21,6 +21,13 @@ type OpenCodeClient struct {
 	binary string
 
 	model string
+	// env is the base environment a child is built from instead of the
+	// process environment, when set. An in-process caller that seeded a
+	// credential into a scratch tree passes that tree's environment, so the
+	// credential copy (which reads XDG_DATA_HOME) finds the seeded file
+	// rather than whatever the process's own home holds. The harnessEnv
+	// allowlist still filters it before anything reaches a child.
+	env []string
 }
 
 const DefaultOpenCodeModel = "opencode/big-pickle"
@@ -40,6 +47,31 @@ func NewOpenCodeClientWithBinaryAndModel(binary, model string) *OpenCodeClient {
 	return &OpenCodeClient{binary: binary, model: model}
 }
 
+// NewOpenCodeClientWithEnv is NewOpenCodeClientWithBinaryAndModel plus the
+// base environment a child is built from, instead of the process
+// environment. A nil env keeps the process environment; a non-nil env,
+// including an empty one, is used as-is so a caller can request an empty
+// environment. An in-process caller that seeded an auth file into a
+// scratch tree passes that tree's environment, so the child
+// authenticates from the seeded file.
+func NewOpenCodeClientWithEnv(binary, model string, env []string) *OpenCodeClient {
+	var copied []string
+	if env != nil {
+		copied = make([]string, len(env))
+		copy(copied, env)
+	}
+	return &OpenCodeClient{binary: binary, model: model, env: copied}
+}
+
+// baseEnv is the environment a child of this client is built from: the
+// constructor-set one when given, the process environment otherwise.
+func (c *OpenCodeClient) baseEnv() []string {
+	if c.env != nil {
+		return c.env
+	}
+	return os.Environ()
+}
+
 func (c *OpenCodeClient) Reflect(ctx context.Context, prompt string) (string, TokenUsage, error) {
 	text, err := c.run(ctx, prompt)
 	return text, TokenUsage{}, err
@@ -57,7 +89,7 @@ func (c *OpenCodeClient) run(ctx context.Context, prompt string) (_ string, err 
 	major := c.majorVersion(ctx)
 	model := c.model
 	if model == "" {
-		model = os.Getenv("GHOST_OPENCODE_MODEL")
+		model = harnessEnvValue(c.baseEnv(), "GHOST_OPENCODE_MODEL")
 	}
 	if model == "" {
 		model = DefaultOpenCodeModel
@@ -106,7 +138,7 @@ func (c *OpenCodeClient) majorVersion(ctx context.Context) int {
 	}
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	probe, release, err := harnessCommand(pctx, path, []string{"--version"}, os.Environ(), harnessOpencode)
+	probe, release, err := harnessCommand(pctx, path, []string{"--version"}, c.baseEnv(), harnessOpencode)
 	if err != nil {
 		return 0
 	}
@@ -185,7 +217,7 @@ const openCodeDenyConfig = `{
 }`
 
 func (c *OpenCodeClient) subprocessEnv(ctx context.Context, args []string, policy string) (*exec.Cmd, func(), error) {
-	cmd, release, err := harnessCommand(ctx, c.binary, args, os.Environ(), harnessOpencode)
+	cmd, release, err := harnessCommand(ctx, c.binary, args, c.baseEnv(), harnessOpencode)
 	if err != nil {
 		return nil, nil, err
 	}

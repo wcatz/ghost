@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -149,6 +151,106 @@ func TestSeedOpencodeAuthFailsOnAMissingSource(t *testing.T) {
 	scratch := t.TempDir()
 	if err := seedOpencodeAuth(scratch, filepath.Join(scratch, "nope.json")); err == nil {
 		t.Fatal("a missing credential file was accepted")
+	}
+}
+
+func writeFakeOpencode(t *testing.T) {
+	t.Helper()
+	fakeDir := t.TempDir()
+	fake := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"--version\" ]; then echo '1.18.32'; exit 0; fi\n" +
+		"if [ -r \"$XDG_DATA_HOME/opencode/auth.json\" ]; then auth=$(cat \"$XDG_DATA_HOME/opencode/auth.json\"); else auth=MISSING; fi\n" +
+		"printf '%s\\n' '{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"'\"$auth\"'\"}}'\n"
+	if err := os.WriteFile(filepath.Join(fakeDir, "opencode"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func setRunnerAuthHome(t *testing.T, content string) {
+	t.Helper()
+	home := t.TempDir()
+	authDir := filepath.Join(home, ".local", "share", "opencode")
+	if err := os.MkdirAll(authDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(authDir, "auth.json"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("OPENCODE_API_KEY", "")
+}
+
+// TestAgentWithAuthFileReadsSeededCredential pins the auth-file branch of
+// agentEnv: when -opencode-auth-file is given the credential is seeded into
+// the scratch tree and the agent must read it from there, not from the
+// runner's own HOME/XDG_DATA_HOME. The process environment holds a decoy, so
+// the answer proves the client was built from the scratch environment.
+func TestAgentWithAuthFileReadsSeededCredential(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake binary requires a POSIX shell")
+	}
+	t.Setenv("GHOST_SCRATCH_DIR", t.TempDir())
+
+	const seeded = "seeded-scratch-credential"
+	srcDir := t.TempDir()
+	src := filepath.Join(srcDir, "auth.json")
+	if err := os.WriteFile(src, []byte(seeded), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scratch := t.TempDir()
+	if err := seedOpencodeAuth(scratch, src); err != nil {
+		t.Fatalf("seedOpencodeAuth: %v", err)
+	}
+
+	setRunnerAuthHome(t, "decoy-runner-credential")
+	writeFakeOpencode(t)
+
+	agent := newAgent("", agentEnv(src, scratchEnv(scratch, "")))
+	ans, err := agent.Ask(context.Background(), "prompt")
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if ans != seeded {
+		t.Fatalf("auth the child could read = %q, want the seeded credential %q", ans, seeded)
+	}
+}
+
+// TestAgentWithoutAFlagFallsBackToTheRunnerCredential pins the flagless
+// half of agentEnv: with no -opencode-auth-file nothing is seeded into the
+// scratch tree, so the agent's client keeps the runner's own environment
+// and authenticates from the runner's opencode configuration — the
+// fallback a local run always had. The process environment here holds the
+// credential and the scratch data dir holds a decoy, so the answer proves
+// which one the child read.
+func TestAgentWithoutAFlagFallsBackToTheRunnerCredential(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake binary requires a POSIX shell")
+	}
+	t.Setenv("GHOST_SCRATCH_DIR", t.TempDir())
+
+	const runner = "runner-home-credential"
+	setRunnerAuthHome(t, runner)
+
+	scratch := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(scratch, "data", "opencode"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratch, "data", "opencode", "auth.json"), []byte("scratch-decoy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFakeOpencode(t)
+
+	agent := newAgent("", agentEnv("", scratchEnv(scratch, "")))
+	ans, err := agent.Ask(context.Background(), "prompt")
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if ans != runner {
+		t.Fatalf("auth the child could read = %q, want the runner credential %q", ans, runner)
 	}
 }
 
