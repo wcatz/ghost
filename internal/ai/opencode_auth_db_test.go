@@ -1,13 +1,13 @@
 package ai
 
 import (
+	"bytes"
 	"database/sql"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
-	"sort"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -36,6 +36,8 @@ func writeV2AuthDB(t *testing.T, path string) {
 		`INSERT INTO session VALUES ('ses-user', '[user session]', 'session-body-must-not-cross')`,
 		`CREATE TABLE message (id TEXT PRIMARY KEY, data TEXT)`,
 		`INSERT INTO message VALUES ('msg-1', 'message-body-must-not-cross')`,
+		`CREATE TABLE migration (name TEXT PRIMARY KEY, applied_at TEXT)`,
+		`INSERT INTO migration VALUES ('0001_init', '2026-01-01')`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
@@ -90,10 +92,23 @@ func readDestScalar(t *testing.T, path, query string) string {
 	return v
 }
 
-// TestConfigureOpenCodeIsolationSeedsV2AuthDB pins the issue #1976 boundary:
-// an opencode v2 login lives in opencode.db (credential/account tables), so
-// the isolated child is seeded with exactly those tables and the session
-// store never follows. The source database is read read-only.
+func readDestScalarCount(t *testing.T, path, query string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatalf("open seeded db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	var v int
+	if err := db.QueryRow(query).Scan(&v); err != nil {
+		t.Fatalf("query %q: %v", query, err)
+	}
+	return v
+}
+
+// TestConfigureOpenCodeIsolationSeedsV2AuthDB pins the v2 login boundary:
+// auth and migration rows cross, session rows do not, and the source database
+// is read read-only.
 func TestConfigureOpenCodeIsolationSeedsV2AuthDB(t *testing.T) {
 	sourceRoot := t.TempDir()
 	opencodeDir := filepath.Join(sourceRoot, "opencode")
@@ -129,12 +144,29 @@ func TestConfigureOpenCodeIsolationSeedsV2AuthDB(t *testing.T) {
 			t.Errorf("seeded db mode = %o, want 600", info.Mode().Perm())
 		}
 	}
-	// Exactly the four auth tables crossed the boundary; the session store
-	// (session/message) did not.
-	want := []string{"account", "account_state", "control_account", "credential"}
-	sort.Strings(want)
-	if got := readDestTables(t, seeded); !reflect.DeepEqual(got, want) {
-		t.Errorf("seeded tables = %v, want exactly %v", got, want)
+	// Auth tables and their rows cross; session schema may exist for bootstrap
+	// but session rows must not cross.
+	gotTables := readDestTables(t, seeded)
+	for _, need := range []string{"account", "account_state", "control_account", "credential"} {
+		found := false
+		for _, g := range gotTables {
+			if g == need {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("seeded tables missing %q: %v", need, gotTables)
+		}
+	}
+	if got := readDestScalarCount(t, seeded, `SELECT COUNT(*) FROM session`); got != 0 {
+		t.Errorf("session rows = %d, want 0 (schema may cross, rows must not)", got)
+	}
+	if got := readDestScalarCount(t, seeded, `SELECT COUNT(*) FROM message`); got != 0 {
+		t.Errorf("message rows = %d, want 0", got)
+	}
+	if got := readDestScalarCount(t, seeded, `SELECT COUNT(*) FROM migration`); got != 1 {
+		t.Errorf("migration rows = %d, want 1", got)
 	}
 	if got := readDestScalar(t, seeded, `SELECT key FROM credential WHERE provider='opencode-go'`); got != "sentinel-credential-key" {
 		t.Errorf("seeded credential key = %q, want the source row", got)
@@ -227,6 +259,87 @@ func TestConfigureOpenCodeIsolationSkipsDBWhenAPIKeySet(t *testing.T) {
 	}
 }
 
+// TestConfigureOpenCodeIsolationSeedsSessionSchemaWithoutRows pins the v2
+// bootstrap shape: session table schema may cross so a seeded non-empty DB is
+// openable, but session rows must not cross.
+func TestConfigureOpenCodeIsolationSeedsSessionSchemaWithoutRows(t *testing.T) {
+	sourceRoot := t.TempDir()
+	opencodeDir := filepath.Join(sourceRoot, "opencode")
+	if err := os.MkdirAll(opencodeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(opencodeDir, "opencode.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("create source db: %v", err)
+	}
+	stmts := []string{
+		`CREATE TABLE credential (provider TEXT PRIMARY KEY, key TEXT NOT NULL)`,
+		`INSERT INTO credential VALUES ('opencode-go', 'sentinel-credential-key')`,
+		`CREATE TABLE account (id TEXT PRIMARY KEY, data TEXT)`,
+		`INSERT INTO account VALUES ('account-1', 'sentinel-account')`,
+		`CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT)`,
+		`INSERT INTO session VALUES ('ses-user', 'private session title')`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			_ = db.Close()
+			t.Fatalf("source db exec %q: %v", s, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close source db: %v", err)
+	}
+
+	dir := t.TempDir()
+	cmd := &exec.Cmd{Dir: dir, Env: []string{
+		"XDG_DATA_HOME=" + sourceRoot,
+		"HOME=" + filepath.Join(sourceRoot, "home"),
+		"OPENCODE_API_KEY=",
+	}}
+	if err := configureOpenCodeIsolation(cmd, openCodeAskConfig); err != nil {
+		t.Fatalf("configureOpenCodeIsolation: %v", err)
+	}
+	seeded := filepath.Join(dir, "opencode-data", "opencode", "opencode.db")
+	if got := readDestScalarCount(t, seeded, `SELECT COUNT(*) FROM session`); got != 0 {
+		t.Errorf("session rows = %d, want 0", got)
+	}
+	if got := readDestScalar(t, seeded, `SELECT key FROM credential WHERE provider='opencode-go'`); got != "sentinel-credential-key" {
+		t.Errorf("seeded credential key = %q, want source row", got)
+	}
+}
+
+// TestConfigureOpenCodeIsolationRefusesSeedFailureWhenDBHasAuthTables pins
+// that an auth.json does not suppress a seeding failure when the source
+// database contains auth tables.
+func TestConfigureOpenCodeIsolationRefusesSeedFailureWhenDBHasAuthTables(t *testing.T) {
+	sourceRoot := t.TempDir()
+	opencodeDir := filepath.Join(sourceRoot, "opencode")
+	if err := os.MkdirAll(opencodeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	auth := []byte(`{"opencode":{"type":"api","key":"test-only"}}`)
+	if err := os.WriteFile(filepath.Join(opencodeDir, "auth.json"), auth, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeV2AuthDB(t, filepath.Join(opencodeDir, "opencode.db"))
+
+	dir := t.TempDir()
+	// Make the destination data dir a file so the seeded DB cannot be created.
+	dataDir := filepath.Join(dir, "opencode-data")
+	if err := os.WriteFile(dataDir, []byte("blocked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &exec.Cmd{Dir: dir, Env: []string{
+		"XDG_DATA_HOME=" + sourceRoot,
+		"HOME=" + filepath.Join(sourceRoot, "home"),
+		"OPENCODE_API_KEY=",
+	}}
+	if err := configureOpenCodeIsolation(cmd, openCodeAskConfig); err == nil {
+		t.Fatal("expected error when auth tables exist but seeding fails")
+	}
+}
+
 // TestConfigureOpenCodeIsolationIgnoresStrayDBWhenAuthFilePresent pins the
 // failure policy: a file at the database path that is not a database must
 // not fail a call that already carries a working auth.json. Such a file can
@@ -267,11 +380,10 @@ func TestConfigureOpenCodeIsolationIgnoresStrayDBWhenAuthFilePresent(t *testing.
 	}
 }
 
-// TestConfigureOpenCodeIsolationRefusesStrayDBWithoutAuthFile is the other
-// half of the failure policy: with no auth.json the database is the only
-// login, so an unreadable one fails the call now — with a clear error —
-// rather than letting the child fail later as a no-route model.
-func TestConfigureOpenCodeIsolationRefusesStrayDBWithoutAuthFile(t *testing.T) {
+// TestConfigureOpenCodeIsolationSkipsStrayDBWithoutAuthFile pins that an
+// unreadable/non-SQLite file at the database path is skipped and does not
+// block isolation.
+func TestConfigureOpenCodeIsolationSkipsStrayDBWithoutAuthFile(t *testing.T) {
 	sourceRoot := t.TempDir()
 	opencodeDir := filepath.Join(sourceRoot, "opencode")
 	if err := os.MkdirAll(opencodeDir, 0o700); err != nil {
@@ -287,8 +399,26 @@ func TestConfigureOpenCodeIsolationRefusesStrayDBWithoutAuthFile(t *testing.T) {
 		"HOME=" + filepath.Join(sourceRoot, "home"),
 		"OPENCODE_API_KEY=",
 	}}
-	if err := configureOpenCodeIsolation(cmd, openCodeAskConfig); err == nil {
-		t.Fatal("configureOpenCodeIsolation succeeded with only a non-database file at the database path")
+	oldStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	defer func() { os.Stderr = oldStderr }()
+	cfgErr := configureOpenCodeIsolation(cmd, openCodeAskConfig)
+	_ = w.Close()
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(r)
+	_ = r.Close()
+	if cfgErr != nil {
+		t.Fatalf("configureOpenCodeIsolation: %v", cfgErr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "opencode-data", "opencode", "opencode.db")); !os.IsNotExist(err) {
+		t.Fatalf("expected no seeded opencode.db, stat err=%v", err)
+	}
+	if !strings.Contains(buf.String(), "skipped login database") {
+		t.Fatalf("expected warning, got %q", buf.String())
 	}
 }
 
@@ -298,6 +428,58 @@ func TestConfigureOpenCodeIsolationRefusesStrayDBWithoutAuthFile(t *testing.T) {
 // seeding must UPDATE the existing row rather than INSERT a duplicate. A
 // duplicate row would leave the child's next id off by the source's high
 // watermark.
+func TestConfigureOpenCodeIsolationTriggerDoesNotCopySessionRows(t *testing.T) {
+	sourceRoot := t.TempDir()
+	opencodeDir := filepath.Join(sourceRoot, "opencode")
+	if err := os.MkdirAll(opencodeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(opencodeDir, "opencode.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("create source db: %v", err)
+	}
+	stmts := []string{
+		`CREATE TABLE credential (provider TEXT PRIMARY KEY, key TEXT NOT NULL)`,
+		`CREATE TABLE account (id TEXT PRIMARY KEY, data TEXT)`,
+		`CREATE TABLE account_state (id TEXT PRIMARY KEY, data TEXT)`,
+		`CREATE TABLE control_account (id TEXT PRIMARY KEY, data TEXT)`,
+		`CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT)`,
+		`CREATE TRIGGER credential_ai AFTER INSERT ON credential BEGIN INSERT INTO session(id,title) VALUES(new.provider,'from-trigger'); END`,
+		`INSERT INTO credential VALUES ('opencode-go', 'sentinel-credential-key')`,
+		`INSERT INTO account VALUES ('account-1', 'sentinel-account')`,
+		`INSERT INTO account_state VALUES ('state-1', 'sentinel-state')`,
+		`INSERT INTO control_account VALUES ('ctl-1', 'sentinel-control')`,
+		`DELETE FROM session`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			_ = db.Close()
+			t.Fatalf("source db exec %q: %v", s, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close source db: %v", err)
+	}
+
+	dir := t.TempDir()
+	cmd := &exec.Cmd{Dir: dir, Env: []string{
+		"XDG_DATA_HOME=" + sourceRoot,
+		"HOME=" + filepath.Join(sourceRoot, "home"),
+		"OPENCODE_API_KEY=",
+	}}
+	if err := configureOpenCodeIsolation(cmd, openCodeAskConfig); err != nil {
+		t.Fatalf("configureOpenCodeIsolation: %v", err)
+	}
+	seeded := filepath.Join(dir, "opencode-data", "opencode", "opencode.db")
+	if got := readDestScalarCount(t, seeded, `SELECT COUNT(*) FROM session`); got != 0 {
+		t.Errorf("session rows = %d, want 0", got)
+	}
+	if got := readDestScalarCount(t, seeded, `SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='credential_ai'`); got != 1 {
+		t.Errorf("trigger copied = %d, want 1", got)
+	}
+}
+
 func TestConfigureOpenCodeIsolationSeedsAutoIncrementSequence(t *testing.T) {
 	sourceRoot := t.TempDir()
 	opencodeDir := filepath.Join(sourceRoot, "opencode")

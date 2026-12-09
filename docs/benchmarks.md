@@ -962,7 +962,14 @@ Isolation is eval/cycle's, reused rather than reinvented: the data dir, config d
 and HOME all point inside the run's own scratch tree, an inherited override of any
 of them is dropped, `ANTHROPIC_API_KEY` is stripped, and an opencode credential is
 copied into the scratch data dir (`-opencode-auth-file`) so the sandboxed
-sessions authenticate without touching yours. Two further pins are the run's own:
+sessions authenticate without touching yours. The sessions run in the runner
+process through an in-process client, so with the flag that client is built
+with the same scratch environment the ghost child processes carry — the
+seeded file is the credential the sessions actually authenticate with,
+wherever the runner's own home happens to hold one. Without the flag nothing
+is seeded, and the client keeps the runner's own environment, so a local run
+still authenticates from the runner's opencode configuration; the child itself
+is confined to the scratch tree either way. Two further pins are the run's own:
 the model is resolved **once** and passed to everything — the sessions, the judge,
 `GHOST_OPENCODE_MODEL` in the child env, and the report's `model:` line — so the
 arc is one model's behaviour end to end, and an inherited `GHOST_OPENCODE_MODEL`

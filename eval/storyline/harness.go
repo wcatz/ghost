@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"strings"
 
 	"github.com/wcatz/ghost/internal/ai"
@@ -23,8 +24,28 @@ func resolveModel(model string) string {
 	return ai.DefaultOpenCodeModel
 }
 
-func newAgent(model string) Agent {
-	return opencodeAgent{client: ai.NewOpenCodeClientWithBinaryAndModel("opencode", resolveModel(model))}
+// agentEnv is the base environment the in-process agent's client is built
+// from. With -opencode-auth-file the credential is seeded under the scratch
+// data dir, so the scratch environment is what finds it: the sessions run in
+// this process, and a client built from the runner's own environment looks
+// under the runner's XDG_DATA_HOME / HOME and never finds the seeded file.
+// Without the flag nothing is seeded, so the client keeps the runner's own
+// environment and authenticates from the runner's opencode configuration —
+// the fallback a local run always had. The child is confined either way:
+// configureOpenCodeIsolation rewrites its home and data roots into the
+// invocation-owned tree.
+func agentEnv(authFile string, scratch []string) []string {
+	if authFile == "" {
+		return os.Environ()
+	}
+	return scratch
+}
+
+// newAgent returns the harness a run drives its sessions (and its judge) with.
+// The model is always resolved (see resolveModel), so a non-empty string here is
+// a pin rather than a hint.
+func newAgent(model string, env []string) Agent {
+	return opencodeAgent{client: ai.NewOpenCodeClientWithEnv("opencode", resolveModel(model), env)}
 }
 
 func (a opencodeAgent) Ask(ctx context.Context, prompt string) (string, error) {

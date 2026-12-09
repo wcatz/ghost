@@ -269,6 +269,85 @@ func TestOpenCodeClient_ConstructorModelWinsOverEnv(t *testing.T) {
 	}
 }
 
+// TestOpenCodeClient_ExplicitEnvSeedsTheAuthTheChildReceives pins the
+// in-process case eval/storyline hit: a caller that seeded a credential into
+// a scratch tree and built the client with that tree's environment must have
+// the child authenticate from the seeded file, not from whatever the
+// process's own HOME or XDG_DATA_HOME happens to hold. The process
+// environment here points at a decoy credential; the client's environment
+// points at the seeded one, and the fake reports the credential it could
+// read inside its own isolated data dir.
+func TestOpenCodeClient_ExplicitEnvSeedsTheAuthTheChildReceives(t *testing.T) {
+	bin := fakeOpenCodeBinary(t, `
+if [ "$1" = "--version" ]; then echo '1.18.32'; exit 0; fi
+if [ -r "$XDG_DATA_HOME/opencode/auth.json" ]; then auth=$(cat "$XDG_DATA_HOME/opencode/auth.json"); else auth=MISSING; fi
+printf '%s\n' '{"type":"text","part":{"type":"text","text":"'"$auth"'"}}'
+`)
+	const seeded = "seeded-scratch-credential"
+	scratchData := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(scratchData, "opencode"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratchData, "opencode", "auth.json"), []byte(seeded), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const decoy = "decoy-process-credential"
+	decoyHome := t.TempDir()
+	decoyAuthDir := filepath.Join(decoyHome, ".local", "share", "opencode")
+	if err := os.MkdirAll(decoyAuthDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(decoyAuthDir, "auth.json"), []byte(decoy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", decoyHome)
+	t.Setenv("USERPROFILE", decoyHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(decoyHome, ".local", "share"))
+	t.Setenv("OPENCODE_API_KEY", "")
+
+	clientEnv := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + filepath.Join(scratchData, "home"),
+		"XDG_DATA_HOME=" + scratchData,
+		"XDG_CONFIG_HOME=" + filepath.Join(scratchData, "config"),
+	}
+	c := NewOpenCodeClientWithEnv(bin, "opencode/big-pickle", clientEnv)
+	text, _, err := c.Reflect(context.Background(), "prompt")
+	if err != nil {
+		t.Fatalf("Reflect: %v", err)
+	}
+	if text != seeded {
+		t.Fatalf("auth the child could read = %q, want the seeded credential %q", text, seeded)
+	}
+}
+
+func TestNewOpenCodeClientWithEnv_EmptyEnvDoesNotInheritProcess(t *testing.T) {
+	// A non-nil but empty env means "no inherited environment", not
+	// "use the process environment". The copy must preserve non-nil-ness
+	// so baseEnv does not fall back to os.Environ().
+	bin := fakeOpenCodeBinary(t, `
+if [ "$1" = "--version" ]; then echo '1.18.32'; exit 0; fi
+marker="${TEST_MARKER:-missing}"
+printf '%s\n' '{"type":"text","part":{"type":"text","text":"'"$marker"'"}}'
+`)
+	t.Setenv("TEST_MARKER", "leaked")
+	c := NewOpenCodeClientWithEnv(bin, "opencode/big-pickle", []string{})
+	got := c.baseEnv()
+	if got == nil {
+		t.Fatal("baseEnv() = nil, want non-nil empty slice for an explicit empty env")
+	}
+	if len(got) != 0 {
+		t.Fatalf("baseEnv() = %v, want empty", got)
+	}
+	text, _, err := c.Reflect(context.Background(), "prompt")
+	if err != nil {
+		t.Fatalf("Reflect: %v", err)
+	}
+	if text != "missing" {
+		t.Fatalf("child saw TEST_MARKER=%q, want process env not inherited", text)
+	}
+}
+
 func TestSubprocessEnvConfinesTempDir(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("GHOST_SCRATCH_DIR", root)

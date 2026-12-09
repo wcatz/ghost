@@ -235,9 +235,9 @@ func runCell(ctx context.Context, cfg config, sandboxRoot, bin, fakeBin, model s
 
 	var judge Agent
 	if cfg.judge {
-		judge = newAgent(model)
+		judge = newAgent(model, agentEnv(cfg.authFile, env))
 	}
-	agent := newAgent(model)
+	agent := newAgent(model, agentEnv(cfg.authFile, env))
 	if cfg.fake {
 		agent = fixedAgent{}
 	}
