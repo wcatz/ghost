@@ -340,15 +340,10 @@ func TestConfigureOpenCodeIsolationRefusesSeedFailureWhenDBHasAuthTables(t *test
 	if err == nil {
 		t.Fatal("expected error when auth tables exist but seeding fails")
 	}
-	if runtime.GOOS == "windows" {
+	// The error must come from seedOpenCodeAuthDB, not from an earlier
+	// isolation step, on every platform.
+	if !strings.Contains(err.Error(), "seed opencode auth database") {
 		t.Fatalf("expected seeding error, got: %v", err)
-	}
-	if !strings.Contains(err.Error(), "begin seeded opencode auth database") && !strings.Contains(err.Error(), "commit seeded opencode auth database") && !strings.Contains(err.Error(), "create seeded opencode") && !strings.Contains(err.Error(), "seed opencode") && !strings.Contains(err.Error(), "opencode") {
-		t.Fatalf("expected seeding error, got: %v", err)
-	}
-	// The MkdirAll failure from an early isolated-dir error would mention a different prefix; ensure it came from seeding / copyOpenCodeAuth.
-	if strings.Contains(err.Error(), "opencode isolated dir") {
-		t.Fatalf("error came from MkdirAll, not seeding: %v", err)
 	}
 }
 
