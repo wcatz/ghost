@@ -38,9 +38,28 @@ type ProjectBinding struct {
 	RepoRemote   string
 	PathChanged  bool
 	RemoteSet    bool
+	// PreviousRemote and RemoteReplaced report a recorded repository remote
+	// that this bind replaced (BindOptions.ReplaceRemote).
+	PreviousRemote string
+	RemoteReplaced bool
 }
 
-func (b ProjectBinding) Changed() bool { return b.PathChanged || b.RemoteSet }
+func (b ProjectBinding) Changed() bool { return b.PathChanged || b.RemoteSet || b.RemoteReplaced }
+
+// BindOptions adjusts what a bind may change.
+type BindOptions struct {
+	// ReplaceRemote lets the bind replace a recorded repository remote with the
+	// one detected at the path. It is for a repository that moved: transferred
+	// to another owner, renamed, or a fork whose upstream became the canonical
+	// remote. There is no second project to merge in that case, so without it
+	// the project could never follow its repository. Another project's claim on
+	// the new remote still refuses the bind.
+	ReplaceRemote bool
+}
+
+// ErrBindNoRemoteToReplace refuses ReplaceRemote when no remote was detected
+// at the path, so the request cannot silently do nothing.
+var ErrBindNoRemoteToReplace = errors.New("no repository remote was detected at the path")
 
 // UnboundProject is a project no session directory can resolve: its recorded
 // path is not a usable location and it records no repository. Such a project
@@ -59,6 +78,11 @@ type UnboundProject struct {
 func StoredPathIsUsable(stored string) bool { return storedPathIsUsable(stored) }
 
 func (s *Store) BindProjectPath(ctx context.Context, id, path, detectedRemote string) (ProjectBinding, error) {
+	return s.BindProjectPathWith(ctx, id, path, detectedRemote, BindOptions{})
+}
+
+// BindProjectPathWith is BindProjectPath with options.
+func (s *Store) BindProjectPathWith(ctx context.Context, id, path, detectedRemote string, opts BindOptions) (ProjectBinding, error) {
 	var result ProjectBinding
 
 	if id == "_global" {
@@ -82,6 +106,9 @@ func (s *Store) BindProjectPath(ctx context.Context, id, path, detectedRemote st
 		return result, fmt.Errorf("%w: %w", ErrBindPathUnprintable, err)
 	}
 	remote := NormalizeRepoRemote(detectedRemote)
+	if opts.ReplaceRemote && remote == "" {
+		return result, fmt.Errorf("%w: %q has no git remote to record", ErrBindNoRemoteToReplace, path)
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -107,11 +134,12 @@ func (s *Store) BindProjectPath(ctx context.Context, id, path, detectedRemote st
 		return result, err
 	}
 
+	replacing := remote != "" && storedRemote != "" && storedRemote != remote
 	if remote != "" {
-		if storedRemote != "" && storedRemote != remote {
-			return result, fmt.Errorf("%w: %s is bound to %q, not %q — merge the projects instead of rebinding", ErrBindRemoteConflict, RefusalArg(ProjectIdentifierLabel, id), storedRemote, remote)
+		if replacing && !opts.ReplaceRemote {
+			return result, fmt.Errorf("%w: %s is bound to %q, not %q — merge the projects instead of rebinding, or pass --remote-moved if this repository itself moved", ErrBindRemoteConflict, RefusalArg(ProjectIdentifierLabel, id), storedRemote, remote)
 		}
-		if storedRemote == "" {
+		if storedRemote == "" || replacing {
 			var owner, ownerName string
 			ownerErr := tx.QueryRowContext(ctx,
 				`SELECT id, name FROM projects WHERE repo_remote = ? AND id NOT IN ('_global', ?) LIMIT 1`,
@@ -137,11 +165,15 @@ func (s *Store) BindProjectPath(ctx context.Context, id, path, detectedRemote st
 	}
 	remoteSet := remote != "" && storedRemote == ""
 	newRemote := storedRemote
-	if remoteSet {
+	if remoteSet || replacing {
 		newRemote = remote
 	}
+	previousRemote := ""
+	if replacing {
+		previousRemote = storedRemote
+	}
 
-	if pathChanged || remoteSet {
+	if pathChanged || remoteSet || replacing {
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE projects SET path = ?, repo_remote = ?, updated_at = datetime('now') WHERE id = ?`,
 			newPath, newRemote, id); err != nil {
@@ -156,13 +188,15 @@ func (s *Store) BindProjectPath(ctx context.Context, id, path, detectedRemote st
 	}
 
 	return ProjectBinding{
-		ProjectID:    id,
-		Name:         name,
-		PreviousPath: storedPath,
-		Path:         newPath,
-		RepoRemote:   newRemote,
-		PathChanged:  pathChanged,
-		RemoteSet:    remoteSet,
+		ProjectID:      id,
+		Name:           name,
+		PreviousPath:   storedPath,
+		Path:           newPath,
+		RepoRemote:     newRemote,
+		PathChanged:    pathChanged,
+		RemoteSet:      remoteSet,
+		PreviousRemote: previousRemote,
+		RemoteReplaced: replacing,
 	}, nil
 }
 

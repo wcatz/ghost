@@ -52,9 +52,11 @@ func TestParseProjectBindArgs(t *testing.T) {
 		project  string
 		path     string
 		help     bool
+		moved    bool
 		wantFail bool
 	}{
 		{name: "two positionals", args: []string{"infra", "/x/infra"}, project: "infra", path: "/x/infra"},
+		{name: "remote moved", args: []string{"--remote-moved", "infra", "/x/infra"}, project: "infra", path: "/x/infra", moved: true},
 		{name: "short help", args: []string{"-h"}, help: true},
 		{name: "long help", args: []string{"--help"}, help: true},
 		{name: "help with a project", args: []string{"infra", "-h"}, help: true},
@@ -65,7 +67,7 @@ func TestParseProjectBindArgs(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			project, path, help, err := parseProjectBindArgs(tc.args)
+			project, path, opts, help, err := parseProjectBindArgs(tc.args)
 			if tc.wantFail {
 				if err == nil {
 					t.Fatalf("expected an error, got project=%q path=%q help=%v", project, path, help)
@@ -77,6 +79,9 @@ func TestParseProjectBindArgs(t *testing.T) {
 			}
 			if help != tc.help {
 				t.Errorf("help = %v, want %v", help, tc.help)
+			}
+			if opts.ReplaceRemote != tc.moved {
+				t.Errorf("ReplaceRemote = %v, want %v", opts.ReplaceRemote, tc.moved)
 			}
 			if project != tc.project || path != tc.path {
 				t.Errorf("got project=%q path=%q, want %q / %q", project, path, tc.project, tc.path)
@@ -386,5 +391,68 @@ func TestRunProjectBindCoreNamesTheDirectoryItRefused(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRunProjectBindRemoteMoved — a repository that moved (transferred,
+// renamed, or a fork replaced by its upstream) has no second project to merge
+// into, so --remote-moved is the only way the project can follow it. Without
+// the flag the recorded remote still wins; with it the remote is replaced and
+// reported; a remote another project records still refuses; and the flag at a
+// path with no remote is refused rather than doing nothing.
+func TestRunProjectBindRemoteMoved(t *testing.T) {
+	ctx := context.Background()
+	store := bindStore(t)
+	for _, id := range []string{"moved", "holder"} {
+		if err := store.EnsureProject(ctx, id, "", id); err != nil {
+			t.Fatalf("EnsureProject(%q): %v", id, err)
+		}
+	}
+	movedDir, holderDir := t.TempDir(), t.TempDir()
+	oldRemote := func(string) string { return "git@github.com:old-owner/repo.git" }
+	newRemote := func(string) string { return "git@github.com:new-owner/repo.git" }
+	heldRemote := func(string) string { return "git@github.com:other/held.git" }
+	var out bytes.Buffer
+	if err := runProjectBindCore(ctx, store, &out, "moved", movedDir, oldRemote); err != nil {
+		t.Fatalf("seed moved: %v", err)
+	}
+	if err := runProjectBindCore(ctx, store, &out, "holder", holderDir, heldRemote); err != nil {
+		t.Fatalf("seed holder: %v", err)
+	}
+
+	out.Reset()
+	err := runProjectBindCore(ctx, store, &out, "moved", movedDir, newRemote)
+	if err == nil || !strings.Contains(err.Error(), "--remote-moved") {
+		t.Fatalf("a changed remote without the flag must be refused and name the flag, got %v", err)
+	}
+
+	moved := memory.BindOptions{ReplaceRemote: true}
+	out.Reset()
+	if err := runProjectBindCoreWith(ctx, store, &out, "moved", movedDir, heldRemote, moved); err == nil {
+		t.Fatalf("a remote another project records must still be refused (output:\n%s)", out.String())
+	}
+	out.Reset()
+	if err := runProjectBindCoreWith(ctx, store, &out, "moved", movedDir, noRemote, moved); err == nil {
+		t.Fatalf("--remote-moved at a path with no remote must be refused (output:\n%s)", out.String())
+	}
+
+	out.Reset()
+	if err := runProjectBindCoreWith(ctx, store, &out, "moved", movedDir, newRemote, moved); err != nil {
+		t.Fatalf("--remote-moved: %v", err)
+	}
+	if !strings.Contains(out.String(), "github.com/old-owner/repo") || !strings.Contains(out.String(), "github.com/new-owner/repo") {
+		t.Errorf("the report must show the old and new remote, got:\n%s", out.String())
+	}
+	// The new remote is now the recorded one: a plain bind with it succeeds and
+	// changes nothing, and the old remote is the one refused.
+	out.Reset()
+	if err := runProjectBindCore(ctx, store, &out, "moved", movedDir, newRemote); err != nil {
+		t.Fatalf("plain re-run with the new remote: %v", err)
+	}
+	if !strings.Contains(out.String(), "already bound") {
+		t.Errorf("a re-run must report nothing changed, got:\n%s", out.String())
+	}
+	if err := runProjectBindCore(ctx, store, &out, "moved", movedDir, oldRemote); err == nil {
+		t.Errorf("the replaced remote must now be refused")
 	}
 }
