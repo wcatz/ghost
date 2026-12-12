@@ -155,14 +155,17 @@ func workingMomentText(p hostevent.Payload, emit func(string, hostevent.Event)) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	lookup := cwd
+	var projectID string
 	if event == hostevent.EventEdit {
 		// An edit belongs to the project holding the edited file, not the one
 		// the session started in: a session can edit a file outside its own
 		// checkout, and that file's project (or none) decides what is relevant.
-		lookup = editedFileDir(in.ToolInput.FilePath, cwd)
+		// The home and root fallback to routing.default_project is session
+		// routing, so it is not applied to the file's directory.
+		projectID, _ = resolve(ctx, store, editedFileDir(in.ToolInput.FilePath, cwd))
+	} else {
+		projectID, _ = resolveSessionProject(ctx, store, cwd)
 	}
-	projectID, _ := resolveSessionProject(ctx, store, lookup)
 	if projectID == "" {
 		return "", event
 	}

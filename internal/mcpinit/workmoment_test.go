@@ -2,6 +2,7 @@ package mcpinit
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -486,6 +487,36 @@ func TestAnEditIsMatchedAgainstTheProjectHoldingTheFile(t *testing.T) {
 	ctrl, _ := momentContext(t, f.edit("sess-x3", "Edit", filepath.Join(f.projDir, "stophook.go"), "x := 1"))
 	if !strings.Contains(ctrl, "`mfile`") {
 		t.Fatalf("control: an edit in the session project must deliver its row:\n%s", ctrl)
+	}
+}
+
+// The home and root fallback to routing.default_project is session routing. An
+// edited file that no project holds resolves to nothing, even when its
+// directory is $HOME and a default project is configured.
+func TestAnEditOfAnUnownedFileInHomeIgnoresTheDefaultProject(t *testing.T) {
+	f := newMomentFixture(t)
+	t.Setenv("GHOST_ROUTING_DEFAULT_PROJECT", "momentproj")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home = mkdirAll(t, home)
+	db, err := memory.OpenReadDB(f.dbPath)
+	if err != nil {
+		t.Fatalf("OpenReadDB: %v", err)
+	}
+	id, _ := resolveSessionProject(context.Background(), sessionStore(db), home)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if id != "p1" {
+		t.Fatalf("control: a session in $HOME must fall back to the default project, got %q", id)
+	}
+	if out := f.edit("sess-h1", "Edit", filepath.Join(home, "stophook.go"), "x := 1"); out != "" {
+		t.Errorf("an edit of an unowned file in $HOME delivered the default project's row:\n%s", out)
+	}
+	if out := f.edit("sess-h2", "Edit", filepath.Join(home, "newdir", "stophook.go"), "x := 1"); out != "" {
+		t.Errorf("an edit under a missing directory in $HOME delivered the default project's row:\n%s", out)
 	}
 }
 
