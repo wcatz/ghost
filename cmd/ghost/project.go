@@ -227,6 +227,10 @@ func resolveProjectBindID(ctx context.Context, store *memory.Store, projectID st
 }
 
 func runProjectBindCore(ctx context.Context, store *memory.Store, out io.Writer, projectID, path string, detectRemote func(string) string) error {
+	return runProjectBindCoreWith(ctx, store, out, projectID, path, detectRemote, memory.BindOptions{})
+}
+
+func runProjectBindCoreWith(ctx context.Context, store *memory.Store, out io.Writer, projectID, path string, detectRemote func(string) string, opts memory.BindOptions) error {
 	if strings.TrimSpace(path) == "" {
 		return errors.New("no path given — usage: ghost project bind <project-id> <checkout-directory>")
 	}
@@ -260,7 +264,7 @@ func runProjectBindCore(ctx context.Context, store *memory.Store, out io.Writer,
 		remote = detectRemote(abs)
 	}
 
-	binding, err := store.BindProjectPath(ctx, id, abs, remote)
+	binding, err := store.BindProjectPathWith(ctx, id, abs, remote, opts)
 	if err != nil {
 		if errors.Is(err, memory.ErrBindPathUnprintable) && !errors.Is(err, memory.ErrSecretContent) {
 			return fmt.Errorf("%w — path %s", err, assemble.Label(abs))
@@ -282,6 +286,11 @@ func printBinding(out io.Writer, binding memory.ProjectBinding) error {
 	}
 	if binding.PathChanged {
 		if _, err := fmt.Fprintf(out, "  path: %s → %s\n", assemble.Label(binding.PreviousPath), path); err != nil {
+			return err
+		}
+	}
+	if binding.RemoteReplaced {
+		if _, err := fmt.Fprintf(out, "  repo_remote: %s → %s\n", assemble.Label(binding.PreviousRemote), assemble.Label(binding.RepoRemote)); err != nil {
 			return err
 		}
 	}
@@ -348,6 +357,7 @@ func writeUnboundProjectNotice(ctx context.Context, out io.Writer, store *memory
 }
 
 const projectBindUsage = `Usage: ghost project bind <project-id> <checkout-directory>
+       ghost project bind --remote-moved <project-id> <checkout-directory>
 
 Gives a project a recorded checkout, so a session in that directory resolves it.
 A project created over MCP records only a name, and a project upgraded from a
@@ -360,28 +370,35 @@ _global, an unknown project, a path that another project already records or
 that contains one, a path inside another project that has no repository
 remote, a path resolution could never match, and a repository another project
 already claims. Safe to re-run.
+
+A project keeps the repository remote it first recorded. When the repository
+itself moved (transferred to another owner, renamed, or a fork replaced by its
+upstream), pass --remote-moved to replace the recorded remote with the one at
+the checkout. It still refuses a remote another project already records.
 `
 
-func parseProjectBindArgs(args []string) (projectID, path string, showHelp bool, err error) {
+func parseProjectBindArgs(args []string) (projectID, path string, opts memory.BindOptions, showHelp bool, err error) {
 	var positional []string
 	for _, a := range args {
 		switch {
 		case a == "-h" || a == "--help":
-			return "", "", true, nil
+			return "", "", opts, true, nil
+		case a == "--remote-moved":
+			opts.ReplaceRemote = true
 		case strings.HasPrefix(a, "-"):
-			return "", "", false, fmt.Errorf("unknown flag %q", a)
+			return "", "", opts, false, fmt.Errorf("unknown flag %q", a)
 		default:
 			positional = append(positional, a)
 		}
 	}
 	if len(positional) != 2 {
-		return "", "", false, fmt.Errorf("expected a project id and a checkout directory, got %d argument(s)", len(positional))
+		return "", "", opts, false, fmt.Errorf("expected a project id and a checkout directory, got %d argument(s)", len(positional))
 	}
-	return positional[0], positional[1], false, nil
+	return positional[0], positional[1], opts, false, nil
 }
 
 func runProjectBind() {
-	project, path, showHelp, err := parseProjectBindArgs(os.Args[3:])
+	project, path, opts, showHelp, err := parseProjectBindArgs(os.Args[3:])
 	if showHelp {
 		if _, err := fmt.Fprint(os.Stdout, projectBindUsage); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: cannot print usage: %v\n", err)
@@ -396,7 +413,7 @@ func runProjectBind() {
 	_, _, store := bootstrap(os.Stderr, cliLogLevel(), failOnConfig)
 	defer store.Close() //nolint:errcheck
 
-	if err := runProjectBindCore(context.Background(), store, os.Stdout, project, path, repo.DetectRemote); err != nil {
+	if err := runProjectBindCoreWith(context.Background(), store, os.Stdout, project, path, repo.DetectRemote, opts); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
