@@ -2,6 +2,7 @@ package mcpinit
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -444,6 +445,81 @@ func TestWorkingMomentCapabilityIsClaudeCodeOnly(t *testing.T) {
 
 // With the relevance cutoff off the keyword leg returns the `_global` row too;
 // only the project filter keeps it out.
+// The project of an edit is the one holding the edited file. A session started
+// in p1 that edits a file outside every project gets nothing, and one that edits
+// a file in p2 gets p2's row, never p1's.
+func TestAnEditIsMatchedAgainstTheProjectHoldingTheFile(t *testing.T) {
+	f := newMomentFixture(t)
+	root := filepath.Dir(f.projDir)
+	outside := mkdirAll(t, filepath.Join(root, "elsewhere"))
+	if out := f.edit("sess-x1", "Edit", filepath.Join(outside, "stophook.go"), "x := 1"); out != "" {
+		t.Errorf("an edit outside every project delivered the session project's row:\n%s", out)
+	}
+
+	other := mkdirAll(t, filepath.Join(root, "other"))
+	canonical, err := filepath.EvalSymlinks(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := memory.OpenDB(f.dbPath)
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('p2', ?, 'otherproj')`, canonical); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO memories (id, project_id, category, content, source, importance)
+		VALUES ('mother', 'p2', 'gotcha', 'Editing stophook.go in the other checkout needs its own cooldown reset.', 'manual', 0.8)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	text, _ := momentContext(t, f.edit("sess-x2", "Edit", filepath.Join(canonical, "stophook.go"), "x := 1"))
+	if !strings.Contains(text, "`mother`") {
+		t.Errorf("the edited file's project row was not delivered:\n%s", text)
+	}
+	if strings.Contains(text, "`mfile`") {
+		t.Errorf("the session project's row was delivered for a file in another project:\n%s", text)
+	}
+
+	// Control: the same edit inside the session's own project still delivers.
+	ctrl, _ := momentContext(t, f.edit("sess-x3", "Edit", filepath.Join(f.projDir, "stophook.go"), "x := 1"))
+	if !strings.Contains(ctrl, "`mfile`") {
+		t.Fatalf("control: an edit in the session project must deliver its row:\n%s", ctrl)
+	}
+}
+
+// The home and root fallback to routing.default_project is session routing. An
+// edited file that no project holds resolves to nothing, even when its
+// directory is $HOME and a default project is configured.
+func TestAnEditOfAnUnownedFileInHomeIgnoresTheDefaultProject(t *testing.T) {
+	f := newMomentFixture(t)
+	t.Setenv("GHOST_ROUTING_DEFAULT_PROJECT", "momentproj")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home = mkdirAll(t, home)
+	db, err := memory.OpenReadDB(f.dbPath)
+	if err != nil {
+		t.Fatalf("OpenReadDB: %v", err)
+	}
+	id, _ := resolveSessionProject(context.Background(), sessionStore(db), home)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if id != "p1" {
+		t.Fatalf("control: a session in $HOME must fall back to the default project, got %q", id)
+	}
+	if out := f.edit("sess-h1", "Edit", filepath.Join(home, "stophook.go"), "x := 1"); out != "" {
+		t.Errorf("an edit of an unowned file in $HOME delivered the default project's row:\n%s", out)
+	}
+	if out := f.edit("sess-h2", "Edit", filepath.Join(home, "newdir", "stophook.go"), "x := 1"); out != "" {
+		t.Errorf("an edit under a missing directory in $HOME delivered the default project's row:\n%s", out)
+	}
+}
+
 func TestAGlobalRowIsNeverDelivered(t *testing.T) {
 	f := newMomentFixture(t)
 	t.Setenv("GHOST_CONTEXT_RELEVANCE_CUTOFF", "0")

@@ -155,7 +155,17 @@ func workingMomentText(p hostevent.Payload, emit func(string, hostevent.Event)) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	projectID, _ := resolveSessionProject(ctx, store, cwd)
+	var projectID string
+	if event == hostevent.EventEdit {
+		// An edit belongs to the project holding the edited file, not the one
+		// the session started in: a session can edit a file outside its own
+		// checkout, and that file's project (or none) decides what is relevant.
+		// The home and root fallback to routing.default_project is session
+		// routing, so it is not applied to the file's directory.
+		projectID, _ = resolve(ctx, store, editedFileDir(in.ToolInput.FilePath, cwd))
+	} else {
+		projectID, _ = resolveSessionProject(ctx, store, cwd)
+	}
 	if projectID == "" {
 		return "", event
 	}
@@ -256,6 +266,28 @@ func workingMomentText(p hostevent.Payload, emit func(string, hostevent.Event)) 
 	}
 	closeSink()
 	return "", event
+}
+
+// editedFileDir returns the nearest existing directory holding an edited file,
+// resolved against the session's cwd when the host sent a relative path, with
+// symlinks evaluated. The nearest existing ancestor is used because project
+// resolution reads the directory, and a host can report a path whose directory
+// is gone or not yet created.
+func editedFileDir(file, cwd string) string {
+	if !filepath.IsAbs(file) {
+		file = filepath.Join(cwd, file)
+	}
+	dir := filepath.Dir(filepath.Clean(file))
+	for {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			return resolved
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return dir
+		}
+		dir = parent
+	}
 }
 
 func hookEventNameFor(e hostevent.Event) string {
