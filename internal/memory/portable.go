@@ -650,7 +650,7 @@ func (s *Store) ImportMemory(ctx context.Context, m PortableMemory, opts ImportO
 		        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, m.ID, m.ProjectID, m.Category, content, importance, m.AccessCount,
 		m.LastAccessed, source, string(tags), pinned,
-		m.CreatedAt, m.UpdatedAt, m.ResolvedAt,
+		m.CreatedAt, m.UpdatedAt, nullIfEmptyPtr(m.ResolvedAt),
 		validity.ValidFrom, validity.ValidUntil, validity.VerifiedAt,
 		nullIfEmpty(m.Agent), nullIfEmpty(m.SessionID), nullIfEmpty(m.SourceRef),
 		m.Confidence, scopeJSON(m.Scope), retention, expires)
