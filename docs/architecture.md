@@ -351,9 +351,9 @@ Without a cache every search re-read and re-copied the whole corpus, and that ro
 load was 53% / 59% / 73% of a hybrid search at 1k / 10k / 50k memories
 ([#1031](https://github.com/wcatz/ghost/issues/1031)): SQLite stepping the join
 of `memory_embeddings` to `memories`, about 8 microseconds a row, which a larger
-page cache or `mmap` does not move. `internal/memory/vector_cache.go` keeps ONE
-immutable copy of the corpus per store and re-uses it while the database says it
-is still the corpus.
+page cache or `mmap` does not move. `internal/memory/vector_cache.go` keeps an
+immutable copy of the corpus for each searched scope (one project, or every
+project) and re-uses it while the database says it is still the corpus.
 
 **The signal is in the database.** Schema v24 adds `vector_epoch`, a one-row
 counter (created by its first bump, read as 0 until then) that triggers bump in the writing transaction, on exactly the writes that
@@ -394,18 +394,23 @@ drops these triggers with the table and must recreate them.
 the handle the rows would come from (on a miss a second statement reads the row
 count before the bound is applied). Inside `Candidates` that handle is its pinned
 read transaction, so a transaction whose
-snapshot is older than the held copy reads its own epoch, misses, and scores its
-own snapshot. The cache key is (epoch, configured embedding identity). A copy is
+snapshot is older than the held copies reads its own epoch, misses, and scores
+its own snapshot. The cache key is (epoch, configured embedding identity,
+scope). A project's load keeps that project's rows plus `_global`'s, so
+unrelated projects cannot push a small project past the bound, and a held
+cross-project copy serves project searches too. A copy is
 published only when it is exactly the state its epoch describes: read inside one
 transaction, or bracketed by two epoch reads that agree. A load a concurrent
 writer overlapped is used once, by the search that made it, and never kept, and a
-copy older than the one held is never published over it. Scoring runs on the
+copy older than the held ones is never published. Scoring runs on the
 immutable copy with the store lock released, as before (#556); the counter read
 and, on a miss, the load are the only parts under the lock.
 
 **What is cached.** The corpus without the query's questions: every row of the
-configured identity, whatever its width, in the order the database yielded it,
-plus the rows of any other identity as (project, model) pairs. The project and
+scope (a project's own plus `_global`'s, or the whole store for the
+cross-project leg) at the configured identity, whatever its width, in the order
+the database yielded it, plus the scope's rows of any other identity as
+(project, model) pairs. The project and
 `_global` filter, the width filter, the scope probe and the foreign / mismatched
 facts and warnings run per search over the copy (`viewVectorCorpus`), so the
 reported facts and the once-per-identity warning behave as on the uncached path.
@@ -415,13 +420,20 @@ rows and their order are identical too, whichever order the database scanned the
 in (`TestCachedVectorSearchMatchesTheUncachedPath`,
 `TestCachedVectorSearchAgreesWithTheUncachedPathOnTies`).
 
-**Bounded.** The cache holds one copy, at most `vectorCacheMaxBytes` (32 MiB, the
-scratch pool's own bound) of embeddings, and drops it after ten idle minutes. Worst-case resident memory is about twice the bound (the cache plus the scratch pool), and racing misses can briefly hold two copies.
+**Bounded.** The copies together hold at most `vectorCacheMaxBytes` (32 MiB, the
+scratch pool's own bound) of embeddings, and there are at most
+`vectorCacheMaxEntries` (32) of them; the least recently used is dropped first. A
+cross-project copy replaces the project copies it covers, and all of them are
+dropped after ten idle minutes. `_global`'s rows are repeated in each project
+copy and counted each time. Worst-case resident memory is about twice the bound
+(the cache plus the scratch pool), and racing misses can briefly hold extra
+copies.
 Above the bound it is never loaded for the cache — on a miss the row count of the
-rows the cache would keep (the configured identity, at the query's width, the same
-filters the uncached copy's count applies) is checked first; a hit reads only the
-counter — and the search is the uncached path, whose pooled scratch the copy sizes
-from the row count before it starts ([#1036](#the-vector-scan)).
+rows the cache would keep (a project's own plus `_global`'s, at the configured
+identity and the query's width, the same filters the uncached copy's count
+applies; the whole store for the cross-project leg) is checked first; a hit reads
+only the counter — and the search is the uncached path, whose pooled scratch the
+copy sizes from the row count before it starts ([#1036](#the-vector-scan)).
 A database without the counter (a schema older than v24
 opened read-only) is "do not cache", not an error.
 
