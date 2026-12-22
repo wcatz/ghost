@@ -1699,6 +1699,24 @@ func runReflect() {
 		fmt.Fprintf(os.Stderr, "error: get timestamp: %v\n", err)
 		os.Exit(1)
 	}
+	// Check the consolidation bound from the count alone first, without
+	// loading row content: an over-bound project is skipped (or refused)
+	// here, and materialising every row's full content only to discard it is
+	// the cost the bound exists to make cheap. Rows are loaded only for a
+	// project that is within the bound.
+	consolidatableCount, err := store.CountConsolidatableMemories(ctx, projectID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: count consolidatable memories: %v\n", err)
+		os.Exit(1)
+	}
+	if line, refuse := consolidationBound(assemble.Label(projectName), consolidatableCount, skipUnchanged, apply); line != "" {
+		if refuse {
+			fmt.Fprint(os.Stderr, line)
+			os.Exit(1)
+		}
+		fmt.Print(line)
+		return
+	}
 	// Load every memory, not a capped page: ReplaceNonManual replaces the whole
 	// non-manual/unpinned/unresolved/non-persistent set for the project, so the
 	// input must cover exactly that set. A LIMIT silently dropped the overflow
@@ -1738,9 +1756,10 @@ func runReflect() {
 			return
 		}
 	}
-	// Bound one consolidation's input; see maxConsolidationInput. Above it a
-	// manual run refuses, and the lifecycle's form of the command reports a
-	// skip, exiting 0 with nothing written and no signature stored.
+	// Second bound check, on the rows actually loaded: the count above and this
+	// load are separate reads, so a save between them can take a project over
+	// the bound. It also covers a disagreement between the SQL predicate and the
+	// in-memory filter.
 	if line, refuse := consolidationBound(assemble.Label(projectName), len(live), skipUnchanged, apply); line != "" {
 		if refuse {
 			fmt.Fprint(os.Stderr, line)
