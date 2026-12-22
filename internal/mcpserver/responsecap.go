@@ -15,6 +15,10 @@ type responsePart struct {
 	// cutNote follows the cut notice when this part is cut, and is measured
 	// with it.
 	cutNote string
+	// dropSole allows this part to be cut even when it is the only cuttable
+	// row left. Without it a sole oversized row is kept whole so the caller
+	// still receives the one row it asked for.
+	dropSole bool
 }
 
 func capResponseParts(parts []responsePart, budget int, advice string) (string, int) {
@@ -65,7 +69,18 @@ func capResponseParts(parts []responsePart, budget int, advice string) (string, 
 		}
 	}
 	cut := len(order) - 1
-	rowAlone := len(parts[order[cut]].text) > budget
+	at := order[cut]
+	if parts[at].dropSole {
+		cutSet[at] = true
+		cutNotes += parts[at].cutNote
+		if parts[at].pinned {
+			pinnedCut++
+		}
+		n := cut + 1
+		notice := responseCapNoticeFor(n, budget, advice, len(pinned) > 0) + responseCapPinnedNotice(pinnedCut, budget) + cutNotes
+		return strings.Join(trimmedParts(parts, cutSet), "") + notice, n
+	}
+	rowAlone := len(parts[at].text) > budget
 	notice := responseCapNoticeFirstKept(cut, budget, len(pinned) > 0, rowAlone) + responseCapPinnedNotice(pinnedCut, budget) + cutNotes
 	return strings.Join(trimmedParts(parts, cutSet), "") + notice, cut
 }

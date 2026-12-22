@@ -269,7 +269,7 @@ func (s *Server) projectContextBlock(ctx context.Context, projectID, asked strin
 		if len(body) > s.searchResponseCap()/projectLearnedCutShare {
 			parts = append(parts,
 				responsePart{text: head, section: 1},
-				responsePart{text: body, cuttable: true, cutNote: projectLearnedCutNote})
+				responsePart{text: body, cuttable: true, dropSole: true, cutNote: projectLearnedCutNote})
 		} else {
 			parts = append(parts, responsePart{text: head + body})
 		}

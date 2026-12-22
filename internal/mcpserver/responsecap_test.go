@@ -325,3 +325,37 @@ func TestCapResponsePartsKeepsTheCutNoteBesideTheFirstKeptRow(t *testing.T) {
 		t.Errorf("the cut note is missing: %s", tail(out, 400))
 	}
 }
+
+func TestProjectContextOversizedLearnedOnlyStaysInsideBudget(t *testing.T) {
+	srv, session := newCapSession(t)
+	learned := strings.Repeat("learned summary sentence. ", 800)
+	if len(learned) != 20800 {
+		t.Fatalf("fixture learned context is %d bytes, want 20800", len(learned))
+	}
+	if err := srv.store.UpdateLearnedContext(context.Background(), "abc123", learned, ""); err != nil {
+		t.Fatalf("UpdateLearnedContext: %v", err)
+	}
+
+	res := callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "test-project",
+		"limit":      100,
+	})
+	if res.IsError {
+		t.Fatalf("project_context failed: %s", resultText(res))
+	}
+	out := resultText(res)
+
+	assertWithinBudget(t, out)
+	if cut := cutCount(t, out); cut < 1 {
+		t.Errorf("no cut notice was reported, so the oversized learned summary was returned whole: bytes=%d", len(out))
+	}
+	if strings.Contains(out, "learned summary sentence.") {
+		t.Errorf("the learned paragraph survived the cut it should have been: bytes=%d", len(out))
+	}
+	if strings.Contains(out, "## Learned Context") {
+		t.Errorf("the heading survived its cut section: %s", tail(out, 400))
+	}
+	if !strings.Contains(out, projectLearnedCutNote) {
+		t.Errorf("the notice does not name the cut learned summary: %s", tail(out, 400))
+	}
+}
