@@ -336,11 +336,14 @@ ghost resolve myproject --mark a1b2c3d4,e5f6a7b8 --apply
 |---|---|
 | `--apply` | Stamp `resolved_at` on confirmed memories, or on the ones `--mark` names. |
 | `--reassess` | Re-judge memories that are already resolved instead of unresolved ones. |
+| `--stale-report` | Print a deterministic, no-LLM report of stale status-note candidates. Writes nothing to the store. |
+| `--older-than <duration>` | With `--stale-report`: age cutoff, default `14d`. Accepts `Nd` or a Go duration. |
+| `--out <path>` | With `--stale-report`: write one memory id per line for `--mark-file`. |
 | `--mark <ids>` | Stamp `resolved_at` on these named memories, on your say-so. Comma-separated. Not combinable with `--reassess`. |
 | `--mark-file <path>` | The same list, one id or prefix per line. |
 | `--only <ids>` | With `--reassess`: judge only these memories. |
 | `--only-file <path>` | With `--reassess`: the same, one id or prefix per line. |
-| `--source <host>` | Classify through `claude-code`, `opencode`, `codex`, or `goose`. Not used by `--mark`: nothing is classified. |
+| `--source <host>` | Classify through `claude-code`, `opencode`, `codex`, or `goose`. Not used by `--mark` or `--stale-report`. |
 | `--project <name>` | Project name instead of the positional form. Takes the next argument verbatim, so dash-prefixed names work. |
 
 The classifier is KEEP-biased in code, not only in prose. A local keyword prefilter proposes candidates, then a deterministic veto settles a candidate as KEEP with no harness call when its text carries a standing imperative (`never`, `do not`, `don't`, `must`, `always`, `required`), an open marker (`not yet`, `outstanding`, `still pending`, `still open`, `still stale`, `unresolved`, `todo`), or a commit-anchored fix (`fixed in commit`) — case-insensitive and word-bounded. The commit-anchored fix stays live because it states the current behaviour; the crash it fixes is retired by the supersedes edge instead, and the fix itself is retired when a regression supersedes it. The prompt asks whether an agent starting a fresh session would make a mistake, repeat work, or break a rule without the note, and states that a date, PR number, commit hash, or "fixed in" does not resolve one. It also resolves a note that only restates what the repository already holds — the repository is authoritative, so an agent reads the file — while keeping any note that adds a rule, a constraint, or a reason the code does not state, whatever paths it cites. A `RESOLVED` verdict must carry a `closed-by:` fact naming what made the note obsolete; a verdict without one is read as KEEP, so a note the harness cannot explain away stays injectable.
@@ -348,6 +351,20 @@ The classifier is KEEP-biased in code, not only in prose. A local keyword prefil
 Only explicit KEEP verdicts enter the cache (`memories.resolve_kept_hash`, written as `resolve.KeepStamp` — the bare content hash when no flag is filed against that memory, `<hash>:<flag count>` when one is (#880)); missing or garbled verdicts are counted as UNKNOWN, write nothing, and are asked again — and billed again — on **every** later pass for as long as the parser cannot read them. So "a flag re-asks the note exactly once" is a promise about a verdict that comes back: an explicit KEEP is re-stamped over the evidence it was judged with and then skipped, while a note whose verdict stays UNKNOWN never becomes a cache entry at all. It fails when no source-specific harness can be selected; it never silently falls back to another harness.
 
 `--apply` stamps only rows that still hold the text that was classified (#1052). The pass reads candidates, spends a classify call adjudicating them, and only then writes; a save or edit that rewrote a candidate's text in that window leaves the verdict about text the row no longer holds — and because `resolved_at` is persistent and removes the row from every session start, the write refuses the stamp rather than hiding a fresh instruction on a judgement about its previous text. The match is the exact content the verdict was judged against, and it is in the UPDATE's `WHERE` clause as well as the read that precedes it, so the row stays live and is counted separately in the summary line as **skipped as stale** (`resolved 0 (1 classify call(s)), 1 skipped as stale`). The applied listing that follows the summary names only the rows the write actually stamped: a refused row is not printed as resolved at all — least of all with the pre-write text a verdict was reached on, which is no longer what the store holds. Content, not `updated_at`, is the freshness key: the classifier is handed content (and the KEEP cache is content-keyed for the same reason), so a tag- or importance-only edit never invalidates a verdict, and two writes inside one clock second cannot confuse a rewrite with the save that stored the judged text. The match covers the project as well as the text, because `ghost_memory_promote` can move a row out of it mid-pass by changing `project_id` only — content cannot see that, and a pass over one project must not stamp a row that is no longer its decision (the `--mark` rule) — so a row promoted out of the pass's project mid-classify is counted **with** the stale rows, being a confirmed row the verdict stopped describing. A row declined for any **other** reason — pinned, recategorized, already resolved, `persistent` — is not counted as stale; that decline is silent, exactly as it was before. A demotion that rests on a supersedes edge or a correction memory is refused the same way when that signal is gone at write time — the edge withdrawn, the correction deleted or rewritten during the classify call (#1389) — and is counted with the stale rows.
+
+#### `--stale-report`
+
+Prints a deterministic, no-LLM candidate report for dated status notes that often outlive their usefulness:
+
+```bash
+ghost resolve myproject --stale-report
+ghost resolve myproject --stale-report --older-than 14d --out ids.txt
+ghost resolve myproject --mark-file ids.txt --apply
+```
+
+The report lists unpinned, non-persistent, non-preference/convention, unresolved rows with no `valid_until` set older than the cutoff whose text matches a named heuristic bucket: release/PR/merge/rollout activity near a date, "as of <date>", "not pushed", "awaiting", or "in progress". A date may be an ISO timestamp (`2026-01-15T10:00:00Z`) or carry an ordinal day (`Jan 15th`). Each row is bucketed by the first matching heuristic. The output prints id, date, and a one-line preview rendered through the existing helpers, and `--out` writes one id per line so the file feeds `--mark-file` unchanged. The report itself writes nothing to the store.
+
+For `_global`, where `--mark` refuses by design, the report prints full ids and names `ghost_memory_update` to set `valid_until` instead of suggesting `--mark --apply`. The report may include an optional supersession hint when a newer row in the same project names the same subject with a later version (a dotted number with a `v` prefix or exactly three parts; without the `v`, one that starts or ends with a year, such as `2026.03.01`, is read as a date). A stored id that cannot occupy one line of a `--mark-file` is left out of `--out`, and the report says how many were.
 
 #### `--reassess`
 

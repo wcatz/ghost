@@ -4167,12 +4167,21 @@ type resolveArgs struct {
 	// check, not a mode whose value nobody can read.
 	mark     []string
 	markFile string
+	// staleReport selects the deterministic, no-LLM stale-status candidate
+	// report. It writes nothing to the store; --out writes ids for --mark-file.
+	staleReport bool
+	// olderThan is the age cutoff for --stale-report (default 14d).
+	olderThan string
+	// out is the path --stale-report writes one id per line to.
+	out string
 }
 
 // hasMark reports whether the command line asked for a targeted mark. It is a
 // method rather than a repeated len() test so the dispatch, the parser's
 // refusal and the report cannot each spell the condition differently.
 func (a resolveArgs) hasMark() bool { return len(a.mark) > 0 || a.markFile != "" }
+
+func (a resolveArgs) hasStaleReport() bool { return a.staleReport }
 
 // runSupersedeWithdraw implements `ghost supersede <project> --withdraw <source>
 // <target> [--apply]`: the operator's own withdrawal of the named edges.
@@ -4332,6 +4341,36 @@ func parseResolveArgs(args []string) (resolveArgs, error) {
 			out.apply = true
 		case args[i] == "--reassess":
 			out.reassess = true
+		case args[i] == "--stale-report":
+			out.staleReport = true
+		case args[i] == "--older-than" && i+1 < len(args):
+			if strings.TrimSpace(args[i+1]) == "" {
+				return resolveArgs{}, errors.New("--older-than requires a duration like 14d")
+			}
+			out.olderThan = args[i+1]
+			i++
+		case strings.HasPrefix(args[i], "--older-than="):
+			v := strings.TrimPrefix(args[i], "--older-than=")
+			if strings.TrimSpace(v) == "" {
+				return resolveArgs{}, errors.New("--older-than requires a duration like 14d")
+			}
+			out.olderThan = v
+		case args[i] == "--older-than":
+			return resolveArgs{}, errors.New("--older-than requires a duration like 14d")
+		case args[i] == "--out" && i+1 < len(args):
+			if strings.TrimSpace(args[i+1]) == "" {
+				return resolveArgs{}, errors.New("--out requires a path")
+			}
+			out.out = args[i+1]
+			i++
+		case strings.HasPrefix(args[i], "--out="):
+			v := strings.TrimPrefix(args[i], "--out=")
+			if strings.TrimSpace(v) == "" {
+				return resolveArgs{}, errors.New("--out requires a path")
+			}
+			out.out = v
+		case args[i] == "--out":
+			return resolveArgs{}, errors.New("--out requires a path")
 		case args[i] == "--mark" && i+1 < len(args):
 			if err := addRefs("--mark", &out.mark, args[i+1]); err != nil {
 				return resolveArgs{}, err
@@ -4444,6 +4483,16 @@ func parseResolveArgs(args []string) (resolveArgs, error) {
 	if projectSeen && out.project == "" {
 		return resolveArgs{}, errors.New("--project requires a value")
 	}
+	if out.staleReport {
+		if out.reassess || len(out.mark) > 0 || out.markFile != "" || len(out.only) > 0 || out.onlyFile != "" {
+			return resolveArgs{}, errors.New("--stale-report is a read-only candidate report; run it separately from --mark, --reassess, and --only")
+		}
+		if out.apply {
+			return resolveArgs{}, errors.New("--stale-report writes nothing to the store; use --out to write ids for --mark-file, then run --mark --apply")
+		}
+	} else if out.olderThan != "" || out.out != "" {
+		return resolveArgs{}, errors.New("--older-than and --out require --stale-report")
+	}
 	if len(out.mark) > 0 || out.markFile != "" {
 		if out.reassess {
 			return resolveArgs{}, errors.New("--mark stamps the memories you name and --reassess re-judges the ones ALREADY resolved; run them as two commands")
@@ -4535,6 +4584,18 @@ Flags:
   --reassess      Re-judge memories that are ALREADY resolved and, with --apply,
                   clear resolved_at on the ones that now come back KEEP. This is
                   how a wrong resolution is repaired.
+  --stale-report  Print a deterministic, no-LLM report of stale status-note
+                  candidates (no store writes). Buckets rows by heuristic:
+                  release/PR/merge/rollout activity near a date, "as of <date>",
+                  "not pushed", "awaiting", and "in progress". Only unpinned,
+                  non-persistent, non-preference/convention, unresolved rows with
+                  no valid_until, older than --older-than, are listed. Prints id, date, and a
+                  one-line preview; --out writes one id per line for --mark-file.
+                  For _global, where --mark refuses, ids print in full: set
+                  valid_until on selected ones with ghost_memory_update.
+  --older-than d  With --stale-report: age cutoff (default 14d). Accepts Nd
+                  (days) or a Go duration like 336h.
+  --out p         With --stale-report: write one memory id per line to p.
   --mark ids      Stamp resolved_at on THESE memories, on your say-so: a
                   comma-separated list of memory ids, or of 8+ character
                   prefixes. Nothing is classified, so no harness is called and
@@ -4597,9 +4658,8 @@ stamped nothing, so a repair command would name memories the run never touched.
 // the operator's own mark of the memories they name (#714).
 //
 // It is a named function because runResolve calls os.Exit on every error path,
-// and this one is worth driving on its own: it is the only mode of `ghost
-// resolve` that never asks a model anything, so the report's whole content is
-// what the operator named and what became of it.
+// and this one is worth driving on its own: it asks no model anything, so the
+// report's whole content is what the operator named and what became of it.
 //
 // The report is printed BEFORE the error is raised and the non-zero exit stays,
 // and the two are not in tension here: the write is one transaction over the
@@ -4935,14 +4995,15 @@ func runResolve() {
 		os.Exit(1)
 	}
 
-	// --mark is dispatched BEFORE the harness is detected or spawned, and that
-	// ordering is the feature rather than an optimisation: it judges nothing, so
-	// a machine that cannot spawn a CLI harness at all can still repair its
-	// corpus, nothing is billed, and a --source the caller passed has nothing to
-	// override. Every other mode reaches this point needing a classifier, so it
-	// pays for one.
+	// --mark and --stale-report are dispatched BEFORE the harness is detected or
+	// spawned: neither judges with an LLM, so neither can spawn a harness, bill a
+	// call, or need --source.
 	if parsed.hasMark() {
 		runResolveMark(parsed, apply)
+		return
+	}
+	if parsed.hasStaleReport() {
+		runResolveStaleReport(parsed)
 		return
 	}
 
@@ -5012,6 +5073,87 @@ func runResolve() {
 	if !apply && res.Confirmed+res.Superseded+res.Corrected > 0 {
 		fmt.Println("\nRe-run with --apply to mark these resolved.")
 	}
+}
+
+// runResolveStaleReport implements `ghost resolve <project> --stale-report`:
+// it prints the report, writes the ids to --out, and writes nothing to the store.
+func runResolveStaleReport(parsed resolveArgs) {
+	projectName := parsed.project
+	older := parsed.olderThan
+	if older == "" {
+		older = "14d"
+	}
+	olderThan, err := resolve.ParseOlderThan(older)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	_, _, store := bootstrap(os.Stderr, cliLogLevel(), failOnConfig)
+	defer store.Close() //nolint:errcheck
+	ctx := context.Background()
+	projectID := resolveProjectOrExit(ctx, store, projectName)
+
+	res, err := resolve.RunStaleReport(ctx, store, projectID, olderThan, time.Now().UTC())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Print(resolveStaleReportText(projectName, projectID, res))
+	if parsed.out != "" {
+		if err := os.WriteFile(parsed.out, []byte(res.IDLines()), 0600); err != nil {
+			fmt.Fprintf(os.Stderr, "error: write --out: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "wrote %d id(s) to %s\n", len(res.Candidates)-res.Unwritable(), parsed.out)
+	}
+}
+
+// resolveStaleReportText renders the report. _global rows print whole ids,
+// because ghost_memory_update looks an id up exactly.
+func resolveStaleReportText(projectName, projectID string, res resolve.StaleReport) string {
+	var b strings.Builder
+	label := assemble.Label(projectName)
+	fmt.Fprintf(&b, "%s: stale-status candidates older than %s (cutoff %s): %d\n",
+		label, res.OlderThan, res.Cutoff.UTC().Format("2006-01-02"), len(res.Candidates))
+	if projectID == memory.GlobalProjectID {
+		b.WriteString("  _global: --mark refuses this project; set valid_until on selected ids with ghost_memory_update.\n")
+	}
+	if len(res.Candidates) == 0 {
+		return b.String()
+	}
+	if n := res.Unwritable(); n > 0 {
+		fmt.Fprintf(&b, "  %d id(s) cannot be written one per line; --out leaves them out.\n", n)
+	}
+	byBucket := map[string][]resolve.StaleCandidate{}
+	for _, c := range res.Candidates {
+		byBucket[c.Heuristic] = append(byBucket[c.Heuristic], c)
+	}
+	for _, h := range resolve.Heuristics {
+		rows := byBucket[h]
+		if len(rows) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "\n[%s] %d\n", h, len(rows))
+		for _, c := range rows {
+			hint := ""
+			if c.NewerID != "" {
+				hint = fmt.Sprintf("  hint: newer row %s mentions %s", shortID(c.NewerID), c.NewerVersion)
+			}
+			id := shortID(c.Memory.ID)
+			if projectID == memory.GlobalProjectID {
+				id = assemble.Token(c.Memory.ID)
+			}
+			fmt.Fprintf(&b, "  %s  %s  %s%s\n",
+				id,
+				resolve.FormatCreatedDate(c.Memory.CreatedAt),
+				displayStored(c.Memory.Content, c.Memory.Category, 72),
+				hint)
+		}
+	}
+	if projectID != memory.GlobalProjectID && len(res.Candidates) > 0 {
+		b.WriteString("\nReview the list, then mark selected ids: ghost resolve <project> --mark-file <file> --apply\n")
+	}
+	return b.String()
 }
 
 // memoryLines renders the per-memory listing the two resolve listings share: one
