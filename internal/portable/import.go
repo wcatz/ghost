@@ -622,12 +622,13 @@ func linkKey(l *memory.PortableLink) string {
 // through the same guard every other record kind follows: where either holds
 // a token-shaped value the label is the record's id, because both are artifact
 // text that reaches output in the per-record line and again in the
-// rejected-records list, and the refusal message already withholds them. The
-// scan runs on the raw fields that build the label, not the rendered form, so
-// the detector sees what the artifact carried.
+// rejected-records list, and the refusal message already withholds them. That
+// fallback id goes through the renderer too, since the export report prints the
+// label as it stands. The scan runs on the raw fields that build the label, not
+// the rendered form, so the detector sees what the artifact carried.
 func linkDetail(l *memory.PortableLink) string {
 	raw := l.Relation + " " + assemble.Token(l.TargetID)
-	return safeDetail(raw, l.Relation+" "+l.TargetID, l.SourceID)
+	return safeDetail(raw, l.Relation+" "+l.TargetID, assemble.Token(l.SourceID))
 }
 
 func requirePayload(p parsedRecord) error {
