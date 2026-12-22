@@ -55,6 +55,7 @@ type hookAction struct {
 type settingsFile struct {
 	path         string
 	raw          map[string]json.RawMessage
+	original     map[string]json.RawMessage
 	keyOrder     []string
 	ghostManaged bool
 	bom          string
@@ -103,6 +104,10 @@ func loadSettings(path string) (*settingsFile, error) {
 		if s.raw == nil {
 			return nil, fmt.Errorf("%s is null", filepath.Base(path))
 		}
+		s.original = make(map[string]json.RawMessage, len(s.raw))
+		for k, v := range s.raw {
+			s.original[k] = v
+		}
 	}
 	s.ghostManaged = s.holdsOnlyGhostManaged()
 	return s, nil
@@ -120,7 +125,7 @@ func (s *settingsFile) save() error {
 		}
 	}
 
-	out, err := marshalOrderedRawObjectPretty(s.raw, s.keyOrder)
+	out, err := marshalOrderedRawObjectPretty(s.raw, s.keyOrder, s.original)
 	if err != nil {
 		return fmt.Errorf("marshal settings: %w", err)
 	}
@@ -774,7 +779,7 @@ func (s *settingsFile) setRaw(key string, value json.RawMessage) {
 	s.raw[key] = value
 }
 
-func marshalOrderedRawObjectCompact(raw map[string]json.RawMessage, order []string) ([]byte, error) {
+func orderedRawObjectFields(raw map[string]json.RawMessage, order []string) []string {
 	seen := make(map[string]bool)
 	var fields []string
 	for _, k := range order {
@@ -790,7 +795,11 @@ func marshalOrderedRawObjectCompact(raw map[string]json.RawMessage, order []stri
 		}
 	}
 	sort.Strings(rest)
-	fields = append(fields, rest...)
+	return append(fields, rest...)
+}
+
+func marshalOrderedRawObjectCompact(raw map[string]json.RawMessage, order []string) ([]byte, error) {
+	fields := orderedRawObjectFields(raw, order)
 
 	var buf bytes.Buffer
 	buf.WriteByte('{')
@@ -810,16 +819,147 @@ func marshalOrderedRawObjectCompact(raw map[string]json.RawMessage, order []stri
 	return buf.Bytes(), nil
 }
 
-func marshalOrderedRawObjectPretty(raw map[string]json.RawMessage, order []string) ([]byte, error) {
-	compact, err := marshalOrderedRawObjectCompact(raw, order)
-	if err != nil {
-		return nil, err
+// marshalOrderedRawObjectPretty renders raw as a JSON object whose keys appear
+// in order, one per line at two-space indent; raw is a map, so this level has
+// one entry per key. A value, or a value nested in one, whose bytes occur in
+// original is embedded verbatim; a container that changed (or is new, as on a
+// fresh install) is indented at its depth, keeping every field its bytes hold
+// in order, duplicate keys included (#1882).
+func marshalOrderedRawObjectPretty(raw map[string]json.RawMessage, order []string, original map[string]json.RawMessage) ([]byte, error) {
+	fields := orderedRawObjectFields(raw, order)
+	if len(fields) == 0 {
+		return []byte("{}"), nil
 	}
-	var pretty bytes.Buffer
-	if err := json.Indent(&pretty, compact, "", "  "); err != nil {
-		return nil, err
+	kept := make(map[string]bool)
+	for _, v := range original {
+		collectContainers(v, kept)
 	}
-	return pretty.Bytes(), nil
+	var buf bytes.Buffer
+	buf.WriteString("{\n")
+	for i, k := range fields {
+		buf.WriteString("  ")
+		keyBytes, err := marshalNoEscape(k)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(keyBytes)
+		buf.WriteString(": ")
+		value, err := marshalRawValuePretty(raw[k], kept, "  ")
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(value)
+		if i < len(fields)-1 {
+			buf.WriteByte(',')
+		}
+		buf.WriteByte('\n')
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+// collectContainers records the bytes of every object and array in raw,
+// raw itself included.
+func collectContainers(raw json.RawMessage, into map[string]bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return
+	}
+	switch trimmed[0] {
+	case '{':
+		obj, ok := decodeCodexObject(trimmed)
+		if !ok {
+			return
+		}
+		into[string(trimmed)] = true
+		for _, f := range obj.fields {
+			collectContainers(f.value, into)
+		}
+	case '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return
+		}
+		into[string(trimmed)] = true
+		for _, item := range items {
+			collectContainers(item, into)
+		}
+	}
+}
+
+// marshalRawValuePretty renders one raw JSON value at the given indentation.
+// A scalar, or a container whose bytes are in kept, is returned verbatim. Any
+// other object or array is laid out one child per line, recursively.
+func marshalRawValuePretty(value json.RawMessage, kept map[string]bool, indent string) ([]byte, error) {
+	trimmed := bytes.TrimSpace(value)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("empty JSON value")
+	}
+	if kept[string(trimmed)] {
+		return trimmed, nil
+	}
+	switch trimmed[0] {
+	case '{':
+		obj, ok := decodeCodexObject(trimmed)
+		if !ok {
+			return nil, fmt.Errorf("invalid JSON object")
+		}
+		if len(obj.fields) == 0 {
+			return []byte("{}"), nil
+		}
+		var buf bytes.Buffer
+		buf.WriteString("{\n")
+		for i, f := range obj.fields {
+			buf.WriteString(indent)
+			buf.WriteString("  ")
+			keyBytes, err := marshalNoEscape(f.key)
+			if err != nil {
+				return nil, err
+			}
+			buf.Write(keyBytes)
+			buf.WriteString(": ")
+			child, err := marshalRawValuePretty(f.value, kept, indent+"  ")
+			if err != nil {
+				return nil, err
+			}
+			buf.Write(child)
+			if i < len(obj.fields)-1 {
+				buf.WriteByte(',')
+			}
+			buf.WriteByte('\n')
+		}
+		buf.WriteString(indent)
+		buf.WriteByte('}')
+		return buf.Bytes(), nil
+	case '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil, err
+		}
+		if len(items) == 0 {
+			return []byte("[]"), nil
+		}
+		var buf bytes.Buffer
+		buf.WriteString("[\n")
+		for i, item := range items {
+			buf.WriteString(indent)
+			buf.WriteString("  ")
+			child, err := marshalRawValuePretty(item, kept, indent+"  ")
+			if err != nil {
+				return nil, err
+			}
+			buf.Write(child)
+			if i < len(items)-1 {
+				buf.WriteByte(',')
+			}
+			buf.WriteByte('\n')
+		}
+		buf.WriteString(indent)
+		buf.WriteByte(']')
+		return buf.Bytes(), nil
+	default:
+		return trimmed, nil
+	}
 }
 
 func marshalRawSliceCompact(items []json.RawMessage) json.RawMessage {
