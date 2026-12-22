@@ -242,3 +242,154 @@ func TestImportReportNeverEchoesARefusedCategoryOrSource(t *testing.T) {
 		}
 	}
 }
+
+// TestLinkImportReportWithholdsTokenShapedRelation pins the link detail to the
+// same rule every other record kind follows: where the relation holds a
+// token-shaped value, the report names the record by its id and the format,
+// never the value. The refusal message already withholds the value through
+// the shared refusal renderer; the detail is the other place the value could
+// reach output, in the per-record line and again in the rejected-records
+// list.
+func TestLinkImportReportWithholdsTokenShapedRelation(t *testing.T) {
+	// Assembled rather than written out: the same format the detector reads,
+	// built so no checkout holds the value as text.
+	relation := "ghp_" + strings.Repeat("a", 36)
+
+	for _, apply := range []bool{false, true} {
+		name := "dry run"
+		if apply {
+			name = "apply"
+		}
+		t.Run(name, func(t *testing.T) {
+			body := `{"type":"header","schema_version":3,"features":["links","retention"]}` + "\n" +
+				`{"type":"project","project":{"id":"p1","path":"/src/p1","name":"one"}}` + "\n" +
+				`{"type":"memory","memory":{"id":"a","project_id":"p1","category":"fact","content":"new answer","source":"manual","created_at":"2026-01-01 00:00:00","updated_at":"2026-01-01 00:00:00"}}` + "\n" +
+				`{"type":"memory","memory":{"id":"b","project_id":"p1","category":"fact","content":"old answer","source":"manual","created_at":"2026-01-01 00:00:00","updated_at":"2026-01-01 00:00:00"}}` + "\n" +
+				`{"type":"link","link":{"source_id":"a","target_id":"b","relation":"` + relation + `","strength":0.9,"source":"llm","created_at":"2026-01-03 00:00:00"}}` + "\n"
+
+			store := newTestStore(t)
+			var results []RecordResult
+			report, _ := Import(context.Background(), store, strings.NewReader(body),
+				ImportOptions{Apply: apply}, func(r RecordResult) { results = append(results, r) })
+
+			if report.Rejected != 1 {
+				t.Fatalf("Rejected = %d, want 1: %v", report.Rejected, report.Errors)
+			}
+			var printed []string
+			for _, e := range report.Errors {
+				printed = append(printed, e.Error())
+			}
+			for _, r := range results {
+				errText := ""
+				if r.Error != nil {
+					errText = r.Error.Error()
+				}
+				printed = append(printed, r.Detail, errText)
+			}
+			joined := strings.Join(printed, "\n")
+			if strings.Contains(joined, relation) {
+				t.Errorf("the report echoed the token-shaped relation:\n%s", joined)
+			}
+			if !strings.Contains(joined, "GitHub personal access token") {
+				t.Errorf("the report does not name the token format it refused:\n%s", joined)
+			}
+			for _, r := range results {
+				if r.Type == TypeLink {
+					if r.Detail != "a" {
+						t.Errorf("link Detail = %q, want the record id %q", r.Detail, "a")
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestLinkImportReportWithholdsTokenShapedTarget pins the other half of the
+// link label: the guard scans the whole label, not only the relation, so a
+// token-shaped target with an ordinary relation is named by the source id.
+// The refusal already withholds the target through the shared refusal
+// renderer; the detail is the other place it could reach output.
+func TestLinkImportReportWithholdsTokenShapedTarget(t *testing.T) {
+	// Assembled rather than written out, so no checkout holds it as text.
+	target := "ghp_" + strings.Repeat("a", 36)
+
+	for _, apply := range []bool{false, true} {
+		name := "dry run"
+		if apply {
+			name = "apply"
+		}
+		t.Run(name, func(t *testing.T) {
+			body := `{"type":"header","schema_version":3,"features":["links","retention"]}` + "\n" +
+				`{"type":"project","project":{"id":"p1","path":"/src/p1","name":"one"}}` + "\n" +
+				`{"type":"memory","memory":{"id":"a","project_id":"p1","category":"fact","content":"new answer","source":"manual","created_at":"2026-01-01 00:00:00","updated_at":"2026-01-01 00:00:00"}}` + "\n" +
+				`{"type":"link","link":{"source_id":"a","target_id":"` + target + `","relation":"supersedes","strength":0.9,"source":"llm","created_at":"2026-01-03 00:00:00"}}` + "\n"
+
+			store := newTestStore(t)
+			var results []RecordResult
+			report, _ := Import(context.Background(), store, strings.NewReader(body),
+				ImportOptions{Apply: apply}, func(r RecordResult) { results = append(results, r) })
+
+			if report.Rejected != 1 {
+				t.Fatalf("Rejected = %d, want 1: %v", report.Rejected, report.Errors)
+			}
+			var printed []string
+			for _, e := range report.Errors {
+				printed = append(printed, e.Error())
+			}
+			for _, r := range results {
+				errText := ""
+				if r.Error != nil {
+					errText = r.Error.Error()
+				}
+				printed = append(printed, r.Detail, errText)
+			}
+			joined := strings.Join(printed, "\n")
+			if strings.Contains(joined, target) {
+				t.Errorf("the report echoed the token-shaped target:\n%s", joined)
+			}
+			if !strings.Contains(joined, "GitHub personal access token") {
+				t.Errorf("the report does not name the token format it refused:\n%s", joined)
+			}
+			for _, r := range results {
+				if r.Type == TypeLink {
+					if r.Detail != "a" {
+						t.Errorf("link Detail = %q, want the record id %q", r.Detail, "a")
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestLinkImportReportStillLabelsOrdinaryRelation is the other half: a stored
+// edge whose relation is ordinary keeps its relation and target in the detail,
+// so the reader can tell which edge is on the line.
+func TestLinkImportReportStillLabelsOrdinaryRelation(t *testing.T) {
+	body := `{"type":"header","schema_version":3,"features":["links","retention"]}` + "\n" +
+		`{"type":"project","project":{"id":"p1","path":"/src/p1","name":"one"}}` + "\n" +
+		`{"type":"memory","memory":{"id":"a","project_id":"p1","category":"fact","content":"new answer","source":"manual","created_at":"2026-01-01 00:00:00","updated_at":"2026-01-01 00:00:00"}}` + "\n" +
+		`{"type":"memory","memory":{"id":"b","project_id":"p1","category":"fact","content":"old answer","source":"manual","created_at":"2026-01-01 00:00:00","updated_at":"2026-01-01 00:00:00"}}` + "\n" +
+		`{"type":"link","link":{"source_id":"a","target_id":"b","relation":"supersedes","strength":0.9,"source":"llm","created_at":"2026-01-03 00:00:00"}}` + "\n"
+
+	for _, apply := range []bool{false, true} {
+		name := "dry run"
+		if apply {
+			name = "apply"
+		}
+		t.Run(name, func(t *testing.T) {
+			store := newTestStore(t)
+			var results []RecordResult
+			report, _ := Import(context.Background(), store, strings.NewReader(body),
+				ImportOptions{Apply: apply}, func(r RecordResult) { results = append(results, r) })
+
+			if report.Rejected != 0 {
+				t.Fatalf("Rejected = %d, want 0: %v", report.Rejected, report.Errors)
+			}
+			for _, r := range results {
+				if r.Type == TypeLink && r.Detail != "supersedes b" {
+					t.Errorf("link Detail = %q, want %q", r.Detail, "supersedes b")
+				}
+			}
+		})
+	}
+}
