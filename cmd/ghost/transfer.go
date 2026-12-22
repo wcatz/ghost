@@ -953,6 +953,8 @@ func printRecordLine(out io.Writer, r portable.RecordResult) error {
 			why = "not in this artifact or this store"
 		case portable.DropCycle:
 			why = "part of a cycle"
+		case portable.DropTokenShaped:
+			why = "token-shaped, so not restored from this store"
 		}
 		detail += fmt.Sprintf(" (%s %s dropped: %s)", field, memory.GuardedToken(field, r.DroppedRef), why)
 	}

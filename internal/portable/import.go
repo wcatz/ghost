@@ -50,6 +50,9 @@ const (
 	DropRejected DropReason = iota
 	DropAbsent
 	DropCycle
+	// DropTokenShaped is a pointer at a row the store does hold that is not
+	// written back because the pointer itself is token-shaped.
+	DropTokenShaped
 )
 
 // ImportReport summarises one import run, counted per record type.
@@ -522,7 +525,13 @@ func planRecords(recs []parsedRecord, unread []unreadable, s *memory.Store, ctx 
 						return outcome{action: ActionReject, err: fmt.Errorf("look up the task blocked_by names, %s: %w", memory.RefusalArg("blocked_by", dropped), err)}
 					}
 					if held && !createdTasks[dropped] {
-						task.BlockedBy, dropped = dropped, ""
+						// An older store can hold the row under a token-shaped
+						// id; holding it is no reason to write the value again.
+						if memory.CheckImportedRef("blocked_by", dropped) == nil {
+							task.BlockedBy, dropped = dropped, ""
+						} else if reason == DropAbsent {
+							reason = DropTokenShaped
+						}
 					}
 				}
 				created, clamped, err := s.ImportTask(ctx, task, opts.Apply)
@@ -569,7 +578,13 @@ func planRecords(recs []parsedRecord, unread []unreadable, s *memory.Store, ctx 
 						return outcome{action: ActionReject, err: fmt.Errorf("look up the decision superseded_by names, %s: %w", memory.RefusalArg("superseded_by", dropped), err)}
 					}
 					if held && !createdDecisions[dropped] {
-						decision.SupersededBy, dropped = dropped, ""
+						// An older store can hold the row under a token-shaped
+						// id; holding it is no reason to write the value again.
+						if memory.CheckImportedRef("superseded_by", dropped) == nil {
+							decision.SupersededBy, dropped = dropped, ""
+						} else if reason == DropAbsent {
+							reason = DropTokenShaped
+						}
 					}
 				}
 				created, clamped, err := s.ImportDecision(ctx, decision, opts.Apply)

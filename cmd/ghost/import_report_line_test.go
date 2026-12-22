@@ -119,6 +119,11 @@ func TestTheImportRecordLineNamesADroppedPointer(t *testing.T) {
 				Detail: "kept", DroppedRef: "dx9", DropReason: portable.DropAbsent},
 			want: "  create  decision: line 3  \"kept\" (da1) (superseded_by dx9 dropped: not in this artifact or this store)\n",
 		},
+		"task whose pointer is token-shaped": {
+			r: portable.RecordResult{Type: portable.TypeTask, ID: "ta1", Line: 3, Action: portable.ActionCreate,
+				Detail: "blocked", DroppedRef: "tx9", DropReason: portable.DropTokenShaped},
+			want: "  create  task:     line 3  \"blocked\" (ta1) (blocked_by tx9 dropped: token-shaped, so not restored from this store)\n",
+		},
 		"task in a cycle": {
 			r: portable.RecordResult{Type: portable.TypeTask, ID: "tc1", Line: 3, Action: portable.ActionCreate,
 				Detail: "blocked", DroppedRef: "tc2", DropReason: portable.DropCycle},
@@ -141,7 +146,7 @@ func TestTheImportRecordLineNamesADroppedPointer(t *testing.T) {
 		})
 	}
 
-	for _, reason := range []portable.DropReason{portable.DropRejected, portable.DropAbsent, portable.DropCycle} {
+	for _, reason := range []portable.DropReason{portable.DropRejected, portable.DropAbsent, portable.DropCycle, portable.DropTokenShaped} {
 		var buf bytes.Buffer
 		if err := printRecordLine(&buf, portable.RecordResult{Type: portable.TypeTask, ID: "tb2", Line: 4,
 			Action: portable.ActionCreate, Detail: "blocked", DroppedRef: "AAAA\n- forged", DropReason: reason}); err != nil {
