@@ -2,6 +2,7 @@ package assemble
 
 import (
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -619,6 +620,10 @@ func (p *pipeline) fitResponse(base Result) (Result, error) {
 		p.dropped[lowest.ID] = reasonBudgetDropped
 		p.droppedBy[stageResponseFit]++
 		p.trace.decide(lowest.ID, lowest.ProjectID, stageResponseFit, reasonBudgetDropped, lowest.Score)
+		if p.passive && lowest.Pinned {
+			// A byte-cap cut ends the pin's slot guarantee like a row-cap cut.
+			p.trace.addPinnedCut(lowest.ProjectID, 1)
+		}
 		dropped = append(dropped, lowest.ID)
 		return p.items
 	}
@@ -675,8 +680,13 @@ func (p *pipeline) allCutFraming() int {
 func (p *pipeline) allCutTrace() *Trace {
 	t := *p.trace
 	t.Decisions = append(make([]Decision, 0, len(p.trace.Decisions)+len(p.items)), p.trace.Decisions...)
+	// Cloned because t shares the map with the real trace.
+	t.PinnedCut = maps.Clone(p.trace.PinnedCut)
 	for _, it := range p.items {
 		t.decide(it.ID, it.ProjectID, stageResponseFit, reasonBudgetDropped, it.Score)
+		if p.passive && it.Pinned {
+			t.addPinnedCut(it.ProjectID, 1)
+		}
 	}
 	return &t
 }

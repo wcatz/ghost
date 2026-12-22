@@ -37,6 +37,13 @@ const bandFramingMargin = 300
 // are over the 9,000-byte cap.
 func seedFitBandStore(t *testing.T) (dbPath, projectPath string) {
 	t.Helper()
+	return seedFitBandStoreWith(t, bandNameBytes, false)
+}
+
+// seedFitBandStoreWith is seedFitBandStore with the project name's length, and
+// whether every memory row is pinned, chosen by the caller.
+func seedFitBandStoreWith(t *testing.T, nameBytes int, pinned bool) (dbPath, projectPath string) {
+	t.Helper()
 	ghostDir := filepath.Join(t.TempDir(), "ghost")
 	if err := os.MkdirAll(ghostDir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -65,7 +72,7 @@ func seedFitBandStore(t *testing.T) (dbPath, projectPath string) {
 	// spelling the caller never types — the long form of a Windows 8.3 short name
 	// in a temp directory — reaches no candidate, and this project's name (below)
 	// is far too long to be the basename fallback the other fixtures lean on.
-	exec(`INSERT INTO projects (id, path, name) VALUES ('pband', ?, ?)`, projectPath, strings.Repeat("n", bandNameBytes))
+	exec(`INSERT INTO projects (id, path, name) VALUES ('pband', ?, ?)`, projectPath, strings.Repeat("n", nameBytes))
 	// Past its 1,000-byte bound: the read decides how much the block spends.
 	exec(`INSERT INTO ghost_state (project_id, learned_context) VALUES ('pband', ?)`,
 		strings.Repeat("Learned summary sentence. ", 178))
@@ -73,7 +80,7 @@ func seedFitBandStore(t *testing.T) (dbPath, projectPath string) {
 	ts := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).Format("2006-01-02 15:04:05")
 	insert := func(id, project, category string, content string, imp float64) {
 		exec(`INSERT INTO memories (id, project_id, category, content, source, importance, pinned, created_at, updated_at)
-			VALUES (?, ?, ?, ?, 'manual', ?, 0, ?, ?)`, id, project, category, content, imp, ts, ts)
+			VALUES (?, ?, ?, ?, 'manual', ?, ?, ?, ?)`, id, project, category, content, imp, pinned, ts, ts)
 	}
 	cats := []string{"architecture", "decision", "pattern", "convention", "gotcha", "dependency", "preference", "fact"}
 	for i := 0; i < 15; i++ {
@@ -198,4 +205,37 @@ func recordedResponseFitCuts(t *testing.T, dbPath string) int {
 		}
 	}
 	return cuts
+}
+
+// TestSessionStartFitPassStaysUnderTheHostLimitWithPinnedRows sweeps the framing
+// across the band with every row pinned. A pinned row the byte cap removes adds
+// its own clause to the count line, so the ceiling has to be judged against a
+// framing that carries it: otherwise rows are cut and the block still exceeds the
+// host limit. The count line must also not blame a size cut on the row cap.
+func TestSessionStartFitPassStaysUnderTheHostLimitWithPinnedRows(t *testing.T) {
+	const sizeCut = "cut to keep this block under the host's output limit"
+	cfg := mustHookConfig(t)
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	pinnedCuts := 0
+	for nameBytes := 2500; nameBytes <= 3200; nameBytes += 25 {
+		dbPath, projectPath := seedFitBandStoreWith(t, nameBytes, true)
+		block := SessionBlockAt(dbPath, projectPath, cfg, now)
+		if !strings.Contains(block, sizeCut) {
+			continue
+		}
+		if len(block) > sessionHostLimit {
+			t.Errorf("name of %d bytes: the block is %d bytes with rows cut for size, over the %d host limit",
+				nameBytes, len(block), sessionHostLimit)
+		}
+		if strings.Contains(block, "pinned memories cut") {
+			pinnedCuts++
+		}
+		if strings.Contains(block, "the pinned rows alone exceed the cap") {
+			t.Errorf("name of %d bytes: the count line says the pinned rows alone exceed the cap, but they were cut for size",
+				nameBytes)
+		}
+	}
+	if pinnedCuts == 0 {
+		t.Fatal("no case in the sweep cut a pinned row for size, so the fixture tests nothing")
+	}
 }
