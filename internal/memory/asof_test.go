@@ -465,3 +465,126 @@ func TestMemoriesAsOfOnAStoreBehindTheTierColumnStillReads(t *testing.T) {
 		t.Errorf("AsOfRow.Retention = %q on a historical row, want empty: no version ever recorded a tier", row.Retention)
 	}
 }
+
+// TestMemoriesAsOfDropsAMemoryCreatedAndDeletedAfterT: a memory that was created
+// and then deleted after an as_of instant T did not exist at T, so it must not
+// be reported as an unknown gap. The tombstone half of the unrecorded CTE must
+// exclude it, the way the live half excludes a live memory created after T.
+func TestMemoriesAsOfDropsAMemoryCreatedAndDeletedAfterT(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	asOf := time.Now().UTC().Add(-24 * time.Hour)
+
+	id, _, _, err := s.UpsertWithProvenance(ctx, testProject, "fact", "a memory created and deleted after the read", "mcp", 0.5, nil, Provenance{})
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if err := s.DeleteWithOptions(ctx, id, DeleteOptions{}); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	set, err := s.MemoriesAsOf(ctx, testProject, asOf)
+	if err != nil {
+		t.Fatalf("MemoriesAsOf: %v", err)
+	}
+	if len(set.Rows) != 0 {
+		t.Fatalf("Rows = %d, want 0", len(set.Rows))
+	}
+	if len(set.Unknown) != 0 {
+		t.Fatalf("Unknown = %d, want 0", len(set.Unknown))
+	}
+}
+
+// deleteThenReadAsOfYesterday deletes id and reads the project as of 24h ago,
+// which is before anything a test wrote just now.
+func deleteThenReadAsOfYesterday(t *testing.T, s *Store, id string) *AsOfSet {
+	t.Helper()
+	ctx := context.Background()
+	if err := s.DeleteWithOptions(ctx, id, DeleteOptions{}); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	set, err := s.MemoriesAsOf(ctx, testProject, time.Now().UTC().Add(-24*time.Hour))
+	if err != nil {
+		t.Fatalf("MemoriesAsOf: %v", err)
+	}
+	return set
+}
+
+func TestMemoriesAsOfDropsAReflectionBornMemoryDeletedAfterT(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	if _, _, _, _, err := s.ReplaceNonManual(ctx, testProject, []Memory{{
+		Category: "fact", Content: "a memory a consolidation created", Importance: 0.5,
+	}}, "", nil); err != nil {
+		t.Fatalf("ReplaceNonManual: %v", err)
+	}
+	var id string
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM memories WHERE content = ?`,
+		"a memory a consolidation created").Scan(&id); err != nil {
+		t.Fatalf("find the inserted row: %v", err)
+	}
+
+	set := deleteThenReadAsOfYesterday(t, s, id)
+	if len(set.Rows) != 0 || len(set.Unknown) != 0 {
+		t.Fatalf("Rows = %d, Unknown = %d, want 0 and 0", len(set.Rows), len(set.Unknown))
+	}
+}
+
+// A consolidation that reuses a memory older than the history table files a
+// reflect row on it, which says nothing about when the memory was created.
+func TestMemoriesAsOfKeepsAReusedUnrecordedMemoryDeletedAfterT(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	const content = "a memory older than the history table"
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO memories (id, project_id, category, content, source, importance, created_at, updated_at)
+		VALUES ('pre-history', ?, 'fact', ?, 'reflection', 0.5, '2020-01-01 00:00:00', '2020-01-01 00:00:00')`,
+		testProject, content); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if _, _, _, _, err := s.ReplaceNonManual(ctx, testProject, []Memory{{
+		Category: "fact", Content: content, Importance: 0.9,
+	}}, "", nil); err != nil {
+		t.Fatalf("ReplaceNonManual: %v", err)
+	}
+	var saves, reflects int
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT count(*) FILTER (WHERE phase = ?), count(*) FILTER (WHERE phase = ?)
+		FROM memory_history WHERE memory_id = 'pre-history'`,
+		phaseSave, phaseReflect).Scan(&saves, &reflects); err != nil {
+		t.Fatalf("count history: %v", err)
+	}
+	if saves != 0 || reflects != 1 {
+		t.Fatalf("save rows = %d, reflect rows = %d, want 0 and 1", saves, reflects)
+	}
+
+	set := deleteThenReadAsOfYesterday(t, s, "pre-history")
+	if len(set.Unknown) != 1 {
+		t.Fatalf("Unknown = %d, want 1", len(set.Unknown))
+	}
+}
+
+// An import keeps the artifact's created_at, so its import row does not show
+// that the memory did not exist before it arrived.
+func TestMemoriesAsOfKeepsAnImportedOlderMemoryDeletedAfterT(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	const id = "0123456789ABCDEF0123456789ABCDEF"
+	created, _, _, err := s.ImportMemory(ctx, PortableMemory{
+		ID: id, ProjectID: testProject, Category: "fact",
+		Content: "a memory imported with its own creation time", Source: "mcp",
+		CreatedAt: "2020-01-01 00:00:00",
+	}, ImportOptions{Apply: true})
+	if err != nil || !created {
+		t.Fatalf("ImportMemory: created=%v err=%v", created, err)
+	}
+
+	set := deleteThenReadAsOfYesterday(t, s, id)
+	if len(set.Unknown) != 1 {
+		t.Fatalf("Unknown = %d, want 1", len(set.Unknown))
+	}
+}

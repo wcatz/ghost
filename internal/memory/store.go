@@ -4773,6 +4773,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		consumed[id] = true
 	}
 	var reflected []string
+	var inserted []string
 	reused := 0
 	var reusedIDs []string
 	fresh := 0
@@ -4868,7 +4869,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		if err := carryEvidenceTx(ctx, tx, newID, folded.ReplacesIDs); err != nil {
 			return nil, EmissionDrops{}, 0, nil, err
 		}
-		reflected = append(reflected, newID)
+		inserted = append(inserted, newID)
 		fresh++
 		for _, replaced := range folded.ReplacesIDs {
 			successorOf[replaced] = newID
@@ -4943,6 +4944,11 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		stmt.Close() //nolint:errcheck
 	}
 
+	// An inserted row files save, not reflect: as_of reads it as proof of
+	// creation, which a reflect row from a reuse is not.
+	if err := appendHistoryForIDsTx(ctx, tx, inserted, phaseSave, Provenance{}); err != nil {
+		return nil, EmissionDrops{}, 0, nil, err
+	}
 	if err := appendHistoryForIDsTx(ctx, tx, reflected, phaseReflect, Provenance{}); err != nil {
 		return nil, EmissionDrops{}, 0, nil, err
 	}

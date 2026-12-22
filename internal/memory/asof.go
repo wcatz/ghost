@@ -142,6 +142,12 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 		-- is dated D and says what the memory held at D, which is not a claim about
 		-- T.
 		--
+		-- A tombstone has no created_at, so this half reads creation from the
+		-- history: a save row is filed only when a row is inserted, and one at or
+		-- before T is already excluded above, so any save row left is a memory
+		-- created after T. An import row proves nothing of the kind, because an
+		-- import keeps the artifact's created_at.
+		--
 		-- The two halves are NOT disjoint, and two things are needed for one memory
 		-- to be counted once. First, "tombstoned" does not imply "not live": a
 		-- snapshot restore reinstates the row under the id it recorded (and appends
@@ -170,6 +176,8 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 		          AND NOT EXISTS (SELECT 1 FROM memory_history v
 		                          WHERE v.memory_id = h.memory_id AND v.recorded_at <= ?)
 		          AND NOT EXISTS (SELECT 1 FROM memories m WHERE m.id = h.memory_id)
+		          AND NOT EXISTS (SELECT 1 FROM memory_history c
+		                          WHERE c.memory_id = h.memory_id AND c.phase = '`+phaseSave+`')
 		          AND `+historyScope+`
 		    ) WHERE rn = 1
 		)
