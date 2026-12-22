@@ -12,6 +12,9 @@ type responsePart struct {
 	cuttable bool
 	pinned   bool
 	section  int
+	// cutNote follows the cut notice when this part is cut, and is measured
+	// with it.
+	cutNote string
 }
 
 func capResponseParts(parts []responsePart, budget int, advice string) (string, int) {
@@ -47,13 +50,15 @@ func capResponseParts(parts []responsePart, budget int, advice string) (string, 
 	}
 	cutSet := make([]bool, len(parts))
 	pinnedCut := 0
+	cutNotes := ""
 	for cut := 1; cut < len(order); cut++ {
 		at := order[cut-1]
 		cutSet[at] = true
+		cutNotes += parts[at].cutNote
 		if parts[at].pinned {
 			pinnedCut++
 		}
-		notice := responseCapNoticeFor(cut, budget, advice, len(pinned) > 0) + responseCapPinnedNotice(pinnedCut, budget)
+		notice := responseCapNoticeFor(cut, budget, advice, len(pinned) > 0) + responseCapPinnedNotice(pinnedCut, budget) + cutNotes
 		kept := trimmedParts(parts, cutSet)
 		if textsLen(kept)+len(notice) <= budget {
 			return strings.Join(kept, "") + notice, cut
@@ -61,7 +66,7 @@ func capResponseParts(parts []responsePart, budget int, advice string) (string, 
 	}
 	cut := len(order) - 1
 	rowAlone := len(parts[order[cut]].text) > budget
-	notice := responseCapNoticeFirstKept(cut, budget, len(pinned) > 0, rowAlone) + responseCapPinnedNotice(pinnedCut, budget)
+	notice := responseCapNoticeFirstKept(cut, budget, len(pinned) > 0, rowAlone) + responseCapPinnedNotice(pinnedCut, budget) + cutNotes
 	return strings.Join(trimmedParts(parts, cutSet), "") + notice, cut
 }
 
@@ -216,4 +221,5 @@ const (
 	listProjectsCutAdvice      = "No argument pages this list: a project left out is still reachable by passing its id or path as `project_id` to the other tools."
 	healthCutAdvice            = "Only the per-project lines are cut, last first; the Projects count above is the whole store, and every other line is shown in full. `ghost_list_projects` lists the same projects within the same budget."
 	projectContextCutAdvice    = "Ask for fewer results (a lower `limit`) or use ghost_memories_list to browse the rest."
+	projectLearnedCutNote      = "(The learned context summary is one of the cut rows; ghost_memories_list returns memory rows only and cannot show it.)\n"
 )

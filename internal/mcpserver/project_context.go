@@ -264,8 +264,15 @@ func (s *Server) projectContextBlock(ctx context.Context, projectID, asked strin
 		return "", fmt.Errorf("get learned context: %w", err)
 	}
 	if learned != "" {
-		parts = append(parts, responsePart{text: "\n\n## Learned Context\n\n" +
-			dataDelimiterNote + "\n\n" + quoteData(learned)})
+		head := "\n\n## Learned Context\n\n" + dataDelimiterNote + "\n\n"
+		body := quoteData(learned)
+		if len(body) > s.searchResponseCap()/projectLearnedCutShare {
+			parts = append(parts,
+				responsePart{text: head, section: 1},
+				responsePart{text: body, cuttable: true, cutNote: projectLearnedCutNote})
+		} else {
+			parts = append(parts, responsePart{text: head + body})
+		}
 	}
 
 	text := joinResponseParts(parts)
