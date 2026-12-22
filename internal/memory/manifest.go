@@ -119,19 +119,44 @@ func manifestOpenError(path string, err error) error {
 	return fmt.Errorf("create manifest %s: %w", path, err)
 }
 
+// maxBackupManifestBytes bounds one backup manifest; anything past this is not a manifest.
+const maxBackupManifestBytes = 1 << 20
+
+// openBackupManifest is a seam so a test can stand in for a file swapped into
+// the manifest path: a test cannot win that race directly.
+var openBackupManifest = func(path string) (*os.File, error) {
+	return os.OpenFile(path, manifestReadOpenFlags, 0) // #nosec G304 -- the sidecar beside the backup the operator named
+}
+
+func manifestNotRegular(path string, info os.FileInfo) error {
+	return fmt.Errorf("the manifest at %s is not a regular file (%s)", path, info.Mode().Type())
+}
+
 // ReadBackupManifest reads and validates a backup manifest.
 func ReadBackupManifest(path string) (BackupManifest, error) {
 	var m BackupManifest
-	info, err := os.Stat(path)
+	f, err := openBackupManifest(path)
+	if err != nil {
+		// Some non-regular files (a socket) fail the open itself; name the kind.
+		if info, serr := os.Stat(path); serr == nil && !info.Mode().IsRegular() {
+			return BackupManifest{}, manifestNotRegular(path, info)
+		}
+		return BackupManifest{}, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
 	if err != nil {
 		return BackupManifest{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return BackupManifest{}, fmt.Errorf("the manifest at %s is not a regular file (%s)", path, info.Mode().Type())
+		return BackupManifest{}, manifestNotRegular(path, info)
 	}
-	body, err := os.ReadFile(path)
+	body, err := io.ReadAll(io.LimitReader(f, maxBackupManifestBytes+1))
 	if err != nil {
 		return BackupManifest{}, err
+	}
+	if len(body) > maxBackupManifestBytes {
+		return BackupManifest{}, fmt.Errorf("the manifest at %s exceeds the size ceiling of %d bytes", path, maxBackupManifestBytes)
 	}
 	if err := json.Unmarshal(body, &m); err != nil {
 		return BackupManifest{}, fmt.Errorf("the manifest at %s is not readable as a manifest: %w", path, err)
