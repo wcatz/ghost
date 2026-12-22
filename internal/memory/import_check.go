@@ -187,6 +187,9 @@ func CheckImportedMemory(m PortableMemory) error {
 		if unprintableInIdentifier(e.ID, false) != "" {
 			return fmt.Errorf("evidence[%d].id must hold no control character, line separator, backtick or «» — the offending id is not shown, because it is the value being refused", i)
 		}
+		if err := rejectSecret(fmt.Sprintf("evidence[%d].id", i), e.ID); err != nil {
+			return err
+		}
 		if e.ID == "" {
 			continue
 		}
@@ -364,6 +367,9 @@ func timestampLayouts(field string) []string {
 }
 
 // CheckImportedID validates an imported record identifier.
+// The shape check runs first; a token-shaped id is also refused by the same
+// guard content and tags already answer to on this record, and the refusal
+// names the field and the format but never the id.
 func CheckImportedID(id string) error {
 	if len(id) > MaxImportedIDLen {
 		return fmt.Errorf("record id must be at most %d bytes, got %d — it names a row, not a document, and a shortened one would name a different row",
@@ -375,7 +381,14 @@ func CheckImportedID(id string) error {
 			"own. The offending id is not shown, because it is the value being refused. " +
 			"Give the record a new id in the artifact")
 	}
-	return nil
+	return CheckImportedRef("id", id)
+}
+
+// CheckImportedRef is the token guard on a value that names a record: a record's
+// own id through CheckImportedID, and a pointer at another record (blocked_by,
+// superseded_by) through the export, which must not write a token-shaped one. The refusal names the field and the format, never the value.
+func CheckImportedRef(field, ref string) error {
+	return rejectSecret(field, ref)
 }
 
 // CheckImportedProjectID is CheckImportedID for a project's id, and it is

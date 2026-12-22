@@ -124,7 +124,7 @@ func newImportReport(opts ImportOptions) ImportReport {
 func (a *Artifact) Import(ctx context.Context, s *memory.Store, opts ImportOptions, onRecord func(RecordResult)) (ImportReport, error) {
 	report := newImportReport(opts)
 
-	plan, err := planRecords(a.recs, s, ctx, opts)
+	plan, err := planRecords(a.recs, a.unreadable, s, ctx, opts)
 	if err != nil {
 		return report, err
 	}
@@ -146,6 +146,11 @@ type unreadable struct {
 	line   int
 	result RecordResult
 	err    error
+	// refusedID is the id of a task or decision refused for that id, kept so a
+	// pointer at it reports a rejected record. Nothing prints this field; a
+	// pointer naming it is reported like any dropped pointer, withheld only when
+	// token-shaped.
+	refusedID string
 }
 
 func readRecords(r io.Reader) ([]parsedRecord, []unreadable, error) {
@@ -221,6 +226,40 @@ func readRecords(r io.Reader) ([]parsedRecord, []unreadable, error) {
 						Error:  err,
 					},
 					err: fmt.Errorf("line %d: %s: %w", lineNum, TypeMemory, err),
+				})
+				continue
+			}
+		}
+		if rec.Task != nil && rec.Type == TypeTask && otherPayloads(rec, TypeTask) == "" {
+			if err := memory.CheckImportedID(rec.Task.ID); err != nil {
+				unread = append(unread, unreadable{
+					line: lineNum,
+					result: RecordResult{
+						Type:   TypeTask,
+						Line:   lineNum,
+						Action: ActionReject,
+						Detail: "task id this build will not store",
+						Error:  err,
+					},
+					err:       fmt.Errorf("line %d: %s: %w", lineNum, TypeTask, err),
+					refusedID: rec.Task.ID,
+				})
+				continue
+			}
+		}
+		if rec.Decision != nil && rec.Type == TypeDecision && otherPayloads(rec, TypeDecision) == "" {
+			if err := memory.CheckImportedID(rec.Decision.ID); err != nil {
+				unread = append(unread, unreadable{
+					line: lineNum,
+					result: RecordResult{
+						Type:   TypeDecision,
+						Line:   lineNum,
+						Action: ActionReject,
+						Detail: "decision id this build will not store",
+						Error:  err,
+					},
+					err:       fmt.Errorf("line %d: %s: %w", lineNum, TypeDecision, err),
+					refusedID: rec.Decision.ID,
 				})
 				continue
 			}
@@ -338,7 +377,7 @@ type outcome struct {
 
 const landedElsewhere = "\x00elsewhere"
 
-func planRecords(recs []parsedRecord, s *memory.Store, ctx context.Context, opts ImportOptions) ([]step, error) {
+func planRecords(recs []parsedRecord, unread []unreadable, s *memory.Store, ctx context.Context, opts ImportOptions) ([]step, error) {
 	var (
 		projects  []parsedRecord
 		memories  []parsedRecord
@@ -444,6 +483,18 @@ func planRecords(recs []parsedRecord, s *memory.Store, ctx context.Context, opts
 				return outcome{action: actionFor(created)}
 			}})
 	}
+	// A record refused for its id never reaches recs, so the ordering below
+	// reads a pointer at it as naming nothing. The artifact does hold it.
+	refusedTasks := map[string]bool{}
+	refusedDecisions := map[string]bool{}
+	for _, u := range unread {
+		switch u.result.Type {
+		case TypeTask:
+			refusedTasks[u.refusedID] = true
+		case TypeDecision:
+			refusedDecisions[u.refusedID] = true
+		}
+	}
 	landedTasks := map[string]string{}
 	landedDecisions := map[string]string{}
 	createdTasks := map[string]bool{}
@@ -451,6 +502,9 @@ func planRecords(recs []parsedRecord, s *memory.Store, ctx context.Context, opts
 	for _, p := range orderTasks(tasks) {
 		t := p.rec.Task
 		t.ProjectID = under(t.ProjectID)
+		if p.dropReason == DropAbsent && refusedTasks[p.droppedRef] {
+			p.dropReason = DropRejected
+		}
 		steps = append(steps, step{rec: p, kind: TypeTask, detail: safeDetail(t.Title, t.Title, t.ID), check: checkFor(t.ProjectID), opts: opts,
 			runFunc: func(ctx context.Context, s *memory.Store, opts ImportOptions) outcome {
 				task := *t
@@ -495,6 +549,9 @@ func planRecords(recs []parsedRecord, s *memory.Store, ctx context.Context, opts
 	for _, p := range orderDecisions(decisions) {
 		d := p.rec.Decision
 		d.ProjectID = under(d.ProjectID)
+		if p.dropReason == DropAbsent && refusedDecisions[p.droppedRef] {
+			p.dropReason = DropRejected
+		}
 		steps = append(steps, step{rec: p, kind: TypeDecision, detail: safeDetail(d.Title, d.Title, d.ID), check: checkFor(d.ProjectID), opts: opts,
 			runFunc: func(ctx context.Context, s *memory.Store, opts ImportOptions) outcome {
 				decision := *d
@@ -614,7 +671,7 @@ func linkKey(l *memory.PortableLink) string {
 }
 
 func linkDetail(l *memory.PortableLink) string {
-	return l.Relation + " " + assemble.Token(l.TargetID)
+	return l.Relation + " " + memory.GuardedToken("target id", l.TargetID)
 }
 
 func requirePayload(p parsedRecord) error {
@@ -753,6 +810,17 @@ func (st step) run(ctx context.Context, s *memory.Store, report *ImportReport, o
 	if got.action == ActionCreate {
 		created.add(st.kind, key)
 	}
+	droppedRef := got.droppedRef
+	if droppedRef != "" {
+		field := "ref"
+		switch st.kind {
+		case TypeTask:
+			field = "blocked_by"
+		case TypeDecision:
+			field = "superseded_by"
+		}
+		droppedRef = memory.GuardedText(field, droppedRef)
+	}
 	result := RecordResult{
 		Type:       st.kind,
 		ID:         st.rec.id(),
@@ -761,7 +829,7 @@ func (st step) run(ctx context.Context, s *memory.Store, report *ImportReport, o
 		Detail:     st.detail,
 		Clamped:    got.clamped,
 		Downgraded: got.downgraded,
-		DroppedRef: got.droppedRef,
+		DroppedRef: droppedRef,
 		DropReason: got.dropReason,
 		Error:      got.err,
 	}
@@ -782,24 +850,26 @@ func (st step) run(ctx context.Context, s *memory.Store, report *ImportReport, o
 
 func safeDetail(label, full, id string) string {
 	if _, ok := secret.Detect(full); ok {
-		return id
+		return memory.GuardedText("id", id)
 	}
 	return label
 }
 
 func labelOrID(r RecordResult, err error) string {
+	id := memory.GuardedToken("id", r.ID)
 	var refused *memory.SecretContentError
 	if errors.As(err, &refused) {
 		if r.ID != "" {
-			return assemble.Token(r.ID)
+			return id
 		}
 		return "(no id)"
 	}
+	detail := memory.GuardedText("detail", r.Detail)
 	switch {
-	case r.Detail != "" && r.ID != "":
-		return fmt.Sprintf("%q (%s)", r.Detail, assemble.Token(r.ID))
+	case detail != "" && r.ID != "":
+		return fmt.Sprintf("%q (%s)", detail, id)
 	case r.ID != "":
-		return assemble.Token(r.ID)
+		return id
 	default:
 		return "(no id)"
 	}

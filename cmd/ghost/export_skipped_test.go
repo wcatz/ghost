@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -105,6 +107,167 @@ func TestAnExportThatLeftACredentialOutNamesTheFixAndNeverTheValue(t *testing.T)
 	// from the file, not merely reported.
 	if strings.Contains(string(mustRead(t, path)), needle) {
 		t.Error("the artifact still carries the credential it left out")
+	}
+}
+
+// TestAnExportThatLeftTokenShapedIDsOutWithholdsThemAndNamesWhereToFindThem:
+// a stored row whose own id is token-shaped is left out by the importer's
+// predicate, and the report names the field and the format, withholds the id,
+// and still tells the operator how to find the row without printing it.
+func TestAnExportThatLeftTokenShapedIDsOutWithholdsThemAndNamesWhereToFindThem(t *testing.T) {
+	token := importCredential()
+	store, db := exportTestStore(t)
+	plantExportRow(t, db, `INSERT INTO memories (id, project_id, category, content, source, tags, created_at, updated_at)
+	                        VALUES (?, 'p1', 'fact', 'stored under a token-shaped id', 'mcp', '[]', datetime('now'), datetime('now'))`,
+		token)
+	// A project id is not token-guarded, so this one is left out for its empty
+	// name and only its id is withheld.
+	plantExportRow(t, db, `INSERT INTO projects (id, path, name) VALUES (?, '/src/nameless', '')`, token)
+	plantExportRow(t, db, `INSERT INTO tasks (id, project_id, title, status, priority, created_at, updated_at)
+	                        VALUES (?, 'p1', 'a stored task', 'pending', 2, datetime('now'), datetime('now'))`,
+		token)
+	plantExportRow(t, db, `INSERT INTO decisions (id, project_id, title, decision, rationale, status, created_at, updated_at)
+	                        VALUES (?, 'p1', 'a stored decision', 'd', 'r', 'active', datetime('now'), datetime('now'))`,
+		token)
+	plantExportRow(t, db, `INSERT INTO tasks (id, project_id, title, status, priority, blocked_by, created_at, updated_at)
+	                        VALUES ('t-ref', 'p1', 'a waiting task', 'blocked', 2, ?, datetime('now'), datetime('now'))`,
+		token)
+	plantExportRow(t, db, `INSERT INTO decisions (id, project_id, title, decision, rationale, status, superseded_by, created_at, updated_at)
+	                        VALUES ('d-ref', 'p1', 'an old decision', 'd', 'r', 'superseded', ?, datetime('now'), datetime('now'))`,
+		token)
+
+	path := filepath.Join(t.TempDir(), "artifact.jsonl")
+	var summary, warn strings.Builder
+	err := runExportCore(context.Background(), store, &summary, &warn, path, "")
+	report := summary.String() + warn.String() + fmtErr(err)
+
+	if err == nil {
+		t.Error("an export that left token-shaped ids out exited 0")
+	}
+	if strings.Contains(report, token) || strings.Contains(report, "ghp_") {
+		t.Errorf("the export report echoed the token-shaped id:\n%s", report)
+	}
+	for _, want := range []string{
+		"withheld",
+		"GitHub personal access token",
+		"4 records left out",
+		"a record's id",
+		"created_at",
+		"SELECT rowid, project_id, created_at",
+		// A memory and a project can be deleted on their own, a task or
+		// decision cannot.
+		"A memory and a project can be deleted on their own",
+		"`ghost project delete <name>`",
+		"deletes every row under the project",
+		"A task or a decision cannot be deleted on its own",
+		"a task's or decision's id can only be changed in the database directly",
+		"cleared: task t-ref blocked_by",
+		"cleared: decision d-ref superseded_by",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the export report is missing %q:\n%s", want, report)
+		}
+	}
+	if strings.Contains(string(mustRead(t, path)), token) || strings.Contains(string(mustRead(t, path)), "ghp_") {
+		t.Error("the artifact carries the token-shaped id it left out")
+	}
+	// The referring records travel, without the pointer.
+	for _, want := range []string{`"t-ref"`, `"d-ref"`} {
+		if !strings.Contains(string(mustRead(t, path)), want) {
+			t.Errorf("the artifact is missing the referring record %s", want)
+		}
+	}
+	// Each "!" line carries the rowid of the row it is about.
+	for _, table := range []string{"projects", "memories", "tasks", "decisions"} {
+		var rowid int64
+		if err := db.QueryRow("SELECT rowid FROM "+table+" WHERE id = ?", token).Scan(&rowid); err != nil {
+			t.Fatalf("rowid in %s: %v", table, err)
+		}
+		want := fmt.Sprintf("(rowid %d in %s)", rowid, table)
+		if !strings.Contains(report, want) {
+			t.Errorf("the export report is missing %q:\n%s", want, report)
+		}
+	}
+	for _, never := range []string{"delete tools", "record can only be deleted", "Only a memory has", "memory_links, `", "FROM memory_links"} {
+		if strings.Contains(report, never) {
+			t.Errorf("the export report carries advice that does not hold (%q):\n%s", never, report)
+		}
+	}
+	runPrintedRowQueries(t, db, report, token)
+}
+
+// runPrintedRowQueries runs every query the report tells an operator to use.
+// Each must work against a real store and must not return the withheld value.
+func runPrintedRowQueries(t *testing.T, db *sql.DB, report, token string) {
+	t.Helper()
+	var queries []string
+	for _, m := range regexp.MustCompile("`(SELECT [^`]+)`").FindAllStringSubmatch(report, -1) {
+		queries = append(queries, m[1])
+		// The report offers the first query for two more tables by name.
+		if strings.HasSuffix(m[1], " FROM memories") {
+			base := strings.TrimSuffix(m[1], "memories")
+			queries = append(queries, base+"tasks", base+"decisions")
+		}
+	}
+	if len(queries) != 4 {
+		t.Fatalf("found %d row queries in the report, want 4 (%q):\n%s", len(queries), queries, report)
+	}
+	for _, q := range queries {
+		rows, err := db.Query(q)
+		if err != nil {
+			t.Errorf("printed query %q failed: %v", q, err)
+			continue
+		}
+		cols, err := rows.Columns()
+		if err != nil {
+			t.Fatalf("columns: %v", err)
+		}
+		for rows.Next() {
+			values := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range values {
+				ptrs[i] = &values[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatalf("scan %q: %v", q, err)
+			}
+			if strings.Contains(fmt.Sprint(values...), token) {
+				t.Errorf("printed query %q returns the withheld value", q)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Errorf("printed query %q: %v", q, err)
+		}
+		_ = rows.Close()
+	}
+}
+
+// TestAnExportThatLeftATokenShapedEvidenceIDOutNamesItsRoute: no tool edits an
+// evidence record, so the report has to name the id among the fields with no
+// tool and say what reaches it.
+func TestAnExportThatLeftATokenShapedEvidenceIDOutNamesItsRoute(t *testing.T) {
+	token := importCredential()
+	store, db := exportTestStore(t)
+	plantExportRow(t, db, `INSERT INTO memories (id, project_id, category, content, source, tags, created_at, updated_at)
+	                        VALUES ('m1', 'p1', 'fact', 'has evidence', 'mcp', '[]', datetime('now'), datetime('now'))`)
+	plantExportRow(t, db, `INSERT INTO memory_provenance (id, memory_id, kind, observed_at)
+	                        VALUES (?, 'm1', 'observed', datetime('now'))`, token)
+
+	path := filepath.Join(t.TempDir(), "artifact.jsonl")
+	var summary, warn strings.Builder
+	err := runExportCore(context.Background(), store, &summary, &warn, path, "")
+	report := summary.String() + warn.String() + fmtErr(err)
+
+	if err == nil {
+		t.Error("an export that left a memory out exited 0")
+	}
+	if strings.Contains(report, token) || strings.Contains(report, "ghp_") {
+		t.Errorf("the export report echoed the token-shaped evidence id:\n%s", report)
+	}
+	for _, want := range []string{"left out: memory m1", "evidence[0].id", "evidence id, agent, session_id and source_ref"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the export report is missing %q:\n%s", want, report)
+		}
 	}
 }
 
@@ -263,5 +426,78 @@ func TestAnExportWithBoundAndCharacterScopeRefusalsGivesBothPieces(t *testing.T)
 		if !strings.Contains(report, want) {
 			t.Errorf("the report lacks %q:\n%s", want, report)
 		}
+	}
+}
+
+// TestAnExportThatOnlyClearedATokenShapedPointerStillSaysSo: a pointer naming no
+// stored row leaves nothing out, so the cleared pointer is the only finding.
+func TestAnExportThatOnlyClearedATokenShapedPointerStillSaysSo(t *testing.T) {
+	token := importCredential()
+	store, db := exportTestStore(t)
+	plantExportRow(t, db, `PRAGMA foreign_keys = OFF`)
+	plantExportRow(t, db, `INSERT INTO tasks (id, project_id, title, status, priority, blocked_by, created_at, updated_at)
+	                        VALUES ('t-ref', 'p1', 'a waiting task', 'blocked', 2, ?, datetime('now'), datetime('now'))`,
+		token)
+
+	path := filepath.Join(t.TempDir(), "artifact.jsonl")
+	var summary, warn strings.Builder
+	err := runExportCore(context.Background(), store, &summary, &warn, path, "")
+	report := summary.String() + warn.String() + fmtErr(err)
+
+	if err == nil {
+		t.Error("an export that cleared a token-shaped pointer exited 0")
+	}
+	if strings.Contains(report, "ghp_") || strings.Contains(string(mustRead(t, path)), "ghp_") {
+		t.Errorf("the token-shaped pointer was repeated:\n%s", report)
+	}
+	if !strings.Contains(report, "cleared: task t-ref blocked_by") {
+		t.Errorf("the report does not name the cleared pointer:\n%s", report)
+	}
+	// A later decision can rewrite superseded_by, so the report must not say
+	// that no tool edits a cleared pointer of either kind.
+	const advice = "A cleared pointer stays in the store; no tool edits a task's blocked_by, " +
+		"and a decision's superseded_by changes only when ghost_decision_record supersedes that row " +
+		"(refused while the row is marked superseded and its successor is live)."
+	if !strings.Contains(report, advice) {
+		t.Errorf("the report does not say what can change a cleared pointer:\n%s", report)
+	}
+	if strings.Contains(report, "left out of this artifact") {
+		t.Errorf("the report says a record was left out when none was:\n%s", report)
+	}
+}
+
+// TestAnExportToStdoutSaysWhichPointersItCleared: the `-` destination has its
+// own return path, so a cleared pointer has to be reported there too.
+func TestAnExportToStdoutSaysWhichPointersItCleared(t *testing.T) {
+	token := importCredential()
+	store, db := exportTestStore(t)
+	plantExportRow(t, db, `PRAGMA foreign_keys = OFF`)
+	plantExportRow(t, db, `INSERT INTO decisions (id, project_id, title, decision, rationale, status, superseded_by, created_at, updated_at)
+	                        VALUES ('d-ref', 'p1', 'an old decision', 'd', 'r', 'superseded', ?, datetime('now'), datetime('now'))`,
+		token)
+
+	out, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	real := os.Stdout
+	os.Stdout = out
+	t.Cleanup(func() { os.Stdout = real })
+	var summary, warn strings.Builder
+	runErr := runExportCore(context.Background(), store, &summary, &warn, "-", "")
+	os.Stdout = real
+	if err := out.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	if runErr == nil {
+		t.Error("an export that cleared a token-shaped pointer exited 0")
+	}
+	report := summary.String() + warn.String() + fmtErr(runErr)
+	if !strings.Contains(report, "cleared: decision d-ref superseded_by") {
+		t.Errorf("the report does not name the cleared pointer:\n%s", report)
+	}
+	if strings.Contains(report, "ghp_") || strings.Contains(string(mustRead(t, out.Name())), "ghp_") {
+		t.Errorf("the token-shaped pointer was repeated:\n%s", report)
 	}
 }

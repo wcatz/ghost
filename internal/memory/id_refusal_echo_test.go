@@ -18,6 +18,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -100,7 +101,13 @@ func TestStoreRefusalsNeverEchoATokenOrAnOversizedID(t *testing.T) {
 			// A record id an artifact may carry is capped at MaxImportedIDLen
 			// (128), which is under the refusal bound, so an oversized value is
 			// refused by the id's own shape check before the sentence under
-			// test; the token guard is the half that matters here.
+			// test; the token guard is the half that matters here. A token-shaped
+			// id is now refused by that same guard in CheckImportedID, before
+			// the recorded-history sentence below can run — so for this case
+			// the withholding is the guard's own refusal, which names the field
+			// and the format and never the value, rather than the history
+			// sentence's RefusalArg placeholder. See assertRefusalWithholdsID
+			// for the two shapes of withheld it accepts.
 			shapes: []string{"token-shaped"},
 			run: func(t *testing.T, s *Store, id string) error {
 				if _, err := s.db.ExecContext(ctx,
@@ -147,7 +154,13 @@ func TestStoreRefusalsNeverEchoATokenOrAnOversizedID(t *testing.T) {
 
 // assertRefusalWithholdsID asserts the three things every one of these sentences
 // owes: it is an error, it names the argument rather than repeating the value,
-// and no part of the value is in it.
+// and no part of the value is in it. Withholding has two shapes: the RefusalArg
+// placeholder ("<field withheld: ...>") a sentence renders, and the token
+// guard's own refusal, which names the field and the format and never the
+// value. The second is what a record id that is token-shaped now gets from
+// CheckImportedID, ahead of any sentence that renders the id — so it is
+// accepted here on the same terms: an error, no part of the value, and a
+// format named.
 func assertRefusalWithholdsID(t *testing.T, err error, field, id string) {
 	t.Helper()
 	if err == nil {
@@ -159,9 +172,13 @@ func assertRefusalWithholdsID(t *testing.T, err error, field, id string) {
 	if len(id) > 64 && strings.Contains(err.Error(), id[:64]) {
 		t.Errorf("the refusal repeated the start of an oversized id: %.200q", err.Error())
 	}
-	if !strings.Contains(err.Error(), "<"+field+" withheld") {
-		t.Errorf("the refusal does not withhold the id behind %q: %v", field, err)
+	if strings.Contains(err.Error(), "<"+field+" withheld") {
+		return
 	}
+	if errors.Is(err, ErrSecretContent) && strings.Contains(err.Error(), "GitHub personal access token") {
+		return
+	}
+	t.Errorf("the refusal does not withhold the id behind %q: %v", field, err)
 }
 
 // plantProjectRow writes a projects row directly, with no importer rule in the

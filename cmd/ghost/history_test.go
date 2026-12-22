@@ -282,10 +282,10 @@ func TestRunHistoryPurgeTakesAFullIDOnly(t *testing.T) {
 }
 
 // historyTokenID is an AWS-access-key-shaped id, the shape a memory id can hold:
-// `ghost import` writes an artifact's ids verbatim and CheckImportedID bounds only
-// length and control characters, so a stored id — and a ref a caller types for one
-// — can be token-shaped. The refusal sentences on this command render every such
-// value through memory.RefusalArg, the same renderer internal/memref's miss
+// `ghost import` refuses such an id, but an older store, a restored snapshot or a
+// hand edit can hold one, so a stored id — and a ref a caller types for one — can
+// be token-shaped. The refusal sentences on this command render every such value
+// through memory.RefusalArg, the same renderer internal/memref's miss
 // refusal uses, so none of them hands the value back.
 const historyTokenID = "AKIAIOSFODNN7EXAMPLE"
 

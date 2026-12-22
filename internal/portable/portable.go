@@ -129,6 +129,7 @@ func Export(ctx context.Context, s *memory.Store, w io.Writer, projectFilter str
 		}
 		keptMemories = append(keptMemories, m)
 	}
+	var cleared []ClearedRef
 	keptTasks := make([]memory.Task, 0, len(tasks))
 	for _, t := range tasks {
 		reason, secret, orphan := "", false, false
@@ -141,6 +142,10 @@ func Export(ctx context.Context, s *memory.Store, w io.Writer, projectFilter str
 		if reason != "" {
 			skipped = append(skipped, SkippedRecord{Type: TypeTask, ID: t.ID, Reason: reason, Secret: secret, Orphan: orphan})
 			continue
+		}
+		if memory.CheckImportedRef("blocked_by", t.BlockedBy) != nil {
+			cleared = append(cleared, ClearedRef{Type: TypeTask, ID: t.ID, Field: "blocked_by"})
+			t.BlockedBy = ""
 		}
 		keptTasks = append(keptTasks, t)
 	}
@@ -156,6 +161,10 @@ func Export(ctx context.Context, s *memory.Store, w io.Writer, projectFilter str
 		if reason != "" {
 			skipped = append(skipped, SkippedRecord{Type: TypeDecision, ID: d.ID, Reason: reason, Secret: secret, Orphan: orphan})
 			continue
+		}
+		if memory.CheckImportedRef("superseded_by", d.SupersededBy) != nil {
+			cleared = append(cleared, ClearedRef{Type: TypeDecision, ID: d.ID, Field: "superseded_by"})
+			d.SupersededBy = ""
 		}
 		keptDecisions = append(keptDecisions, d)
 	}
@@ -182,12 +191,26 @@ func Export(ctx context.Context, s *memory.Store, w io.Writer, projectFilter str
 		keptLinks = append(keptLinks, l)
 	}
 
+	for i := range skipped {
+		sk := &skipped[i]
+		table, ok := recordTables[sk.Type]
+		if _, withheld := memory.WithheldLabel("id", sk.ID); !withheld || !ok {
+			continue
+		}
+		rowid, err := s.PortableRowID(ctx, table, sk.ID)
+		if err != nil {
+			return Stats{}, fmt.Errorf("export: locate a left-out record: %w", err)
+		}
+		sk.RowID, sk.Table = rowid, table
+	}
+
 	stats := Stats{
 		Projects:  len(keptProjects),
 		Memories:  len(keptMemories),
 		Links:     len(keptLinks),
 		Tasks:     len(keptTasks),
 		Decisions: len(keptDecisions),
+		Cleared:   cleared,
 	}
 	if linksLeftOut > 0 {
 		stats.LinksLeftOut = linksLeftOut
@@ -257,6 +280,26 @@ type SkippedRecord struct {
 	Orphan    bool
 	Validity  bool
 	Evidence  bool
+	// RowID and Table locate a memory, task, decision or project row whose id
+	// the report has to withhold; both are zero otherwise, and for a link.
+	RowID int64
+	Table string
+}
+
+// ClearedRef is a pointer the export wrote a record without, because it is
+// token-shaped. It names the referring record and the field, never the value.
+type ClearedRef struct {
+	Type  string
+	ID    string
+	Field string
+}
+
+// recordTables names the table each record type with an id of its own lives in.
+var recordTables = map[string]string{
+	TypeProject:  "projects",
+	TypeMemory:   "memories",
+	TypeTask:     "tasks",
+	TypeDecision: "decisions",
 }
 
 const orphanReason = "the project it names was left out of this artifact"
@@ -270,6 +313,7 @@ type Stats struct {
 	Tasks        int
 	Decisions    int
 	Skipped      []SkippedRecord
+	Cleared      []ClearedRef
 }
 
 func exportRefusal(err error) (reason string, secret bool) {
