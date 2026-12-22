@@ -90,16 +90,40 @@ const correctionText = "CORRECTION/RESOLUTION: the sessions cache fix zephyrone 
 const claimText = "sessions cache problem zephyrone zephyrtwo zephyrthree was shipped with a bug"
 
 func correctionFixture(t *testing.T) (*memory.Store, context.Context, string, string, string) {
-	s, ctx, project := newFreshnessStore(t)
-	// Same-second creates tie on updated_at and fall back to id order, so the ids
-	// are chosen: the correction must be the newer of the pair for it to pair.
+	t.Helper()
+	s, db, ctx, project := newFreshnessStoreWithDB(t)
+	// Stamp the rows instead of leaving updated_at to datetime('now'), so the
+	// correction is newer than the claim on every run regardless of the host
+	// clock. The ids sort claim before correction too, so an equal stamp would
+	// still make the correction newer.
 	const claim, correction = "m-claim-a", "m-claim-b"
-	for id, content := range map[string]string{claim: claimText, correction: correctionText} {
-		if _, err := s.CreateWithID(ctx, project, id, memory.Memory{Category: "fact", Content: content, Importance: 0.5, Source: "mcp"}); err != nil {
-			t.Fatalf("CreateWithID %s: %v", id, err)
+	for _, row := range []struct{ id, content, stamp string }{
+		{claim, claimText, "2026-09-01 10:00:01"},
+		{correction, correctionText, "2026-09-01 10:00:02"},
+	} {
+		if _, err := s.CreateWithID(ctx, project, row.id, memory.Memory{Category: "fact", Content: row.content, Importance: 0.5, Source: "mcp"}); err != nil {
+			t.Fatalf("CreateWithID %s: %v", row.id, err)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE memories SET created_at = ?, updated_at = ? WHERE id = ?`, row.stamp, row.stamp, row.id); err != nil {
+			t.Fatalf("stamp %s at %s: %v", row.id, row.stamp, err)
 		}
 	}
-	mustCreate(t, s, ctx, project, bystander)
+	bystanderID := mustCreate(t, s, ctx, project, bystander)
+	if _, err := db.ExecContext(ctx, `UPDATE memories SET created_at = ?, updated_at = ? WHERE id = ?`, "2026-09-01 10:00:03", "2026-09-01 10:00:03", bystanderID); err != nil {
+		t.Fatalf("stamp bystander at 2026-09-01 10:00:03: %v", err)
+	}
+	rows, err := s.GetByIDs(ctx, []string{claim, correction})
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("GetByIDs: %v (%d rows)", err, len(rows))
+	}
+	byID := make(map[string]memory.Memory, len(rows))
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	if !isOlder(byID[claim], byID[correction]) {
+		t.Fatalf("fixture does not pair: claim %s updated_at=%q, correction %s updated_at=%q (the correction must be newer)",
+			claim, byID[claim].UpdatedAt, correction, byID[correction].UpdatedAt)
+	}
 	return s, ctx, project, claim, correction
 }
 
@@ -111,7 +135,7 @@ func TestACorrectionDeletedDuringClassifyDoesNotBuryItsTarget(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	if res.Corrected != 1 {
-		t.Fatalf("Corrected = %d, want 1 (the fixture must pair)", res.Corrected)
+		t.Fatalf("Corrected = %d, want 1 (the fixture must pair); result=%+v", res.Corrected, res)
 	}
 	if res.Resolved != 0 || res.Stale != 1 {
 		t.Errorf("Resolved=%d Stale=%d, want 0 and 1: the correction was deleted before the write", res.Resolved, res.Stale)
