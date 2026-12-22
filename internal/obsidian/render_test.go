@@ -3,6 +3,7 @@ package obsidian
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wcatz/ghost/internal/memory"
 )
@@ -33,7 +34,7 @@ func TestRenderMemory(t *testing.T) {
 	}
 	links := []memory.Link{{SourceID: m.ID, TargetID: "beef000011223344", Relation: "related", Strength: 0.83}}
 	fileFor := map[string]string{"beef000011223344": "other-note-beef0000.md"}
-	got := renderMemory(m, links, fileFor)
+	got := renderMemory(m, links, fileFor, time.Now())
 	want := `---
 ghost_id: 74a37cba00112233
 aliases: ["Embedding backfill bug: ticker only swept seen projects."]
@@ -56,7 +57,7 @@ Embedding backfill bug: ticker only swept seen projects.
 		t.Errorf("renderMemory mismatch:\n--- got ---\n%s\n--- want ---\n%s", got, want)
 	}
 	// Link target absent from fileFor → plain ID, no broken wikilink.
-	got2 := renderMemory(m, links, map[string]string{})
+	got2 := renderMemory(m, links, map[string]string{}, time.Now())
 	if strings.Contains(got2, "[[") || !strings.Contains(got2, "beef0000") {
 		t.Errorf("missing target should render short ID without wikilink:\n%s", got2)
 	}
@@ -76,7 +77,7 @@ func TestRenderHostileFrontmatter(t *testing.T) {
 		Tags:      []string{"a,b", "x[0]", `quo"te`},
 		CreatedAt: "2026-07-10 10:00:00", UpdatedAt: "2026-07-10 10:00:00",
 	}
-	got := renderMemory(m, nil, nil)
+	got := renderMemory(m, nil, nil, time.Now())
 
 	if !strings.HasPrefix(got, "---\nghost_id: bad0000011223344\n") {
 		t.Errorf("ghost_id must stay the first frontmatter line:\n%s", got)
@@ -190,7 +191,7 @@ func TestRenderMemoryTypedEdges(t *testing.T) {
 		"fifth000011223344": "detail-note-fifth0000.md",
 		"cafe000011223344":  "upstream-cafe0000.md",
 	}
-	got := renderMemory(m, links, fileFor)
+	got := renderMemory(m, links, fileFor, time.Now())
 
 	// ## Related lists only links frontmatter cannot show: directed links where
 	// m is the target (no frontmatter key on this endpoint) and relations
@@ -245,5 +246,153 @@ func TestRenderMemoryTypedEdges(t *testing.T) {
 		if strings.Contains(front, forbidden) {
 			t.Errorf("frontmatter must not contain %q:\n%s", forbidden, front)
 		}
+	}
+}
+
+func TestRenderMemoryExpired(t *testing.T) {
+	now := time.Date(2026, 7, 10, 0, 0, 0, 0, time.UTC)
+	validUntil := "2025-06-01 00:00:00"
+	validFrom := "2025-01-01 00:00:00"
+	verifiedAt := "2025-03-01 00:00:00"
+	m := memory.Memory{
+		ID: "74a37cba00112233", ProjectID: "ghost", Category: "gotcha",
+		Content:    "Embedding backfill bug: ticker only swept seen projects.",
+		Importance: 0.8, Source: "mcp", Tags: []string{"embedding", "backfill"},
+		CreatedAt: "2026-07-06 12:00:00", UpdatedAt: "2026-07-08 09:30:00",
+		ValidFrom:  &validFrom,
+		ValidUntil: &validUntil,
+		VerifiedAt: &verifiedAt,
+	}
+	got := renderMemory(m, nil, nil, now)
+	for _, want := range []string{
+		"valid_from: 2025-01-01 00:00:00\n",
+		"valid_until: 2025-06-01 00:00:00\n",
+		"verified_at: 2025-03-01 00:00:00\n",
+		"expired: true\n",
+		"> [!warning] Expired 2025-06-01\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expired memory missing %q in:\n%s", want, got)
+		}
+	}
+	if !strings.Contains(got, "ghost_id: 74a37cba00112233\n") {
+		t.Errorf("ghost_id must remain present:\n%s", got)
+	}
+}
+
+func TestRenderMemoryLiveWithValidityUnchangedShape(t *testing.T) {
+	// A live row (not expired) with validity fields set gets those frontmatter
+	// keys but no expired marker and no warning banner.
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	validUntil := "2027-01-01 00:00:00"
+	validFrom := "2025-01-01 00:00:00"
+	m := memory.Memory{
+		ID: "74a37cba00112233", ProjectID: "ghost", Category: "fact",
+		Content: "A live fact", Importance: 0.5, Source: "mcp",
+		CreatedAt: "2026-07-06 12:00:00", UpdatedAt: "2026-07-08 09:30:00",
+		ValidFrom:  &validFrom,
+		ValidUntil: &validUntil,
+	}
+	got := renderMemory(m, nil, nil, now)
+	if !strings.Contains(got, "valid_from: 2025-01-01 00:00:00\n") {
+		t.Errorf("live memory missing valid_from:\n%s", got)
+	}
+	if !strings.Contains(got, "valid_until: 2027-01-01 00:00:00\n") {
+		t.Errorf("live memory missing valid_until:\n%s", got)
+	}
+	if strings.Contains(got, "expired: true") {
+		t.Errorf("live memory must not be marked expired:\n%s", got)
+	}
+	if strings.Contains(got, "[!warning]") {
+		t.Errorf("live memory must not have expiry warning:\n%s", got)
+	}
+}
+
+func TestRenderMemoryLiveRowUnchanged(t *testing.T) {
+	// A memory with no validity fields renders exactly as before this change.
+	now := time.Date(2026, 7, 10, 0, 0, 0, 0, time.UTC)
+	m := memory.Memory{
+		ID: "74a37cba00112233", ProjectID: "ghost", Category: "gotcha",
+		Content:    "Embedding backfill bug: ticker only swept seen projects.",
+		Importance: 0.8, Source: "mcp", Tags: []string{"embedding", "backfill"},
+		Pinned: false, CreatedAt: "2026-07-06 12:00:00", UpdatedAt: "2026-07-08 09:30:00",
+	}
+	links := []memory.Link{{SourceID: m.ID, TargetID: "beef000011223344", Relation: "related", Strength: 0.83}}
+	fileFor := map[string]string{"beef000011223344": "other-note-beef0000.md"}
+	got := renderMemory(m, links, fileFor, now)
+	want := `---
+ghost_id: 74a37cba00112233
+aliases: ["Embedding backfill bug: ticker only swept seen projects."]
+type: memory
+category: gotcha
+importance: 0.8
+pinned: false
+project: ghost
+tags: [embedding, backfill]
+created: 2026-07-06
+updated: 2026-07-08
+source: mcp
+related: ["[[other-note-beef0000]]"]
+---
+> [!info] Mirrored from Ghost — edits here are not synced back.
+
+Embedding backfill bug: ticker only swept seen projects.
+`
+	if got != want {
+		t.Errorf("live row without validity must be unchanged:\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	}
+}
+
+func TestRenderMemoryResolved(t *testing.T) {
+	now := time.Date(2026, 7, 10, 0, 0, 0, 0, time.UTC)
+	resolvedAt := "2026-07-01 12:00:00"
+	m := memory.Memory{
+		ID: "74a37cba00112233", ProjectID: "ghost", Category: "fact",
+		Content: "A resolved fact", Importance: 0.5, Source: "mcp",
+		CreatedAt: "2026-07-06 12:00:00", UpdatedAt: "2026-07-08 09:30:00",
+		ResolvedAt: &resolvedAt,
+	}
+	got := renderMemory(m, nil, nil, now)
+	for _, want := range []string{
+		"resolved: 2026-07-01\n",
+		"> [!note] Resolved 2026-07-01\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("resolved memory missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestRenderMemoryLiveRowStillUnchanged(t *testing.T) {
+	now := time.Date(2026, 7, 10, 0, 0, 0, 0, time.UTC)
+	m := memory.Memory{
+		ID: "74a37cba00112233", ProjectID: "ghost", Category: "gotcha",
+		Content:    "Embedding backfill bug: ticker only swept seen projects.",
+		Importance: 0.8, Source: "mcp", Tags: []string{"embedding", "backfill"},
+		CreatedAt: "2026-07-06 12:00:00", UpdatedAt: "2026-07-08 09:30:00",
+	}
+	links := []memory.Link{{SourceID: m.ID, TargetID: "beef000011223344", Relation: "related", Strength: 0.83}}
+	fileFor := map[string]string{"beef000011223344": "other-note-beef0000.md"}
+	got := renderMemory(m, links, fileFor, now)
+	want := `---
+ghost_id: 74a37cba00112233
+aliases: ["Embedding backfill bug: ticker only swept seen projects."]
+type: memory
+category: gotcha
+importance: 0.8
+pinned: false
+project: ghost
+tags: [embedding, backfill]
+created: 2026-07-06
+updated: 2026-07-08
+source: mcp
+related: ["[[other-note-beef0000]]"]
+---
+> [!info] Mirrored from Ghost — edits here are not synced back.
+
+Embedding backfill bug: ticker only swept seen projects.
+`
+	if got != want {
+		t.Errorf("live row must stay unchanged:\n--- got ---\n%s\n--- want ---\n%s", got, want)
 	}
 }

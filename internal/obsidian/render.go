@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/wcatz/ghost/internal/memory"
 )
@@ -251,7 +252,11 @@ func fmEdges(b *strings.Builder, m memory.Memory, links []memory.Link, fileFor m
 	}
 }
 
-func renderMemory(m memory.Memory, links []memory.Link, fileFor map[string]string) string {
+func renderMemory(m memory.Memory, links []memory.Link, fileFor map[string]string, now time.Time) string {
+	state, _ := memory.ValidityState(m.ValidFrom, m.ValidUntil, m.VerifiedAt, now)
+	expired := state == memory.ValidityExpired
+	resolved := m.ResolvedAt != nil && *m.ResolvedAt != ""
+
 	var b strings.Builder
 	b.WriteString("---\n")
 	fm(&b, "ghost_id", m.ID)
@@ -265,9 +270,30 @@ func renderMemory(m memory.Memory, links []memory.Link, fileFor map[string]strin
 	fm(&b, "created", date(m.CreatedAt))
 	fm(&b, "updated", date(m.UpdatedAt))
 	fm(&b, "source", m.Source)
+	if m.ValidFrom != nil && *m.ValidFrom != "" {
+		fm(&b, "valid_from", *m.ValidFrom)
+	}
+	if m.ValidUntil != nil && *m.ValidUntil != "" {
+		fm(&b, "valid_until", *m.ValidUntil)
+	}
+	if m.VerifiedAt != nil && *m.VerifiedAt != "" {
+		fm(&b, "verified_at", *m.VerifiedAt)
+	}
+	if resolved {
+		fm(&b, "resolved", date(*m.ResolvedAt))
+	}
+	if expired {
+		fm(&b, "expired", "true")
+	}
 	fmEdges(&b, m, links, fileFor)
 	b.WriteString("---\n")
 	b.WriteString(banner)
+	if resolved {
+		fmt.Fprintf(&b, "> [!note] Resolved %s\n", date(*m.ResolvedAt))
+	}
+	if expired && m.ValidUntil != nil && *m.ValidUntil != "" {
+		fmt.Fprintf(&b, "> [!warning] Expired %s\n", date(*m.ValidUntil))
+	}
 	b.WriteString("\n")
 	b.WriteString(strings.TrimRight(m.Content, "\n"))
 	b.WriteString("\n")

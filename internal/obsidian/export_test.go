@@ -64,7 +64,7 @@ func TestExport(t *testing.T) {
 
 	vault := filepath.Join(t.TempDir(), "vault")
 	ex := &Exporter{Store: store, Logger: slog.Default()}
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 
@@ -98,7 +98,7 @@ func TestExport(t *testing.T) {
 
 	// Idempotence: second export rewrites nothing (mtimes unchanged).
 	before, _ := os.Stat(mems[0])
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := os.Stat(mems[0])
@@ -110,7 +110,7 @@ func TestExport(t *testing.T) {
 	if err := store.Delete(ctx, id2); err != nil {
 		t.Fatal(err)
 	}
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatal(err)
 	}
 	mems2, _ := filepath.Glob(filepath.Join(vault, "ghost", "Memories", "*.md"))
@@ -134,7 +134,7 @@ func TestExportPrunesRenamedSlug(t *testing.T) {
 
 	vault := filepath.Join(t.TempDir(), "vault")
 	ex := &Exporter{Store: store, Logger: slog.Default()}
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	old := filepath.Join(vault, "ghost", "Memories", "original-opening-words-drive-the-slug-"+id[:8]+".md")
@@ -147,7 +147,7 @@ func TestExportPrunesRenamedSlug(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `UPDATE memories SET content = ? WHERE id = ?`, "different phrasing appears here", id); err != nil {
 		t.Fatal(err)
 	}
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatalf("second export: %v", err)
 	}
 
@@ -184,7 +184,7 @@ func TestExportProjectFilter(t *testing.T) {
 
 	vault := filepath.Join(t.TempDir(), "vault")
 	ex := &Exporter{Store: store, Logger: slog.Default()}
-	if err := ex.Export(ctx, vault, "ghost"); err != nil {
+	if _, err := ex.Export(ctx, vault, "ghost"); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 
@@ -214,7 +214,7 @@ func TestExportProjectFilter(t *testing.T) {
 	}
 
 	// _global alone never satisfies a filter.
-	if err := ex.Export(ctx, vault, "no-such-project"); err == nil {
+	if _, err := ex.Export(ctx, vault, "no-such-project"); err == nil {
 		t.Error("expected error for unmatched project filter")
 	}
 }
@@ -234,7 +234,7 @@ func TestExportOrphanCleanupKeepsUserFiles(t *testing.T) {
 	}
 	vault := filepath.Join(t.TempDir(), "vault")
 	ex := &Exporter{Store: store, Logger: slog.Default()}
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -256,7 +256,7 @@ func TestExportOrphanCleanupKeepsUserFiles(t *testing.T) {
 	if _, err := store.DeleteProject(ctx, "doomed", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -303,7 +303,7 @@ func TestVaultWritesArePrivate(t *testing.T) {
 	}
 	vault := filepath.Join(t.TempDir(), "vault")
 	ex := &Exporter{Store: store, Logger: slog.Default()}
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatal(err)
 	}
 	userDir := filepath.Join(vault, "UserStuff")
@@ -313,7 +313,7 @@ func TestVaultWritesArePrivate(t *testing.T) {
 	if err := os.Chmod(userDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatal(err)
 	}
 	notes, _ := filepath.Glob(filepath.Join(vault, "ghost", "Memories", "*.md"))
@@ -353,7 +353,7 @@ func TestExportSkipsPruneOnTruncatedList(t *testing.T) {
 
 	vault := filepath.Join(t.TempDir(), "vault")
 	ex := &Exporter{Store: store, Logger: slog.Default()}
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	notes, _ := filepath.Glob(filepath.Join(vault, "ghost", "Memories", "*.md"))
@@ -366,7 +366,7 @@ func TestExportSkipsPruneOnTruncatedList(t *testing.T) {
 	// truncated and skip pruning its folder: the third note survives even
 	// though it is absent from the keep-set (stale beats deleted).
 	limited := &Exporter{Store: store, Logger: slog.Default(), listLimit: 2}
-	if err := limited.Export(ctx, vault, ""); err != nil {
+	if _, err := limited.Export(ctx, vault, ""); err != nil {
 		t.Fatalf("limited export: %v", err)
 	}
 	notes, _ = filepath.Glob(filepath.Join(vault, "ghost", "Memories", "*.md"))
@@ -392,7 +392,7 @@ func TestExportRefusesAmbiguousProjectName(t *testing.T) {
 	ex := &Exporter{Store: store, Logger: slog.Default()}
 
 	fresh := filepath.Join(t.TempDir(), "vault")
-	err := ex.Export(ctx, fresh, "dup")
+	_, err := ex.Export(ctx, fresh, "dup")
 	if err == nil {
 		t.Fatal("an export of a name two projects answer to succeeded")
 	}
@@ -453,7 +453,7 @@ func TestExportWithholdsTokenShapedProjectIDFromTruncationWarnings(t *testing.T)
 	var buf logBuffer
 	ex := &Exporter{Store: store, Logger: slog.New(slog.NewTextHandler(&buf, nil)), listLimit: 2}
 	vault := filepath.Join(t.TempDir(), "vault")
-	if err := ex.Export(ctx, vault, tokenID); err != nil {
+	if _, err := ex.Export(ctx, vault, tokenID); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	logged := buf.String()
@@ -483,7 +483,7 @@ func TestExportNamesOrdinaryProjectIDInTruncationWarnings(t *testing.T) {
 	var buf logBuffer
 	ex := &Exporter{Store: store, Logger: slog.New(slog.NewTextHandler(&buf, nil)), listLimit: 2}
 	vault := filepath.Join(t.TempDir(), "vault")
-	if err := ex.Export(ctx, vault, ordinaryID); err != nil {
+	if _, err := ex.Export(ctx, vault, ordinaryID); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	logged := buf.String()
@@ -507,7 +507,7 @@ func TestExportWithholdsOverLimitProjectIDFromTruncationWarnings(t *testing.T) {
 	var buf logBuffer
 	ex := &Exporter{Store: store, Logger: slog.New(slog.NewTextHandler(&buf, nil)), listLimit: 2}
 	vault := filepath.Join(t.TempDir(), "vault")
-	if err := ex.Export(ctx, vault, longID); err != nil {
+	if _, err := ex.Export(ctx, vault, longID); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	logged := buf.String()
@@ -550,7 +550,7 @@ func TestExportWithholdsTokenShapedStoredIDsInErrorPrefixes(t *testing.T) {
 				t.Fatal(err)
 			}
 			ex := &Exporter{Store: store, Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))}
-			err := ex.Export(ctx, filepath.Join(t.TempDir(), "vault"), tc.filter)
+			_, err := ex.Export(ctx, filepath.Join(t.TempDir(), "vault"), tc.filter)
 			if err == nil {
 				t.Fatalf("want the %s failure, got nil", tc.name)
 			}
@@ -576,11 +576,128 @@ func TestExportNamesOrdinaryStoredIDsInErrorPrefixes(t *testing.T) {
 	}
 	vault := filepath.Join(t.TempDir(), "vault")
 	ex := &Exporter{Store: store, Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))}
-	err := ex.Export(ctx, vault, ordinaryID)
+	_, err := ex.Export(ctx, vault, ordinaryID)
 	if err == nil {
 		t.Fatal("want the load failure, got nil")
 	}
 	if want := `load memories for "` + ordinaryID + `"`; !strings.Contains(err.Error(), want) {
 		t.Errorf("load failure did not name an ordinary stored id quoted: %v", err)
+	}
+}
+
+func TestExportExpiredMemory(t *testing.T) {
+	store := seedStore(t)
+	ctx := context.Background()
+	past := "2025-01-01 00:00:00"
+	id, err := store.Create(ctx, "ghost", memory.Memory{
+		Category: "fact", Content: "An expired fact", Importance: 0.8, Source: "mcp",
+		ValidUntil: &past,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault := filepath.Join(t.TempDir(), "vault")
+	ex := &Exporter{Store: store, Logger: slog.Default()}
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	note := filepath.Join(vault, "ghost", "Memories", "an-expired-fact-"+id[:8]+".md")
+	data, err := os.ReadFile(note)
+	if err != nil {
+		t.Fatalf("read note: %v", err)
+	}
+	got := string(data)
+	for _, want := range []string{
+		"valid_until: 2025-01-01 00:00:00\n",
+		"expired: true\n",
+		"> [!warning] Expired 2025-01-01\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expired note missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestExportRowExpiringBetweenSyncsIsRerendered(t *testing.T) {
+	store := seedStore(t)
+	ctx := context.Background()
+	id, err := store.Create(ctx, "ghost", memory.Memory{
+		Category: "fact", Content: "A fact that will expire", Importance: 0.8, Source: "mcp",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault := filepath.Join(t.TempDir(), "vault")
+	ex := &Exporter{Store: store, Logger: slog.Default()}
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
+		t.Fatalf("first export: %v", err)
+	}
+	note := filepath.Join(vault, "ghost", "Memories", "a-fact-that-will-expire-"+id[:8]+".md")
+	before, err := os.ReadFile(note)
+	if err != nil {
+		t.Fatalf("read note: %v", err)
+	}
+	if strings.Contains(string(before), "expired: true") || strings.Contains(string(before), "[!warning]") {
+		t.Fatalf("live note must not be marked expired before expiry:\n%s", before)
+	}
+
+	past := "2025-01-01 00:00:00"
+	if err := store.UpdateMemoryWithOptions(ctx, "ghost", id, memory.UpdateOptions{
+		Validity: memory.Validity{ValidUntil: &past},
+	}); err != nil {
+		t.Fatalf("update validity: %v", err)
+	}
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
+		t.Fatalf("second export: %v", err)
+	}
+	after, err := os.ReadFile(note)
+	if err != nil {
+		t.Fatalf("read note after expiry: %v", err)
+	}
+	if string(after) == string(before) {
+		t.Error("note must be re-rendered when the row expires between exports")
+	}
+	got := string(after)
+	for _, want := range []string{
+		"valid_until: 2025-01-01 00:00:00\n",
+		"expired: true\n",
+		"> [!warning] Expired 2025-01-01\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expired note missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestExportResolvedMemory(t *testing.T) {
+	db, store := seedStoreWithDB(t)
+	ctx := context.Background()
+	id, err := store.Create(ctx, "ghost", memory.Memory{
+		Category: "fact", Content: "A resolved fact", Importance: 0.8, Source: "mcp",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE memories SET resolved_at = ? WHERE id = ?`, "2026-07-01 12:00:00", id); err != nil {
+		t.Fatal(err)
+	}
+	vault := filepath.Join(t.TempDir(), "vault")
+	ex := &Exporter{Store: store, Logger: slog.Default()}
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	note := filepath.Join(vault, "ghost", "Memories", "a-resolved-fact-"+id[:8]+".md")
+	data, err := os.ReadFile(note)
+	if err != nil {
+		t.Fatalf("read note: %v", err)
+	}
+	got := string(data)
+	for _, want := range []string{
+		"resolved: 2026-07-01\n",
+		"> [!note] Resolved 2026-07-01\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("resolved note missing %q in:\n%s", want, got)
+		}
 	}
 }

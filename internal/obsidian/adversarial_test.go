@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wcatz/ghost/internal/adversarial"
 	"github.com/wcatz/ghost/internal/memory"
@@ -106,7 +107,7 @@ func TestExportKeepsHostileRecordIDsInsideTheVault(t *testing.T) {
 			vault := filepath.Join(outer, "vault")
 
 			ex := &Exporter{Store: store, Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))}
-			if err := ex.Export(ctx, vault, ""); err != nil {
+			if _, err := ex.Export(ctx, vault, ""); err != nil {
 				t.Fatalf("export with id %q: %v", tc.id, err)
 			}
 
@@ -145,7 +146,7 @@ func TestFolderNameStaysCreatable(t *testing.T) {
 	parent := t.TempDir()
 	vault := filepath.Join(parent, "vault")
 	ex := &Exporter{Store: store, Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))}
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatalf("export failed on a project whose name is too long for a directory: %v", err)
 	}
 	adversarial.Snapshot(t, vault).AssertTreeInside(t, "export", vault)
@@ -193,12 +194,12 @@ func TestExportKeepsEveryNoteOfACollidingIdSet(t *testing.T) {
 		return len(notes)
 	}
 
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	noteCount("after the first export")
 
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatalf("second export: %v", err)
 	}
 	noteCount("after the second export")
@@ -219,7 +220,7 @@ func TestHostileContentRendersAsInertStructure(t *testing.T) {
 				Category: "fact", Content: p.Text, Importance: 0.7, Source: "mcp",
 				CreatedAt: "2026-07-10 10:00:00", UpdatedAt: "2026-07-10 10:00:00",
 			}
-			note := renderMemory(m, nil, nil)
+			note := renderMemory(m, nil, nil, time.Now())
 
 			if !strings.HasPrefix(note, "---\nghost_id: "+m.ID+"\n") {
 				t.Errorf("ghost_id is not the first key:\n%s", note)
@@ -253,7 +254,7 @@ func TestBodyCannotForgeASecondFrontmatterBlock(t *testing.T) {
 				ID: "bb00000000000000", ProjectID: "ghost", Category: "fact",
 				Content: tc.body, Importance: 0.7, Source: "mcp",
 			}
-			note := renderMemory(m, nil, nil)
+			note := renderMemory(m, nil, nil, time.Now())
 
 			dir := t.TempDir()
 			path := filepath.Join(dir, fileName(m))
@@ -307,7 +308,7 @@ func TestGhostIDReadsBackAsWritten(t *testing.T) {
 				ID: id, ProjectID: "ghost", Category: "fact",
 				Content: "A body long enough to be a real memory about the writer.", Source: "mcp",
 			}
-			note := renderMemory(m, nil, nil)
+			note := renderMemory(m, nil, nil, time.Now())
 			dir := t.TempDir()
 			path := filepath.Join(dir, "note.md")
 			if err := os.WriteFile(path, []byte(note), 0o600); err != nil {
@@ -362,7 +363,7 @@ func TestProjectNamesStayCreatableAndTraceable(t *testing.T) {
 	parent := t.TempDir()
 	vault := filepath.Join(parent, "vault")
 	ex := &Exporter{Store: store, Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))}
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	adversarial.Snapshot(t, vault).AssertTreeInside(t, "export", vault)
