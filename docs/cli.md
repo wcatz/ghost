@@ -209,7 +209,9 @@ that command as the repair; a scan that reached the row bound adds a `!` line
 naming the bound, and a failed pair read prints `! Near duplicates: _global
 could not be read: …` rather than nothing. No such line prints when no live
 pair exists. The same line and the same warning appear in `ghost_health`, so
-a terminal and an agent reading one store are told the same thing about it.
+a terminal and an agent reading one store are told the same thing about it. The plan these two reads make is bounded
+to 2000 reflection-written consolidatable rows and says so when that bound cuts
+the input; `ghost maintenance consolidate-global` plans every row.
 
 Status also reports, per project, the share of live rows reflect cannot consolidate and why:
 
@@ -1562,7 +1564,9 @@ folded rows: an agent-saved row whose text is identical to a survivor's is not
 written in any column. The folded rows' own memory links (the related/contradicts
 graph) and access counts go with them; their decision links do not.
 The dry run opens the store read-only, so a store behind this build's schema is
-reported and left as it was.
+reported and left as it was. The command plans every reflection-written
+consolidatable row; only the `ghost mcp status` and `ghost_health` reads stop at
+2000.
 
 Pinned, resolved, `manual`, `builtin` and `persistent` rows are never planned by the
 pass, so their text is never rewritten and they are never folded, including a

@@ -165,7 +165,9 @@ could not be read: …` rather than nothing. Status prints the `_global` pairs
 from the same scan as a `! Near duplicates:` line naming `ghost reflect
 _global --apply`. The same line and the same warning appear in `ghost mcp
 status`, so a terminal and an agent reading one store are told the same thing
-about it.
+about it. The plan these two reads make is bounded to
+2000 reflection-written consolidatable rows and says so when that bound cuts the
+input; `ghost maintenance consolidate-global` plans every row.
 
 `ghost_health` also reports **maintenance overdue:** projects that hold
 consolidatable memories and have not had lifecycle maintenance within

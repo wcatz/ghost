@@ -2,12 +2,14 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/wcatz/ghost/internal/memory"
+	"github.com/wcatz/ghost/internal/reflection"
 )
 
 // TestHealthReportsGlobal seeds a sandbox store with _global near-duplicate
@@ -128,5 +130,41 @@ func TestHealthGlobalMCPSourceDoesNotContradictNearDuplicates(t *testing.T) {
 	}
 	if strings.Contains(text, "no near-duplicate clusters") {
 		t.Fatalf("ghost_health must not claim no near-duplicate clusters when Near duplicates lists _global pairs:\n%s", text)
+	}
+}
+
+// ghost_health plans a bounded number of _global rows and says so.
+func TestHealthReportsGlobalTruncatedPlan(t *testing.T) {
+	store, dbPath := testStoreWithPath(t)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	srv := New(store, logger, "test")
+	if err := store.EnsureProject(context.Background(), memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		t.Fatalf("EnsureProject _global: %v", err)
+	}
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	defer db.Close() //nolint:errcheck
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	for i := 0; i < reflection.MaxConsolidationInput+1; i++ {
+		if _, err := tx.Exec(`INSERT INTO memories (project_id, category, content, source, importance, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
+			memory.GlobalProjectID, "preference", "always run go vet before committing any change", "reflection", 0.9, "2026-01-01 00:00:00", "2026-01-01 00:00:00"); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	text := ghostHealthText(t, srv)
+	want := fmt.Sprintf("_global planning considered the first %d of %d reflection-written consolidatable rows",
+		reflection.MaxConsolidationInput, reflection.MaxConsolidationInput+1)
+	if !strings.Contains(text, want) {
+		t.Fatalf("missing truncation line %q:\n%s", want, text)
 	}
 }

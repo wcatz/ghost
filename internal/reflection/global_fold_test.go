@@ -1,6 +1,9 @@
 package reflection
 
 import (
+	"fmt"
+	"math/rand/v2"
+	"reflect"
 	"testing"
 
 	"github.com/wcatz/ghost/internal/memory"
@@ -71,6 +74,122 @@ func TestPlanGlobalFoldNeverClustersOppositePairs(t *testing.T) {
 			{ID: "b", Content: pair[1], CreatedAt: "2026-01-02 00:00:00"},
 		}); got != nil {
 			t.Errorf("%q and %q were clustered: %+v", pair[0], pair[1], got)
+		}
+	}
+}
+
+func TestPlanGlobalFoldBoundsTheInput(t *testing.T) {
+	n := MaxConsolidationInput + 1
+	mems := make([]memory.Memory, n)
+	for i := 0; i < n; i++ {
+		mems[i] = memory.Memory{ID: fmt.Sprintf("id%04d", i), Content: "always run go vet before committing any change", CreatedAt: "2026-01-01 00:00:00", Source: "reflection"}
+	}
+	clusters, truncated := PlanGlobalFoldBounded(mems)
+	if !truncated {
+		t.Fatal("expected the plan to report truncation past the bound")
+	}
+	folded := 0
+	for _, c := range clusters {
+		folded += len(c.Folded)
+	}
+	if folded+len(clusters) != MaxConsolidationInput {
+		t.Fatalf("planned %d rows, want %d", folded+len(clusters), MaxConsolidationInput)
+	}
+	mems2 := mems[:MaxConsolidationInput]
+	_, truncated2 := PlanGlobalFoldBounded(mems2)
+	if truncated2 {
+		t.Fatal("expected no truncation at the bound")
+	}
+}
+
+func TestPlanGlobalFoldGroupsDoNotMergeOppositePreferences(t *testing.T) {
+	mems := make([]memory.Memory, 0, 200)
+	for i := 0; i < 100; i++ {
+		mems = append(mems, memory.Memory{ID: fmt.Sprintf("d%03d", i), Content: "prefer docker over nerdctl for running containers on the host", CreatedAt: "2026-01-01 00:00:00"})
+		mems = append(mems, memory.Memory{ID: fmt.Sprintf("n%03d", i), Content: "prefer nerdctl over docker for running containers on the host", CreatedAt: "2026-01-02 00:00:00"})
+	}
+	clusters := PlanGlobalFold(mems)
+	for _, c := range clusters {
+		ids := map[string]bool{c.Survivor.ID: true}
+		for _, f := range c.Folded {
+			ids[f.ID] = true
+		}
+		hasD := false
+		hasN := false
+		for id := range ids {
+			if id[0] == 'd' {
+				hasD = true
+			}
+			if id[0] == 'n' {
+				hasN = true
+			}
+		}
+		if hasD && hasN {
+			t.Fatalf("cluster mixed opposite preferences: %+v", c)
+		}
+	}
+}
+
+// A row that names both sides of an opposed pair is not compatible with its own
+// twin, so two such rows can share a token set and still say opposite things. A
+// neutral head admits one of them; the other must not ride in behind it.
+func TestPlanGlobalFoldDoesNotFoldSelfOpposedRowsTogether(t *testing.T) {
+	mems := []memory.Memory{
+		{ID: "head", Content: "indentation go source files: tabs spaces", CreatedAt: "2026-01-03 00:00:00"},
+		{ID: "j", Content: "indentation go source files: use tabs avoid spaces", CreatedAt: "2026-01-02 00:00:00"},
+		{ID: "k", Content: "indentation go source files: use spaces avoid tabs", CreatedAt: "2026-01-01 00:00:00"},
+	}
+	clusters := PlanGlobalFold(mems)
+	if len(clusters) != 1 || clusters[0].Survivor.ID != "j" || len(clusters[0].Folded) != 1 || clusters[0].Folded[0].ID != "head" {
+		t.Fatalf("clusters = %+v, want j keeping head and k left alone", clusters)
+	}
+}
+
+// A run of identical rows costs a number of compatibility checks linear in its
+// length. Without the group reuse the walk of the growing cluster makes it
+// quadratic. The self-opposed case never clusters and must stay linear too.
+func TestPlanGlobalFoldChecksIdenticalRowsLinearly(t *testing.T) {
+	const n = 500
+	for _, content := range []string{
+		"always run go vet before committing any change",
+		"indentation go source files: use tabs avoid spaces",
+	} {
+		mems := make([]memory.Memory, n)
+		for i := range mems {
+			mems[i] = memory.Memory{ID: fmt.Sprintf("id%04d", i), Content: content, CreatedAt: "2026-01-01 00:00:00"}
+		}
+		checks := 0
+		planGlobalFold(mems, func() { checks++ })
+		if checks == 0 || checks > n {
+			t.Errorf("%q: %d compatibility checks for %d identical rows, want 1..%d", content, checks, n, n)
+		}
+	}
+}
+
+// The group reuse is an optimisation only: over rows that mix neutral, one-sided
+// and self-opposed wording, the grouped plan is the ungrouped one.
+func TestDuplicateClustersGroupingDoesNotChangeThePlan(t *testing.T) {
+	variants := []string{"tabs spaces", "use tabs avoid spaces", "use spaces avoid tabs", "use tabs spaces", "avoid tabs spaces", "prefer tabs spaces", "prefer spaces tabs", "never tabs spaces"}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for round := 0; round < 500; round++ {
+		mems := make([]memory.Memory, 12)
+		profiles := make([]polarityProfile, len(mems))
+		groupOf := make([]int, len(mems))
+		groups := map[string]int{}
+		for i := range mems {
+			mems[i].Content = "indentation go source files: " + variants[rng.IntN(len(variants))]
+			profiles[i] = newPolarityProfile(mems[i].Content)
+			key := profiles[i].groupKey()
+			if _, ok := groups[key]; !ok {
+				groups[key] = len(groups)
+			}
+			groupOf[i] = groups[key]
+		}
+		compatible := func(i, j int) bool { return profiles[i].samePolarity(profiles[j]) }
+		got := duplicateClustersWhere(mems, compatible, groupOf)
+		want := duplicateClustersWhere(mems, compatible, nil)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("round %d: grouped %v, ungrouped %v for %+v", round, got, want, mems)
 		}
 	}
 }

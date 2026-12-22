@@ -69,22 +69,38 @@ func (s *SQLiteConsolidator) Consolidate(_ context.Context, input ReflectionInpu
 }
 
 func duplicateClusters(mems []memory.Memory) [][]int {
-	return duplicateClustersWhere(mems, nil)
+	return duplicateClustersWhere(mems, nil, nil)
 }
 
-func compatibleWithAll(compatible func(a, b memory.Memory) bool, mems []memory.Memory, cluster []int, j int) bool {
+// compatibleWithAll reports whether mems[j] is compatible with every member
+// already in the cluster, not only its head: a neutral head can be near both of
+// two rows that are opposites of each other, and checking the head alone would
+// put them in one cluster. A nil check accepts everything.
+func compatibleWithAll(compatible func(a, b int) bool, cluster []int, j int) bool {
 	if compatible == nil {
 		return true
 	}
 	for _, m := range cluster {
-		if !compatible(mems[m], mems[j]) {
+		if !compatible(m, j) {
 			return false
 		}
 	}
 	return true
 }
 
-func duplicateClustersWhere(mems []memory.Memory, compatible func(a, b memory.Memory) bool) [][]int {
+// duplicateClustersWhere is duplicateClusters with an extra pairwise condition:
+// a pair that passes the near-duplicate rule is still kept apart when
+// compatible (if not nil) says no. The _global fold uses it for the polarity
+// guard; the SQLite tier passes nil and keeps its rule as it was.
+//
+// groupOf, when not nil, gives each row the id of a group whose members answer
+// every near-duplicate and compatible question identically. A refusal of one
+// member stands for the rest of its group. An acceptance stands for the rest
+// only when the group is compatible with itself (compatible(j, j)); otherwise
+// each further member is checked against the whole cluster. This is what keeps a
+// large `_global` cluster from paying the pair test and the growing-cluster walk
+// once per byte-identical row.
+func duplicateClustersWhere(mems []memory.Memory, compatible func(a, b int) bool, groupOf []int) [][]int {
 	tokens := make([]map[string]bool, len(mems))
 	for i, m := range mems {
 		tokens[i] = tokenize(m.Content)
@@ -96,15 +112,42 @@ func duplicateClustersWhere(mems []memory.Memory, compatible func(a, b memory.Me
 			continue
 		}
 		cluster := []int{i}
+		// accepted[g] is false once a member of group g was refused: a refused
+		// group can never become acceptable as the cluster grows. It is true once
+		// a member of a self-compatible group joined: every later cluster member
+		// was checked against that one, so it answers for its group mates too.
+		var accepted map[int]bool
+		if groupOf != nil {
+			accepted = make(map[int]bool)
+		}
 		for j := i + 1; j < len(mems); j++ {
 			if absorbed[j] {
 				continue
 			}
+			if groupOf != nil {
+				if ok, seen := accepted[groupOf[j]]; seen {
+					if !ok {
+						continue
+					}
+					absorbed[j] = true
+					cluster = append(cluster, j)
+					continue
+				}
+			}
 			if !memory.AreNearDuplicatesTokens(tokens[i], tokens[j]) {
+				if groupOf != nil {
+					accepted[groupOf[j]] = false
+				}
 				continue
 			}
-			if !compatibleWithAll(compatible, mems, cluster, j) {
+			if !compatibleWithAll(compatible, cluster, j) {
+				if groupOf != nil {
+					accepted[groupOf[j]] = false
+				}
 				continue
+			}
+			if groupOf != nil && (compatible == nil || compatible(j, j)) {
+				accepted[groupOf[j]] = true
 			}
 			absorbed[j] = true
 			cluster = append(cluster, j)

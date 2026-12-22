@@ -591,7 +591,7 @@ func reportGlobalConsolidation(w io.Writer, store *memory.Store) {
 		return
 	}
 	live := globalConsolidatable(all)
-	clusters := reflection.PlanGlobalFold(live)
+	clusters, truncated := reflection.PlanGlobalFoldBounded(live)
 	switch {
 	case len(live) == 0:
 		if len(clusters) == 0 {
@@ -611,6 +611,9 @@ func reportGlobalConsolidation(w io.Writer, store *memory.Store) {
 			folded += len(c.Folded)
 		}
 		_, _ = fmt.Fprintf(w, "  ! _global: %d memories, %d reflection-written consolidatable, %d near-duplicate cluster(s) covering %d rows — run `ghost maintenance consolidate-global --apply` to fold\n", len(all), len(live), len(clusters), folded+len(clusters))
+	}
+	if truncated {
+		_, _ = fmt.Fprintf(w, "  _global planning considered the first %d of %d reflection-written consolidatable rows; rows past the bound were not planned here (`ghost maintenance consolidate-global` plans every row)\n", reflection.MaxConsolidationInput, len(live))
 	}
 	reportGlobalNearDuplicates(w, store)
 }

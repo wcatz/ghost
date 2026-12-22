@@ -2753,7 +2753,7 @@ func (s *Server) registerTools() {
 			fmt.Fprintf(&sb, "**_global:** could not be read: %v\n", err)
 		} else {
 			live := globalConsolidatable(all)
-			clusters := reflection.PlanGlobalFold(live)
+			clusters, truncated := reflection.PlanGlobalFoldBounded(live)
 			switch {
 			case len(live) == 0:
 				if len(clusters) == 0 {
@@ -2775,6 +2775,9 @@ func (s *Server) registerTools() {
 				}
 				fmt.Fprintf(&sb, "**_global:** %d memories, %d reflection-written consolidatable, %d near-duplicate cluster(s) covering %d rows\n", len(all), len(live), len(clusters), folded+len(clusters))
 				fmt.Fprintf(&sb, "  ⚠ %d cluster(s) — run `ghost maintenance consolidate-global --apply` to fold\n", len(clusters))
+			}
+			if truncated {
+				fmt.Fprintf(&sb, "  _global planning considered the first %d of %d reflection-written consolidatable rows; rows past the bound were not planned here (`ghost maintenance consolidate-global` plans every row)\n", reflection.MaxConsolidationInput, len(live))
 			}
 		}
 
