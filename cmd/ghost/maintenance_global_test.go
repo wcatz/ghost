@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/wcatz/ghost/internal/memory"
+	"github.com/wcatz/ghost/internal/reflection"
 )
 
 // globalFoldFixture is a _global scope with three near-identical rows, a pinned
@@ -303,5 +304,45 @@ func TestPrintFoldOutcomeStatesWhatHappened(t *testing.T) {
 	printFoldOutcome(&some, memory.FoldResult{Folded: []string{"X", "Y", "Z"}, Clusters: 2})
 	if !strings.Contains(some.String(), "folded 3 row(s) into 2 survivor(s)") {
 		t.Errorf("a run that folded rows reported:\n%s", some.String())
+	}
+}
+
+// The planning bound belongs to the diagnostic reads only. The fold command
+// plans every row: the first MaxConsolidationInput rows never leave the scope,
+// so a bound here would hide the duplicates behind them on every run.
+func TestConsolidateGlobalFoldsADuplicatePastTheDiagnosticBound(t *testing.T) {
+	f := newGlobalFoldFixture(t)
+	ctx := context.Background()
+	tx, err := f.db.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	insert := func(id, content string, importance float64) {
+		if _, err := tx.Exec(
+			`INSERT INTO memories (id, project_id, category, content, source, importance, created_at, updated_at)
+			 VALUES (?, '_global', 'fact', ?, 'reflection', ?, '2026-01-01 00:00:00', '2026-01-01 00:00:00')`,
+			id, content, importance); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	// Importance orders the read, so the pair sits past the bound.
+	for i := 0; i < reflection.MaxConsolidationInput; i++ {
+		insert(fmt.Sprintf("filler%05d", i), fmt.Sprintf("relay %05d listens on its own port", i), 0.99)
+	}
+	insert("tail-a", "the backup job writes its archive to the cold storage bucket", 0.1)
+	insert("tail-b", "the backup job writes its archive to the cold storage bucket", 0.1)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	if err := consolidateGlobal(ctx, f.store, true, &bytes.Buffer{}); err != nil {
+		t.Fatalf("consolidateGlobal: %v", err)
+	}
+	ids := globalIDs(t, f.store)
+	_, a := ids["tail-a"]
+	_, b := ids["tail-b"]
+	if a == b {
+		t.Fatalf("tail-a present=%v, tail-b present=%v; want exactly one of the pair folded", a, b)
 	}
 }

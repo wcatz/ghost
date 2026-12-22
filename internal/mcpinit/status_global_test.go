@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/wcatz/ghost/internal/memory"
+	"github.com/wcatz/ghost/internal/reflection"
 )
 
 // TestStatusReportsGlobal seeds a sandbox store with _global near-duplicate
@@ -191,5 +192,59 @@ func TestStatusGlobalMCPSourceDoesNotContradictNearDuplicates(t *testing.T) {
 	}
 	if strings.Contains(text, "consolidate-global --apply") {
 		t.Fatalf("status must not suggest consolidate-global for mcp rows it cannot fold:\n%s", text)
+	}
+}
+
+func TestStatusReportsGlobalTruncatedPlan(t *testing.T) {
+	statusEnv(t)
+	root := t.TempDir()
+	dataHome := filepath.Join(root, "data")
+	dataDir := filepath.Join(dataHome, "ghost")
+	dbPath := storeAt(t, dataDir)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	store := memory.NewStore(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		_ = db.Close()
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("begin: %v", err)
+	}
+	for i := 0; i < reflection.MaxConsolidationInput+1; i++ {
+		if _, err := tx.Exec(`INSERT INTO memories (project_id, category, content, source, importance, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
+			memory.GlobalProjectID, "preference", "always run go vet before committing any change", "reflection", 0.9, "2026-01-01 00:00:00", "2026-01-01 00:00:00"); err != nil {
+			_ = tx.Rollback()
+			_ = db.Close()
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		_ = db.Close()
+		t.Fatalf("commit: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	db, err = memory.OpenReadDB(dbPath)
+	if err != nil {
+		t.Fatalf("open read db: %v", err)
+	}
+	store = memory.NewStore(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer store.Close() //nolint:errcheck
+
+	var out bytes.Buffer
+	reportGlobalConsolidation(&out, store)
+	text := out.String()
+	if !strings.Contains(text, "planning considered the first") {
+		t.Fatalf("missing truncation line:\n%s", text)
 	}
 }
