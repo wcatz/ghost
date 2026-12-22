@@ -4532,6 +4532,12 @@ func parseResolveArgs(args []string) (resolveArgs, error) {
 	return out, nil
 }
 
+// maxRefSelectorFileBytes bounds a --only-file / --mark-file selector file.
+// Each selector is one memory id or prefix per line, so a file past this is
+// not a selector list, and reading it would hand an unbounded file the whole
+// of the process's memory on the resolve path.
+const maxRefSelectorFileBytes = 1 << 20
+
 // readRefSelectors reads a --only-file or a --mark-file: one memory id or 8+
 // character prefix per line, '#' starting a comment, blank lines ignored. A
 // comment is a WHOLE line starting with '#' (after optional leading space), which
@@ -4560,9 +4566,20 @@ func parseResolveArgs(args []string) (resolveArgs, error) {
 // accident — and for --mark the same emptiness would otherwise be a mark of
 // nothing, which reads as a completed no-op rather than as the refusal it is.
 func readRefSelectors(flag, path string) ([]string, error) {
-	data, err := os.ReadFile(path)
+	// The path may be a pipe (--only-file <(cmd), /dev/stdin), which reports no
+	// size, so only the read itself can be bounded. The open stays blocking: a
+	// non-blocking open of a FIFO with no writer yet reads as an empty file.
+	f, err := os.Open(path) // #nosec G304 -- the selector file the operator named
 	if err != nil {
 		return nil, fmt.Errorf("read %s %s: %w", flag, path, err)
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxRefSelectorFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s %s: %w", flag, path, err)
+	}
+	if len(data) > maxRefSelectorFileBytes {
+		return nil, fmt.Errorf("read %s %s: selector file exceeds the size ceiling of %d bytes", flag, path, maxRefSelectorFileBytes)
 	}
 	var out []string
 	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {

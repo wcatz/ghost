@@ -843,7 +843,7 @@ Every backup also writes `<snapshot>.manifest.json` beside the snapshot, and the
 ```json
 {
   "manifest_version": 1,
-  "schema_version": 25,
+  "schema_version": 32,
   "created_at": "2026-09-26T15:32:07Z",
   "database": "ghost.db.backup-20260926T153207Z",
   "bytes": 204800,
@@ -905,7 +905,7 @@ The first line is the verdict, and there are three of them:
 verified ~/.local/share/ghost/ghost.db.backup-20260926T153207Z: 204800 bytes, 1 project, 4 memories, 1 link, 1 task and 1 decision
   sha256           ok       matches the manifest's sha256 9f86d081884c…
   integrity check  ok       SQLite reports the file is structurally sound
-  schema version   ok       the file is at schema v25, this Ghost reads v25
+  schema version   ok       the file is at schema v32, this Ghost reads v32
   row counts       ok       the file holds the 1 project, 4 memories, 1 link, 1 task and 1 decision the manifest records
 ```
 
@@ -915,7 +915,7 @@ A file with **no manifest** beside it is not refused, and does not get the word 
 checked ~/.local/share/ghost/ghost.db.pre-migrate-1758800000: 204800 bytes, 1 project, 4 memories, 1 link, 1 task and 1 decision
   sha256           skipped  no manifest to compare against
   integrity check  ok       SQLite reports the file is structurally sound
-  schema version   ok       the file is at schema v24 and this Ghost reads v25 — it is restorable, and the next open migrates it
+  schema version   ok       the file is at schema v31 and this Ghost reads v32 — it is restorable, and the next open migrates it
   row counts       skipped  no manifest to compare against; the file holds 1 project, 4 memories, 1 link, 1 task and 1 decision
   (no manifest at ~/.local/share/ghost/ghost.db.pre-migrate-1758800000.manifest.json, so the hash and the recorded counts were not checked)
 ```
@@ -1087,7 +1087,7 @@ ghost import ~/backups/one.jsonl --apply --trust-provenance
 
 A memory's `valid_from`, `valid_until` and `verified_at` are read the way `ghost_memory_save` reads them: RFC 3339 (`2026-10-01T09:00:00Z`, normalized to UTC) or a bare date (`2026-10-01`), stored in the `YYYY-MM-DD HH:MM:SS` layout. A bare date as `valid_until` means the end of that day, `23:59:59`, as it does to the save tool; as `valid_from` or `verified_at` it is midnight. A value the stored layout reads, which is what `ghost export` writes for every row the writer tools stored, is kept as its raw text, a fractional second included, so an export of such a store re-imports byte-stable. A bare date is not kept: export writes a stored bare date verbatim, and a bare-date `valid_until` an older import stored comes back as `23:59:59` of that day. Today's readers take that stored date as the start of the day, so a row that reads as expired now reads as live through the end of that day after a round trip. That direction is intended, because it is what the same text means to the save tool. An empty value is no claim and is stored as NULL. A record whose stamp no form reads, whose window ends before it starts, or whose `confidence` is outside 0 to 1 is rejected by name with the save tool's own sentence (`valid_until must be RFC 3339 (2026-10-01T09:00:00Z) or a date (2026-10-01), got "next tuesday"`), in a dry run and an apply alike, and the rest of the artifact still lands.
 
-The **edges of the memory graph** come with the memories they join. A `supersedes` edge is restored as a live edge, and it demotes the memory it is about exactly as it did where it was written; a `causes` edge is restored as the claim it is, so `ghost supersede --withdraw` and `--reassess` have an edge to act on. An edge naming a memory the artifact does not carry is **rejected** and named — the file is a copy of a graph whose endpoints it holds, and an edge against a memory nobody carried is a relationship the file does not describe. An edge the store already holds is left alone, and an edge the store holds **withdrawn** stays withdrawn: a withdrawal is an explicit act, and an import is not a claim about it.
+The **edges of the memory graph** come with the memories they join. A `supersedes` edge is restored as a live edge, and it demotes the memory it is about exactly as it did where it was written; a `causes` edge is restored as the claim it is, so `ghost supersede --withdraw` and `--reassess` have an edge to act on. An edge naming a memory the artifact does not carry is **rejected** and named — the file is a copy of a graph whose endpoints it holds, and an edge against a memory nobody carried is a relationship the file does not describe. An edge the store already holds is left alone, and an edge the store holds **withdrawn** stays withdrawn: a withdrawal is an explicit act, and an import is not a claim about it. The per-record line and the rejected-records list name an edge by its relation and its target, and where either field is token-shaped both name the edge by its source memory's id instead. Where the refusal is about that field, it names the token's format; an edge can also be accepted, with no refusal at all — the value itself never reaches output in either place.
 
 An **evidence record's own claims** are read the same way. Each of a memory's `evidence` records carries its own `observed_at`, `verified_at` and `confidence`, and they are the values the support summary counts: a record carrying a verification stamp counts as a verification whatever its kind, so an unreadable stamp or a rating outside 0 to 1 would have the memory reported as supported by verified observations on the strength of values the save path would never write. They are rejected by name, with the record's position in the list (`evidence[0].verified_at`), in a dry run and an apply alike, and the rest of the artifact still lands. A stamp that IS readable is stored in the stored layout — RFC 3339 and a bare date are read as the save tool reads them — and a stamp already in the stored layout is kept as its raw text, so an export of a store Ghost wrote re-imports byte-stable.
 
@@ -1097,7 +1097,7 @@ A dry run is not a separate code path: every record goes through the same valida
 - Because it cannot migrate, a store from an **older** Ghost is refused with a message naming both versions rather than failing on a missing column:
 
   ```text
-  error: the database at ~/.local/share/ghost/ghost.db is at schema v24 and this Ghost reads v25
+  error: the database at ~/.local/share/ghost/ghost.db is at schema v31 and this Ghost reads v32
          — start a session, or run ghost mcp init, to migrate it before exporting it or
          previewing an import into it
   ```

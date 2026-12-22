@@ -337,14 +337,17 @@ func openMarker(path string) (*os.File, error) {
 	return f, nil
 }
 
+// maxLifecycleMarkerFileBytes bounds one lifecycle failure marker; anything past this is not one.
+const maxLifecycleMarkerFileBytes = 1 << 20
+
 func readMarkerAtPath(path string) *lifecycleFailureMarker {
 	f, err := openMarker(path)
 	if err != nil {
 		return nil
 	}
 	defer f.Close() //nolint:errcheck
-	b, err := io.ReadAll(f)
-	if err != nil {
+	b, err := io.ReadAll(io.LimitReader(f, maxLifecycleMarkerFileBytes+1))
+	if err != nil || len(b) > maxLifecycleMarkerFileBytes {
 		return nil
 	}
 	var m lifecycleFailureMarker

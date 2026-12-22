@@ -17,6 +17,7 @@ package resolve
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 
@@ -52,6 +53,12 @@ func (c *rewritingClassifier) IsResolvedBatch(ctx context.Context, contents []st
 // it copies whatever it is handed.
 func newFreshnessStore(t *testing.T) (*memory.Store, context.Context, string) {
 	t.Helper()
+	s, _, ctx, project := newFreshnessStoreWithDB(t)
+	return s, ctx, project
+}
+
+func newFreshnessStoreWithDB(t *testing.T) (*memory.Store, *sql.DB, context.Context, string) {
+	t.Helper()
 	ctx := context.Background()
 	db, err := memory.OpenDB(filepath.Join(t.TempDir(), "freshness.db"))
 	if err != nil {
@@ -63,7 +70,7 @@ func newFreshnessStore(t *testing.T) (*memory.Store, context.Context, string) {
 	if err := s.EnsureProject(ctx, project, "/work/freshness", project); err != nil {
 		t.Fatalf("EnsureProject: %v", err)
 	}
-	return s, ctx, project
+	return s, db, ctx, project
 }
 
 // TestANoteRewrittenWhileItIsClassifiedIsNotResolved drives the issue's exact

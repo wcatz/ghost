@@ -956,6 +956,9 @@ func loadConfigFile(k *koanf.Koanf, path string, parser koanf.Parser) error {
 	return nil
 }
 
+// maxConfigLayerBytes bounds one config layer; anything past this is not a config file.
+const maxConfigLayerBytes = 1 << 20
+
 func readConfigLayer(path string) ([]byte, error) {
 	f, err := os.OpenFile(path, configOpenFlags, 0) // #nosec G304 -- the system and user config paths, not caller input
 	if err != nil {
@@ -969,7 +972,14 @@ func readConfigLayer(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("not a regular file (%s)", info.Mode().Type())
 	}
-	return io.ReadAll(f)
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigLayerBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxConfigLayerBytes {
+		return nil, fmt.Errorf("config file %s exceeds the size ceiling of %d bytes", path, maxConfigLayerBytes)
+	}
+	return data, nil
 }
 
 func pruneNulls(m map[string]interface{}) map[string]interface{} {

@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -181,13 +180,11 @@ func (c *CLIClient) run(ctx context.Context, prompt string, extraArgs ...string)
 	}
 	defer release()
 	cmd.Stdin = strings.NewReader(prompt)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := runHarnessCommand(cmd); err != nil {
-		return "", fmt.Errorf("claude -p: %w: %s", err, harnessFailureOutput(stdout.String(), stderr.String()))
+	var out harnessCapture
+	if err := out.run(cmd, maxHarnessOutputBytes, runHarnessCommand); err != nil {
+		return "", out.failure("claude -p", err)
 	}
-	return stdout.String(), nil
+	return out.stdout.buf.String(), nil
 }
 
 func stripAPIKey(env []string) []string {

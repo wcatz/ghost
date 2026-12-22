@@ -218,6 +218,57 @@ func TestAnExportLeavesOutAnEdgeItsImporterWouldRefuse(t *testing.T) {
 	}
 }
 
+// The export's left-out line reads the label linkDetail built, so a token-shaped
+// target has to be withheld there too. A token-shaped relation cannot reach that
+// line: PortableLinks reads only the relations an artifact carries.
+func TestAnExportLeftOutEdgeWithholdsATokenShapedTarget(t *testing.T) {
+	ctx := context.Background()
+	db, src := newTestStoreWithDB(t)
+	_ = src.EnsureProject(ctx, "p1", "/src/p1", "one")
+	source, _ := src.Create(ctx, "p1", memory.Memory{Category: "fact", Content: "the new answer", Source: "mcp"})
+	// Assembled for the reason credentialInArtifact gives.
+	target := "ghp_" + strings.Repeat("a", 36)
+	if _, err := db.Exec(`INSERT INTO memories (id, project_id, category, content, source) VALUES (?, 'p1', 'fact', 'the old answer', 'mcp')`, target); err != nil {
+		t.Fatalf("plant the target memory: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO memory_links (source_id, target_id, relation, strength, source, created_at) VALUES (?, ?, 'supersedes', 4.2, 'llm', '2026-01-01 00:00:00')`, source, target); err != nil {
+		t.Fatalf("plant the edge: %v", err)
+	}
+	var buf bytes.Buffer
+	stats, err := Export(ctx, src, &buf, "")
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if stats.Links != 0 || stats.LinksLeftOut != 1 {
+		t.Fatalf("stats=%+v, want the edge counted as left out", stats)
+	}
+	// The memory holding the token-shaped id is left out itself, so its edge
+	// gets no report line that could print the target.
+	for _, sk := range stats.Skipped {
+		if sk.Type == TypeLink {
+			t.Fatalf("skipped=%+v, want no link line", stats.Skipped)
+		}
+		if strings.Contains(sk.Detail+sk.Reason, target) {
+			t.Fatalf("the export report echoed the token-shaped target: %+v", sk)
+		}
+	}
+	if strings.Contains(buf.String(), target) {
+		t.Fatalf("the artifact carries the token-shaped target:\n%s", buf.String())
+	}
+}
+
+// The fallback label is printed as it stands by the reports, so the record id
+// it falls back to has to be rendered: a format rune in a stored id would
+// otherwise reorder the line that names it.
+func TestLinkDetailRendersTheFallbackID(t *testing.T) {
+	// Assembled for the reason credentialInArtifact gives.
+	target := "ghp_" + strings.Repeat("a", 36)
+	got := linkDetail(&memory.PortableLink{SourceID: "source\u202eid", TargetID: target, Relation: "supersedes"})
+	if want := `"source\u202eid"`; got != want {
+		t.Fatalf("linkDetail = %+q, want the rendered record id %s", got, want)
+	}
+}
+
 func TestAnEdgeWhoseEndpointIsOutsideTheExportIsLeftOutAndCounted(t *testing.T) {
 	ctx := context.Background()
 	_, src := newTestStoreWithDB(t)

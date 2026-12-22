@@ -1,9 +1,9 @@
 package ai
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -199,7 +199,10 @@ func openCleanupTempRoot() (string, func()) {
 }
 
 func (r openCodeCleanupRunner) listSessions(ctx context.Context, limit int) ([]openCodeSession, error) {
-	raw, err := r.run(ctx, []string{"session", "list", "--format", "json", "--max-count", strconv.Itoa(limit)})
+	raw, err := r.runCapped(ctx, sessionListLimitBytes(limit), []string{"session", "list", "--format", "json", "--max-count", strconv.Itoa(limit)})
+	if errors.Is(err, errHarnessOutputCeiling) {
+		return nil, fmt.Errorf("%w; re-run with a higher --limit, which raises the ceiling", err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -228,6 +231,10 @@ func (r openCodeCleanupRunner) deleteSession(ctx context.Context, id string, del
 }
 
 func (r openCodeCleanupRunner) run(ctx context.Context, args []string) ([]byte, error) {
+	return r.runCapped(ctx, maxHarnessOutputBytes, args)
+}
+
+func (r openCodeCleanupRunner) runCapped(ctx context.Context, limit int, args []string) ([]byte, error) {
 	cctx, cancel := context.WithTimeout(ctx, sessionCommandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, r.binary, args...)
@@ -237,24 +244,32 @@ func (r openCodeCleanupRunner) run(ctx context.Context, args []string) ([]byte, 
 	if r.tempRoot != "" {
 		cmd.Env = scratchEnv(cmd.Env, r.tempRoot)
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-
-	ctxErr := cctx.Err()
-	sweepHarnessProcessGroup(cmd)
+	var out harnessCapture
+	var ctxErr error
+	err := out.run(cmd, limit, func(cmd *exec.Cmd) error {
+		err := cmd.Run()
+		ctxErr = cctx.Err()
+		sweepHarnessProcessGroup(cmd)
+		return err
+	})
+	if errors.Is(err, errHarnessOutputCeiling) {
+		return nil, fmt.Errorf("opencode %s: %w", strings.Join(args, " "), err)
+	}
 	if err != nil && ctxErr == context.DeadlineExceeded {
 		return nil, fmt.Errorf("opencode %s: timed out after %s", strings.Join(args, " "), sessionCommandTimeout)
 	}
 	if err != nil {
-		detail := strings.TrimSpace(stderr.String())
+		detail := strings.TrimSpace(out.stderr.String())
 		if detail == "" {
 			return nil, fmt.Errorf("opencode %s: %w", strings.Join(args, " "), err)
 		}
+		// A truncated capture starts mid-stream, so its end is what reads.
+		if out.stderr.truncated {
+			detail = tail(detail, 512)
+		}
 		return nil, fmt.Errorf("opencode %s: %w: %s", strings.Join(args, " "), err, firstRunes(detail, 512))
 	}
-	return stdout.Bytes(), nil
+	return out.stdout.buf.Bytes(), nil
 }
 
 func firstRunes(s string, n int) string {
