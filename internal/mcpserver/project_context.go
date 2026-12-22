@@ -47,6 +47,12 @@ func projectContextGlobalBudget(limit int) assemble.Budget {
 }
 
 func assembleProjectContext(ctx context.Context, s *Server, req assemble.Request) (assemble.Result, error) {
+	return assembleProjectContextTo(ctx, s, req, s.recordSink())
+}
+
+// assembleProjectContextTo is assembleProjectContext writing its retrieval
+// record to record; nil writes none.
+func assembleProjectContextTo(ctx context.Context, s *Server, req assemble.Request, record assemble.RecordSink) (assemble.Result, error) {
 	candidates, ok := s.store.(assembleCapableStore)
 	if !ok {
 		return assemble.Result{}, fmt.Errorf("this store does not support candidate retrieval, so the project context " +
@@ -58,7 +64,7 @@ func assembleProjectContext(ctx context.Context, s *Server, req assemble.Request
 		req.Now = s.now()
 	}
 
-	req.Record = s.recordSink()
+	req.Record = record
 	req.Logger = s.logger
 	if req.SessionID == "" {
 		req.SessionID = s.hostSessionID
@@ -238,17 +244,20 @@ func (s *Server) projectContextOwnRowsNote(ctx context.Context, projectID string
 		"shows each row's validity window.", n)
 }
 
-func (s *Server) projectContextBlock(ctx context.Context, projectID, asked string, limit int, refused, failed, notRegular []string) (string, error) {
-	var parts []responsePart
-	var err error
-	var memories assemble.Result
-	var own, globals []assemble.Item
+// projectContextParts composes the memory sections and the learned context of
+// the block at limit. summaryAt indexes a learned summary large enough to be
+// cut, and is -1 when there is none.
+func (s *Server) projectContextParts(ctx context.Context, projectID string, limit int, learned string, record assemble.RecordSink) (parts []responsePart, memories assemble.Result, summaryAt int, err error) {
+	summaryAt = -1
 	if projectID != "" {
-		memories, err = s.projectContextMemories(ctx, projectID, limit)
+		memories, err = assembleProjectContextTo(ctx, s, assemble.Request{
+			ProjectID: projectID,
+			Budget:    projectContextBudget(projectID, limit),
+		}, record)
 		if err != nil {
-			return "", err
+			return nil, memories, summaryAt, err
 		}
-		own, globals = projectContextSplit(memories.Items)
+		own, globals := projectContextSplit(memories.Items)
 		ownLine, foldedOwn, globalLine := projectContextPinnedLines(memories, projectID, own, globals)
 		if len(globals) == 0 && globalLine != "" {
 			ownLine += fmt.Sprintf("(%d pinned global memories cut: none of them is in the block above. Call ghost_memories_list to see them.)\n",
@@ -259,13 +268,40 @@ func (s *Server) projectContextBlock(ctx context.Context, projectID, asked strin
 		parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, itemLines(globals), itemPins(globals), foldedOwn+globalLine)...)
 	}
 
+	if learned != "" {
+		head := "\n\n## Learned Context\n\n" + dataDelimiterNote + "\n\n"
+		body := quoteData(learned)
+		if len(body) > s.searchResponseCap()/projectLearnedCutShare {
+			summaryAt = len(parts) + 1
+			parts = append(parts,
+				responsePart{text: head, section: 1},
+				responsePart{text: body, cuttable: true, dropSole: true, cutNote: projectLearnedCutNote, limitAdvice: projectLearnedLimitAdvice})
+		} else {
+			parts = append(parts, responsePart{text: head + body})
+		}
+	}
+	return parts, memories, summaryAt, nil
+}
+
+// projectContextNotes appends the notes that follow a block with something in it.
+func (s *Server) projectContextNotes(ctx context.Context, projectID string, parts []responsePart, memories assemble.Result, refused, failed, notRegular []string) []responsePart {
+	if note := s.projectContextOwnRowsNote(ctx, projectID, memories); note != "" {
+		parts = append(parts, responsePart{text: "\n\n" + note})
+	}
+	if sn := s.skippedImportNote(refused, failed, notRegular); sn != "" {
+		parts = append(parts, responsePart{text: sn})
+	}
+	return parts
+}
+
+func (s *Server) projectContextBlock(ctx context.Context, projectID, asked string, limit int, refused, failed, notRegular []string) (string, error) {
 	learned, err := s.store.GetLearnedContext(ctx, projectID)
 	if err != nil {
 		return "", fmt.Errorf("get learned context: %w", err)
 	}
-	if learned != "" {
-		parts = append(parts, responsePart{text: "\n\n## Learned Context\n\n" +
-			dataDelimiterNote + "\n\n" + quoteData(learned)})
+	parts, memories, summaryAt, err := s.projectContextParts(ctx, projectID, limit, learned, s.recordSink())
+	if err != nil {
+		return "", err
 	}
 
 	text := joinResponseParts(parts)
@@ -290,13 +326,21 @@ func (s *Server) projectContextBlock(ctx context.Context, projectID, asked strin
 		}
 		return text + s.skippedImportNote(refused, failed, notRegular), nil
 	}
-	if note := s.projectContextOwnRowsNote(ctx, projectID, memories); note != "" {
-		parts = append(parts, responsePart{text: "\n\n" + note})
+	parts = s.projectContextNotes(ctx, projectID, parts, memories, refused, failed, notRegular)
+	text, cut := capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
+	// A large summary is cut before any row, so a count of one means it alone
+	// was cut. Whether limit 1 would bring it back is measured on that answer:
+	// its one row and the lines that only appear there.
+	if summaryAt >= 0 && cut == 1 && limit > 1 && !strings.Contains(text, parts[summaryAt].text) {
+		lower, lowerMemories, lowerAt, err := s.projectContextParts(ctx, projectID, 1, learned, nil)
+		if err != nil {
+			s.logger.Warn("cannot compose the limit 1 answer; no lower limit is offered", "error", err)
+			return text, nil
+		}
+		lower = s.projectContextNotes(ctx, projectID, lower, lowerMemories, refused, failed, notRegular)
+		parts[summaryAt].lowerFloor = responsePartsLen(lower) - len(lower[lowerAt].text)
+		text, _ = capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
 	}
-	if sn := s.skippedImportNote(refused, failed, notRegular); sn != "" {
-		parts = append(parts, responsePart{text: sn})
-	}
-	text, _ = capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
 	return text, nil
 }
 

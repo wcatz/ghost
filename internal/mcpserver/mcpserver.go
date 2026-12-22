@@ -515,6 +515,11 @@ func (s *Server) queryVectorForSearch(ctx context.Context, query string, asOf *t
 
 const searchResponseMaxBytes = 2 * memory.MaxContentLen
 
+// projectLearnedCutShare divides the response budget: a rendered learned
+// summary larger than that share is large enough to be the cause of an
+// overflow, so ghost_project_context may cut it. A smaller one is framing.
+const projectLearnedCutShare = 4
+
 const (
 	maxTitleLen = memory.MaxTitleLen
 
