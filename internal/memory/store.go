@@ -2973,6 +2973,34 @@ func (s *Store) Touch(ctx context.Context, ids []string) error {
 	return err
 }
 
+// StaleReportCandidates returns a project's memories for the deterministic
+// stale-status report (ghost resolve --stale-report). Eligibility filtering
+// (pinned, persistent, preference/convention, resolved, age, heuristics) is
+// applied by the caller; this method returns the project's rows for that scan.
+func (s *Store) StaleReportCandidates(ctx context.Context, projectID string) ([]Memory, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT `+memoryColumns+`
+		FROM memories
+		WHERE project_id = ?
+		ORDER BY created_at DESC
+	`, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("stale report candidates: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanMemories(rows)
+}
+
+// StandingCategory reports whether category holds standing rules, which the
+// retirement passes leave alone. It is the Go form of the category exclusion in
+// ResolveCandidates.
+func StandingCategory(category string) bool {
+	return category == "preference" || category == "convention"
+}
+
 // ResolveCandidates returns the project's unresolved, unpinned memories outside
 // standing-preference categories, newest first. Globals are excluded by the
 // project_id filter.
