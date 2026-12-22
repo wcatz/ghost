@@ -17,8 +17,11 @@ type responsePart struct {
 	// listing rows is left out.
 	cutNote string
 	// limitAdvice replaces that advice when this part would fit at the smallest
-	// limit.
+	// limit: beside lowerFloor, the bytes the caller measured the rest of that
+	// answer to be. A lowerFloor of zero means not measured, and nothing is
+	// offered.
 	limitAdvice string
+	lowerFloor  int
 	// dropSole allows this part to be cut even when it is the only cuttable
 	// row left. Without it a sole oversized row is kept whole so the caller
 	// still receives the one row it asked for.
@@ -61,19 +64,6 @@ func capResponseParts(parts []responsePart, budget int, advice string) (string, 
 	cutNotes := ""
 	rowsCut := false
 	limitAdvice := ""
-	// floor is what an answer still holds at the smallest limit: the framing
-	// and the first row of each section, pinned or not.
-	floor := framing
-	taken := false
-	for _, p := range parts {
-		if p.section > 0 {
-			taken = false
-		}
-		if p.cuttable && p.cutNote == "" && !taken {
-			floor += len(p.text)
-			taken = true
-		}
-	}
 	mark := func(at int) {
 		cutSet[at] = true
 		p := parts[at]
@@ -84,7 +74,7 @@ func capResponseParts(parts []responsePart, budget int, advice string) (string, 
 		if p.pinned {
 			pinnedCut++
 		}
-		if p.limitAdvice != "" && floor+len(p.text) <= budget {
+		if p.limitAdvice != "" && p.lowerFloor > 0 && p.lowerFloor+len(p.text) <= budget {
 			limitAdvice = p.limitAdvice
 		}
 	}

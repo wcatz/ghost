@@ -370,8 +370,8 @@ func TestCapResponsePartsAdvisesByWhatWasCut(t *testing.T) {
 	const budget = 1000
 	const advice, note, lower = "Browse the rest.", "(The summary was cut.)\n", "A lower limit can help."
 	row := func(n int) responsePart { return responsePart{text: strings.Repeat("r", n), cuttable: true} }
-	summary := func(n int) responsePart {
-		return responsePart{text: strings.Repeat("s", n), cuttable: true, dropSole: true, cutNote: note, limitAdvice: lower}
+	summary := func(n, floor int) responsePart {
+		return responsePart{text: strings.Repeat("s", n), cuttable: true, dropSole: true, cutNote: note, limitAdvice: lower, lowerFloor: floor}
 	}
 	for _, tc := range []struct {
 		name               string
@@ -379,11 +379,11 @@ func TestCapResponsePartsAdvisesByWhatWasCut(t *testing.T) {
 		wantCut            int
 		wantAdvice, wantLo bool
 	}{
-		{name: "summary alone", parts: []responsePart{summary(2000)}, wantCut: 1},
-		{name: "summary cut, rows kept", parts: []responsePart{row(300), row(300), summary(600)}, wantCut: 1, wantLo: true},
-		{name: "summary too large for any limit", parts: []responsePart{row(100), summary(2000)}, wantCut: 1},
-		{name: "summary fits only without any row", parts: []responsePart{row(100), summary(950)}, wantCut: 1},
-		{name: "rows cut too", parts: []responsePart{row(500), row(500), summary(600)}, wantCut: 2, wantAdvice: true},
+		{name: "summary alone", parts: []responsePart{summary(2000, 0)}, wantCut: 1},
+		{name: "summary cut, rows kept", parts: []responsePart{row(300), row(300), summary(600, 300)}, wantCut: 1, wantLo: true},
+		{name: "summary too large for any limit", parts: []responsePart{row(100), summary(2000, 100)}, wantCut: 1},
+		{name: "summary fits only without any row", parts: []responsePart{row(100), summary(950, 100)}, wantCut: 1},
+		{name: "rows cut too", parts: []responsePart{row(500), row(500), summary(600, 500)}, wantCut: 2, wantAdvice: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, cut := capResponseParts(tc.parts, budget, advice)
@@ -464,5 +464,91 @@ func TestProjectContextCutSummaryOffersALowerLimitWhenAllRowsArePinned(t *testin
 	assertWithinBudget(t, lower)
 	if !strings.Contains(lower, learned) {
 		t.Errorf("a lower limit did not return the learned summary: %s", tail(lower, 600))
+	}
+}
+
+func createCapRows(t *testing.T, srv *Server, projectID string, n int, pin bool) {
+	t.Helper()
+	ctx := context.Background()
+	for i := range n {
+		id, err := srv.store.Create(ctx, projectID, memory.Memory{
+			Category: "fact", Content: fmt.Sprintf("%s row %d %s", projectID, i, strings.Repeat("x", 900)), Source: "mcp", Importance: 0.5,
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		if pin {
+			if err := srv.store.TogglePin(ctx, id, true); err != nil {
+				t.Fatalf("TogglePin: %v", err)
+			}
+		}
+	}
+}
+
+// The limit caps project and global rows together, and limit 1 can bring in
+// text a larger limit lacks, so the offer of a lower limit is checked against
+// what limit 1 answers.
+func TestProjectContextLowerLimitOfferMatchesWhatLimitOneReturns(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		project, globals int
+		pin              bool
+		learned          int
+		wantOffer        bool
+	}{
+		{name: "project and global rows", project: 11, globals: 4, learned: 14000, wantOffer: true},
+		{name: "the pinned-cut line leaves no room", project: 12, pin: true, learned: 14750},
+		{name: "the summary fits only without any row", project: 12, learned: 15500},
+		{name: "the summary is too large for any limit", project: 12, learned: 20800},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, session := newCapSession(t)
+			createCapRows(t, srv, "abc123", tc.project, tc.pin)
+			if tc.globals > 0 {
+				if err := srv.store.EnsureProject(context.Background(), memory.GlobalProjectID, memory.GlobalProjectID, memory.GlobalProjectID); err != nil {
+					t.Fatalf("EnsureProject: %v", err)
+				}
+				createCapRows(t, srv, memory.GlobalProjectID, tc.globals, false)
+			}
+			learned := strings.Repeat("s", tc.learned)
+			if err := srv.store.UpdateLearnedContext(context.Background(), "abc123", learned, ""); err != nil {
+				t.Fatalf("UpdateLearnedContext: %v", err)
+			}
+
+			out := resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "test-project", "limit": 100}))
+			assertWithinBudget(t, out)
+			if cut := cutCount(t, out); cut != 1 || strings.Contains(out, learned) {
+				t.Fatalf("cut=%d, want only the summary: %s", cut, tail(out, 600))
+			}
+			lower := resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "test-project", "limit": 1}))
+			assertWithinBudget(t, lower)
+			if got := strings.Contains(lower, learned); got != tc.wantOffer {
+				t.Fatalf("limit 1 returns the summary=%v, want %v: %s", got, tc.wantOffer, tail(lower, 600))
+			}
+			if got := strings.Contains(out, projectLearnedLimitAdvice); got != tc.wantOffer {
+				t.Errorf("lower limit offered=%v, want %v: %s", got, tc.wantOffer, tail(out, 600))
+			}
+		})
+	}
+}
+
+// Composing the limit 1 answer to decide on the offer is not a read the caller
+// made, so it leaves no retrieval record.
+func TestProjectContextLowerLimitCheckRecordsNothing(t *testing.T) {
+	srv, session := newCapSession(t)
+	createCapRows(t, srv, "abc123", 13, false)
+	if err := srv.store.UpdateLearnedContext(context.Background(), "abc123", strings.Repeat("s", 5060), ""); err != nil {
+		t.Fatalf("UpdateLearnedContext: %v", err)
+	}
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "test-project", "limit": 100}))
+	if !strings.Contains(out, projectLearnedLimitAdvice) {
+		t.Fatalf("the fixture did not reach the lower limit check: %s", tail(out, 600))
+	}
+	records, err := srv.store.(*memory.Store).RetrievalRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 1 {
+		t.Errorf("recorded %d rows, want 1", len(records))
 	}
 }
