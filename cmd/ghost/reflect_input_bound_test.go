@@ -23,6 +23,7 @@ import (
 
 	"github.com/wcatz/ghost/internal/mcpinit"
 	"github.com/wcatz/ghost/internal/memory"
+	"github.com/wcatz/ghost/internal/reflection"
 )
 
 // TestConsolidationBoundIsTwoThousand pins where the bound sits and what each
@@ -199,5 +200,114 @@ func TestLifecycleReflectAboveTheInputBoundIsASkip(t *testing.T) {
 	}
 	if n := countLines(t, calls); n != 0 {
 		t.Errorf("the harness answered %d consolidation turn(s), want none above the bound", n)
+	}
+}
+
+func reflectBinaryRunOut(t *testing.T, bin, home, project string, args ...string) (int, string, string) {
+	t.Helper()
+	cmd := exec.Command(bin, append([]string{"reflect", project}, args...)...)
+	cmd.Env = []string{
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
+		"XDG_DATA_HOME=" + filepath.Join(home, "data"),
+		"PATH=" + os.Getenv("PATH"),
+		"TMPDIR=" + t.TempDir(),
+		"GHOST_OLLAMA_URL=http://127.0.0.1:1",
+		"GHOST_CLI_CLAUDE_BINARY=" + filepath.Join(home, "no-such-claude"),
+		"GHOST_CLI_OPENCODE_BINARY=" + filepath.Join(home, "no-such-opencode"),
+		"GHOST_CLI_CODEX_BINARY=" + filepath.Join(home, "no-such-codex"),
+		"GHOST_CLI_GOOSE_BINARY=" + filepath.Join(home, "no-such-goose"),
+	}
+	if v, ok := os.LookupEnv("GHOST_DEV_FORBID_DATA_DIR"); ok {
+		cmd.Env = append(cmd.Env, "GHOST_DEV_FORBID_DATA_DIR="+v)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil {
+		return 0, stdout.String(), stderr.String()
+	}
+	if ee, ok := err.(*exec.ExitError); ok {
+		return ee.ExitCode(), stdout.String(), stderr.String()
+	}
+	t.Fatalf("reflect %v: %v", args, err)
+	return 0, "", ""
+}
+
+// setReflectSignatureForProject computes the consolidatable-set signature
+// from the store and records it as the last applied reflection input.
+func setReflectSignatureForProject(t *testing.T, dbPath, project string) {
+	t.Helper()
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	s := memory.NewStore(db, nil)
+	ctx := context.Background()
+	mems, err := s.GetAll(ctx, project, -1)
+	if err != nil {
+		t.Fatalf("GetAll: %v", err)
+	}
+	sig := reflection.InputSignature(consolidatable(mems))
+	if err := s.SetReflectInputSignature(ctx, project, sig); err != nil {
+		t.Fatalf("SetReflectInputSignature: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
+
+// TestUnchangedButOverBoundProjectReportsBoundSkipNotUnchanged proves the
+// early bound check wins over the unchanged-skip: an over-bound project whose
+// consolidatable set has a matching stored signature reports the bound skip
+// (and never the unchanged line) under the lifecycle form.
+func TestUnchangedButOverBoundProjectReportsBoundSkipNotUnchanged(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the ghost binary")
+	}
+	bin := buildGhostForBoundTest(t)
+	const project = "bounded"
+	home := t.TempDir()
+	dbPath := filepath.Join(home, "data", "ghost", "ghost.db")
+	seedConsolidatableRows(t, dbPath, project, 2001)
+	setReflectSignatureForProject(t, dbPath, project)
+	code, stdout, stderr := reflectBinaryRunOut(t, bin, home, project, "--tier", "sqlite", "--apply", "--skip-unchanged")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 for the lifecycle-form bound skip; stdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	combined := stdout + stderr
+	if !strings.Contains(combined, "reflect: skipping") || !strings.Contains(combined, "above the 2000 limit") {
+		t.Errorf("expected bound-skip line, got:\n%s", combined)
+	}
+	if strings.Contains(combined, "consolidatable set unchanged since the last applied consolidation") {
+		t.Errorf("bound-skip must win over the unchanged line:\n%s", combined)
+	}
+}
+
+// TestOverBoundReflectDoesNotLoadRows poisons one row so that any scan of the
+// project's rows fails: the bound skip must be decided from the count alone.
+func TestOverBoundReflectDoesNotLoadRows(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the ghost binary")
+	}
+	bin := buildGhostForBoundTest(t)
+	const project = "bounded"
+	home := t.TempDir()
+	dbPath := filepath.Join(home, "data", "ghost", "ghost.db")
+	seedConsolidatableRows(t, dbPath, project, 2001)
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	if _, err := db.ExecContext(context.Background(), `UPDATE memories SET access_count = 'unscannable' WHERE rowid = 1`); err != nil {
+		t.Fatalf("poison row: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	code, stdout, stderr := reflectBinaryRunOut(t, bin, home, project, "--tier", "sqlite", "--apply", "--skip-unchanged")
+	if code != 0 || !strings.Contains(stdout, "reflect: skipping") {
+		t.Fatalf("exit = %d; stdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 }
