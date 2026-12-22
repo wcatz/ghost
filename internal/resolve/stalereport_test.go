@@ -446,3 +446,21 @@ func TestMatchHeuristic_ReleaseVerbInflections(t *testing.T) {
 		}
 	}
 }
+
+// "tags" is usually the noun (memory tags, struct tags), so it counts as a
+// release verb only when a version follows it.
+func TestMatchHeuristic_TagsNounIsNotReleaseActivity(t *testing.T) {
+	for _, text := range []string{
+		"Memory tags are replaced by update since 2026-01-15",
+		"ghost_memory_update with tags [] clears tags (decided 2026-01-15)",
+		"import keeps tags verbatim; schema changed 2026-01-15",
+	} {
+		if h, ok := MatchHeuristic(text); ok {
+			t.Errorf("MatchHeuristic(%q) = %q, want no match", text, h)
+		}
+	}
+	text := "CI tags v12.0.0 on 2026-01-15"
+	if h, _ := MatchHeuristic(text); h != HeuristicReleaseActivity {
+		t.Errorf("MatchHeuristic(%q) = %q, want %q", text, h, HeuristicReleaseActivity)
+	}
+}
