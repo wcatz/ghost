@@ -5141,7 +5141,7 @@ func resolveStaleReportText(projectName, projectID string, res resolve.StaleRepo
 		return b.String()
 	}
 	if n := res.Unwritable(); n > 0 {
-		fmt.Fprintf(&b, "  %d id(s) cannot be written one per line; --out leaves them out.\n", n)
+		fmt.Fprintf(&b, "  %d id(s) are token-shaped or cannot be written one per line; --out leaves them out.\n", n)
 	}
 	byBucket := map[string][]resolve.StaleCandidate{}
 	for _, c := range res.Candidates {

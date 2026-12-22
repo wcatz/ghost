@@ -160,8 +160,27 @@ func TestResolveStaleReportText_GuardsStoredIDs(t *testing.T) {
 		if !strings.Contains(out, "newer row "+shortID(forged)+" mentions v1.3.0") {
 			t.Fatalf("%s: missing guarded hint:\n%q", project, out)
 		}
-		if !strings.Contains(out, "1 id(s) cannot be written one per line") {
+		if !strings.Contains(out, "1 id(s) are token-shaped or cannot be written one per line") {
 			t.Fatalf("%s: the skipped id is not reported:\n%q", project, out)
+		}
+	}
+}
+
+func TestResolveStaleReportText_SaysTokenShapedIDIsLeftOut(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a1B2c3D4e5F6", 3) + "AbCd"
+	res := resolve.StaleReport{
+		ProjectID: "p",
+		OlderThan: 14 * 24 * time.Hour,
+		Candidates: []resolve.StaleCandidate{{
+			Memory:    memory.Memory{ID: token, Category: "fact", Content: "not pushed", CreatedAt: "2026-01-01 00:00:00"},
+			Heuristic: resolve.HeuristicNotPushed,
+		}},
+	}
+	for _, project := range []string{"p", memory.GlobalProjectID} {
+		out := resolveStaleReportText(project, project, res)
+		want := "1 id(s) are token-shaped or cannot be written one per line; --out leaves them out."
+		if !strings.Contains(out, want) {
+			t.Fatalf("%s: missing %q:\n%s", project, want, out)
 		}
 	}
 }

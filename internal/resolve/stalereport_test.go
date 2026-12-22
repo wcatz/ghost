@@ -175,6 +175,24 @@ func TestStaleReport_IDLinesSkipsUnwritableIDs(t *testing.T) {
 	}
 }
 
+// A token-shaped id fits on one line but stays out of the file.
+func TestStaleReport_IDLinesSkipsTokenShapedID(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a1B2c3D4e5F6", 3) + "AbCd"
+	if WritableID(token) {
+		t.Fatal("WritableID accepted a token-shaped id")
+	}
+	var res StaleReport
+	for _, id := range []string{"AAAA1111", token} {
+		res.Candidates = append(res.Candidates, StaleCandidate{Memory: memory.Memory{ID: id}})
+	}
+	if got, want := res.IDLines(), "AAAA1111\n"; got != want {
+		t.Fatalf("IDLines = %q, want %q", got, want)
+	}
+	if got := res.Unwritable(); got != 1 {
+		t.Fatalf("Unwritable = %d, want 1", got)
+	}
+}
+
 func TestParseOlderThan(t *testing.T) {
 	d, err := ParseOlderThan("14d")
 	if err != nil || d != 14*24*time.Hour {

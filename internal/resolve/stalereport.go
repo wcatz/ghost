@@ -207,10 +207,11 @@ func parseStaleCreatedAt(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// WritableID reports whether id survives as one line of a --mark-file. Import
-// refuses control characters and whitespace, but not a leading '#', and an
-// older or hand-edited store can hold either: a newline would make two
-// selectors and a leading '#' a comment.
+// WritableID reports whether id may be written as one line of a --mark-file.
+// It refuses an id that would not survive as that line — a newline would make
+// two selectors and a leading '#' a comment — and a token-shaped id, which
+// fits on a line but must not be copied into a file. An older or hand-edited
+// store can hold any of these.
 func WritableID(id string) bool {
 	return id != "" && id[0] != '#' && memory.CheckImportedID(id) == nil
 }
@@ -227,7 +228,7 @@ func (r *StaleReport) Unwritable() int {
 }
 
 // IDLines returns one memory id per line, suitable for --mark-file. Ids that
-// are not WritableID are left out.
+// are not WritableID, token-shaped ones included, are left out.
 func (r *StaleReport) IDLines() string {
 	var b strings.Builder
 	for _, c := range r.Candidates {
