@@ -433,3 +433,16 @@ func TestStaleReport_SupersessionHintPicksFirstQualifying(t *testing.T) {
 		}
 	}
 }
+
+// Third-person and plural forms of the release verbs match like the other forms.
+func TestMatchHeuristic_ReleaseVerbInflections(t *testing.T) {
+	for _, verb := range []string{
+		"releases", "ships", "rolls out", "rollouts", "deploys", "deployments",
+		"merges", "opens a PR for", "opens PR for", "lands", "tags",
+	} {
+		text := "service " + verb + " v1.2.3 on 2026-01-15"
+		if h, _ := MatchHeuristic(text); h != HeuristicReleaseActivity {
+			t.Errorf("MatchHeuristic(%q) = %q, want %q", text, h, HeuristicReleaseActivity)
+		}
+	}
+}

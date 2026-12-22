@@ -60,7 +60,7 @@ var (
 	reAsOf    = regexp.MustCompile(`(?i)\bas of\b.{0,40}` + dateToken)
 	// reReleaseVerb matches release/PR/merge/rollout verbs; matchesReleaseNearDate
 	// decides whether one is near enough to a date.
-	reReleaseVerb = regexp.MustCompile(`(?i)\b(releas(?:e|ed|ing)|shipped|rolled\s+out|rollout|deploy(?:ed|ing|ment)?|merged|merge[ds]?|opened\s+(?:a\s+)?pr|pr\s*#?\d+|pull\s+request\s*#?\d+|landed|tagged)\b`)
+	reReleaseVerb = regexp.MustCompile(`(?i)\b(releas(?:e|es|ed|ing)|ships|shipped|(?:rolls|rolled)\s+out|rollouts?|deploy(?:s|ed|ing|ments?)?|merged|merge[ds]?|(?:opens|opened)\s+(?:a\s+)?pr|pr\s*#?\d+|pull\s+request\s*#?\d+|lands|landed|tags|tagged)\b`)
 	reNotPushed   = regexp.MustCompile(`(?i)\bnot\s+pushed\b`)
 	reAwaiting    = regexp.MustCompile(`(?i)\bawaiting\b`)
 	reInProgress  = regexp.MustCompile(`(?i)\bin[\s-]+progress\b`)
