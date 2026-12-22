@@ -160,3 +160,62 @@ func waitForDebug(t *testing.T, what string, cond func() bool, debug func() stri
 	}
 	t.Fatal(msg)
 }
+
+func TestSyncRerendersExpiredRowWithoutCommit(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "ghost.db")
+
+	writeDB, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	writeStore := memory.NewStore(writeDB, logger)
+	defer writeStore.Close() //nolint:errcheck
+	ctx := context.Background()
+	if err := writeStore.EnsureProject(ctx, "p1", "/tmp/p1", "p1"); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(2 * time.Second).UTC().Format("2006-01-02 15:04:05")
+	if _, err := writeStore.Create(ctx, "p1", memory.Memory{
+		Category: "fact", Content: "soon to retire", Importance: 0.7, Source: "mcp",
+		ValidUntil: &until,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	readDB, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readStore := memory.NewStore(readDB, logger)
+	defer readStore.Close() //nolint:errcheck
+
+	vault := filepath.Join(dir, "vault")
+	ex := &Exporter{Store: readStore, Logger: logger}
+
+	syncCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- Sync(syncCtx, ex, readDB, vault, "", 50*time.Millisecond) }()
+
+	waitFor(t, func() bool {
+		m, _ := filepath.Glob(filepath.Join(vault, "p1", "Memories", "*.md"))
+		if len(m) != 1 {
+			return false
+		}
+		b, err := os.ReadFile(m[0])
+		return err == nil && !strings.Contains(string(b), "expired: true")
+	})
+	waitFor(t, func() bool {
+		m, _ := filepath.Glob(filepath.Join(vault, "p1", "Memories", "*.md"))
+		if len(m) != 1 {
+			return false
+		}
+		b, err := os.ReadFile(m[0])
+		return err == nil && strings.Contains(string(b), "expired: true")
+	})
+	cancel()
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("sync returned: %v", err)
+	}
+}

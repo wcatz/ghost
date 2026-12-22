@@ -172,7 +172,7 @@ func runObsidian(mode string, args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if mode == "export" {
-		if err := ex.Export(ctx, out, project); err != nil {
+		if _, err := ex.Export(ctx, out, project); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				fmt.Println("Stopped.")
 				return

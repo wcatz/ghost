@@ -86,7 +86,7 @@ func TestExportKeepsSameTitleRecordsWithASharedIDPrefixApart(t *testing.T) {
 
 	vault := filepath.Join(t.TempDir(), "vault")
 	ex := &Exporter{Store: store, Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))}
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 
@@ -131,7 +131,7 @@ func TestExportKeepsSameTitleRecordsWithASharedIDPrefixApart(t *testing.T) {
 	if err := store.Delete(ctx, "memory-01"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ex.Export(ctx, vault, ""); err != nil {
+	if _, err := ex.Export(ctx, vault, ""); err != nil {
 		t.Fatalf("export after delete: %v", err)
 	}
 	if got, want := collisionNotes(t, vault, "Memories"), map[string]string{
