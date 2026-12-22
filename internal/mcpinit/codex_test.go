@@ -704,6 +704,156 @@ func TestRunCodex_HooksMergePreservesUserTextAndKeyOrder(t *testing.T) {
 	}
 }
 
+// TestRunCodex_HooksMergeKeepsUntouchedValueLayout verifies that a value in
+// hooks.json the merge does not manage keeps the byte layout it was written
+// with: a file indented four spaces around a compact userData object comes
+// back with that object still on one line, rather than expanded over several
+// lines by the renderer (#1882).
+func TestRunCodex_HooksMergeKeepsUntouchedValueLayout(t *testing.T) {
+	home, _ := setupCodexTestEnv(t)
+
+	hooksPath := codexHooksJSON(home)
+	if err := os.MkdirAll(filepath.Dir(hooksPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Seed with a hooks.json that has a user-owned value with non-alphabetical
+	// key order and a compact userData value, matching the layout from the issue.
+	seed := `{
+    "Zeta": 1,
+    "hooks": {
+        "Stop": [
+            {"hooks":[{"type":"command","command":"mytool --check <input && echo ok"}]}
+        ],
+        "SessionStart": [
+            {"hooks":[{"type":"command","command":"ghost hook message-submit --source claude-code"}]}
+        ]
+    },
+    "userData": {"a":1,"b":[1,2]},
+    "Alpha": 2
+}
+`
+	if err := os.WriteFile(hooksPath, []byte(seed), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := RunCodex(&out, false); err != nil {
+		t.Fatalf("RunCodex first: %v", err)
+	}
+	data, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := string(data)
+
+	// Verify the user's userData value keeps its compact byte layout
+	expected := `{"a":1,"b":[1,2]}`
+	if !strings.Contains(first, expected) {
+		t.Errorf("untouched value was re-laid out: want %s in:\n%s", expected, first)
+	}
+
+	// The layout must survive the second run, which is also a byte-for-byte
+	// no-op.
+	var secondOut bytes.Buffer
+	if err := RunCodex(&secondOut, false); err != nil {
+		t.Fatalf("RunCodex second: %v", err)
+	}
+	data2, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := string(data2)
+	expected2 := `{"a":1,"b":[1,2]}`
+	if !strings.Contains(second, expected2) {
+		t.Errorf("untouched value was re-laid out on the second run: want %s in:\n%s", expected2, second)
+	}
+	if first != second {
+		t.Errorf("second run changed bytes:\nfirst:\n%s\nsecond:\n%s", first, second)
+	}
+}
+
+// TestRunCodex_AlreadyWiredIndentedHooksIsNoOp verifies that an already-wired
+// hooks.json in the multi-line indented layout origin/main writes is left
+// byte-for-byte unchanged on upgrade (#1882).
+func TestRunCodex_AlreadyWiredIndentedHooksIsNoOp(t *testing.T) {
+	home, _ := setupCodexTestEnv(t)
+	ghostBin := stubPath(filepath.Join(home, "bin"), "ghost")
+	events := []struct{ key, token string }{
+		{"SessionStart", "session-start"},
+		{"Stop", "stop"},
+		{"SessionEnd", "session-end"},
+	}
+	var b strings.Builder
+	b.WriteString("{\n  \"description\": " + jsonString(codexHooksDescription) + ",\n  \"hooks\": {\n")
+	for i, ev := range events {
+		cmd := shellQuote(ghostBin) + " hook " + ev.token + " --source codex"
+		timeout := ""
+		if ev.token == "session-end" {
+			timeout = ",\n            \"timeout\": 3"
+		}
+		b.WriteString("    " + jsonString(ev.key) + ": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": " + jsonString(cmd) + timeout + "\n          }\n        ]\n      }\n    ]")
+		if i < len(events)-1 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('\n')
+	}
+	b.WriteString("  }\n}\n")
+	seed := b.String()
+
+	hooksPath := codexHooksJSON(home)
+	if err := os.MkdirAll(filepath.Dir(hooksPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hooksPath, []byte(seed), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := RunCodex(&out, false); err != nil {
+		t.Fatalf("RunCodex: %v", err)
+	}
+	if !strings.Contains(out.String(), "✓ hooks already wired") {
+		t.Errorf("already-wired hooks.json must be reported as wired, got:\n%s", out.String())
+	}
+	data, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != seed {
+		t.Errorf("already-wired multi-line hooks.json was rewritten:\nseed:\n%s\ngot:\n%s", seed, data)
+	}
+}
+
+// TestRunCodex_FreshHooksIsIndented verifies that a fresh hooks.json is
+// indented all the way down, rather than putting the hooks object or an event
+// on a single line (#1882). It does not depend on the order of the events.
+func TestRunCodex_FreshHooksIsIndented(t *testing.T) {
+	home, _ := setupCodexTestEnv(t)
+
+	var out bytes.Buffer
+	if err := RunCodex(&out, false); err != nil {
+		t.Fatalf("RunCodex: %v", err)
+	}
+	data, err := os.ReadFile(codexHooksJSON(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if !strings.Contains(got, "\"hooks\": {\n    \"") {
+		t.Errorf("fresh hooks.json collapsed the hooks object:\n%s", got)
+	}
+	for _, ev := range codexLifecycleEvents {
+		want := "\n    \"" + ev.Key + `": [
+      {
+        "hooks": [
+          {
+            "type": "command",`
+		if !strings.Contains(got, want) {
+			t.Errorf("fresh hooks.json %s is not indented:\n%s", ev.Key, got)
+		}
+	}
+}
+
 // TestRunCodex_FreshInstallWithSpecialPathIsAFixedPoint verifies that a fresh
 // codex hooks.json install and the run after it write the same bytes, even
 // when the resolved ghost binary path holds a character the JSON encoder
@@ -1734,4 +1884,88 @@ func TestCodexHooksJSONBOMIsRefusedByName(t *testing.T) {
 			t.Errorf("status refusal must name the byte-order mark, got: %v", err)
 		}
 	})
+}
+
+// TestRunCodex_RepointKeepsSiblingValuesAndDuplicateKeys verifies that
+// repointing a ghost action leaves the other values of its rule with their own
+// bytes and drops none of the duplicate keys (#1882).
+func TestRunCodex_RepointKeepsSiblingValuesAndDuplicateKeys(t *testing.T) {
+	home, _ := setupCodexTestEnv(t)
+	const userAction = `{"type":"command","command":"mytool","extra":[1,2],"y":1,"y":2}`
+	hooksPath := codexHooksJSON(home)
+	if err := os.MkdirAll(filepath.Dir(hooksPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	seed := `{"description":"d","hooks":{"Stop":[{"matcher":"first","matcher":"second","hooks":[{"type":"command","command":"/old/ghost hook stop --source codex","x":1,"x":2,"meta":{"a":1}},` + userAction + `],"userData":{"k":[1,2]}}]}}
+`
+	if err := os.WriteFile(hooksPath, []byte(seed), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := RunCodex(&out, false); err != nil {
+		t.Fatalf("RunCodex first: %v", err)
+	}
+	data, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if strings.Contains(got, "/old/ghost") {
+		t.Fatalf("ghost action was not repointed:\n%s", got)
+	}
+	for _, want := range []string{
+		userAction, `{"a":1}`, `{"k":[1,2]}`,
+		`"matcher": "first"`, `"matcher": "second"`, `"x": 1`, `"x": 2`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("untouched value was lost or re-laid out: want %s in:\n%s", want, got)
+		}
+	}
+
+	out.Reset()
+	if err := RunCodex(&out, false); err != nil {
+		t.Fatalf("RunCodex second: %v", err)
+	}
+	second, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(second) {
+		t.Errorf("second run changed bytes:\nfirst:\n%s\nsecond:\n%s", got, second)
+	}
+}
+
+// TestRunCodex_CurrentActionWithSpacedValueIsNoOp verifies that a current ghost
+// action holding a spaced nested value is not rewritten (#1882).
+func TestRunCodex_CurrentActionWithSpacedValueIsNoOp(t *testing.T) {
+	home, _ := setupCodexTestEnv(t)
+	ghostBin := stubPath(filepath.Join(home, "bin"), "ghost")
+	cmd := func(token string) string {
+		return jsonString(shellQuote(ghostBin) + " hook " + token + " --source codex")
+	}
+	seed := `{"description":` + jsonString(codexHooksDescription) + `,"hooks":{` +
+		`"SessionStart":[{"hooks":[{"type":"command","command":` + cmd("session-start") + `,"meta": {"a": 1}}]}],` +
+		`"Stop":[{"hooks":[{"type":"command","command":` + cmd("stop") + `}]}],` +
+		`"SessionEnd":[{"hooks":[{"type":"command","command":` + cmd("session-end") + `,"timeout":3}]}]}}
+`
+	hooksPath := codexHooksJSON(home)
+	if err := os.MkdirAll(filepath.Dir(hooksPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hooksPath, []byte(seed), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := RunCodex(&out, false); err != nil {
+		t.Fatalf("RunCodex: %v", err)
+	}
+	data, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != seed {
+		t.Errorf("current hooks.json was rewritten:\nseed:\n%s\ngot:\n%s", seed, data)
+	}
 }

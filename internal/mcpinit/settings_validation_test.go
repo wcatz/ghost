@@ -407,6 +407,187 @@ func TestRun_SettingsMergePreservesUserTextAndKeyOrder(t *testing.T) {
 	}
 }
 
+// TestRun_SettingsMergeKeepsUntouchedValueLayout verifies that a value the
+// merge does not manage keeps the byte layout it was written with: a file
+// indented four spaces around a compact statusLine object comes back with that
+// object still on one line, rather than expanded over several lines by the
+// renderer (#1882).
+func TestRun_SettingsMergeKeepsUntouchedValueLayout(t *testing.T) {
+	home, _ := installEnv(t)
+	// Seed with a settings.json that has a user-owned value with non-alphabetical
+	// key order and a compact statusLine value indented four spaces, matching the
+	// layout from the issue.
+	path := writeSettings(t, home, `{
+    "Zeta": 1,
+    "statusLine": {"type":"command","command":"x","padding":[1,2,3]},
+    "hooks": {
+        "PreToolUse": [
+            {"matcher":"","hooks":[{"type":"command","command":"ghost hook message-submit --source claude-code"}]}
+        ]
+    },
+    "permissions": {
+        "allow": ["Bash(a && b)"]
+    },
+    "Alpha": 2
+}
+`)
+
+	var out bytes.Buffer
+	if err := Run(&out, false); err != nil {
+		t.Fatalf("Run first: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := string(data)
+
+	// Verify the user's statusLine value keeps its compact byte layout
+	expected := `{"type":"command","command":"x","padding":[1,2,3]}`
+	if !strings.Contains(first, expected) {
+		t.Errorf("untouched value was re-laid out: want %s in:\n%s", expected, first)
+	}
+
+	// The layout must survive the second run, which is also a byte-for-byte
+	// no-op.
+	var secondOut bytes.Buffer
+	if err := Run(&secondOut, false); err != nil {
+		t.Fatalf("Run second: %v", err)
+	}
+	data2, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := string(data2)
+	expected2 := `{"type":"command","command":"x","padding":[1,2,3]}`
+	if !strings.Contains(second, expected2) {
+		t.Errorf("untouched value was re-laid out on the second run: want %s in:\n%s", expected2, second)
+	}
+	if first != second {
+		t.Errorf("second run changed bytes:\nfirst:\n%s\nsecond:\n%s", first, second)
+	}
+}
+
+// TestRun_SettingsMergePreservesMultilineContainers verifies that a merge
+// adding Ghost permissions and hooks keeps a user's multi-line permissions.deny
+// byte-for-byte and re-indents the changed permissions.allow and hooks
+// containers instead of collapsing them onto one line (#1882).
+func TestRun_SettingsMergePreservesMultilineContainers(t *testing.T) {
+	home, _ := installEnv(t)
+	const denyBlock = `"deny": [
+      "Bash(rm)"
+    ]`
+	const notificationBlock = `"Notification": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo hi"
+          }
+        ]
+      }
+    ]`
+	path := writeSettings(t, home, `{
+  "Zeta": 1,
+  "permissions": {
+    "allow": [
+      "Bash(ls)",
+      "Read"
+    ],
+    "deny": [
+      "Bash(rm)"
+    ]
+  },
+  "hooks": {
+    "Notification": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo hi"
+          }
+        ]
+      }
+    ]
+  },
+  "Alpha": 2
+}
+`)
+
+	var out bytes.Buffer
+	if err := Run(&out, false); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := string(data)
+
+	if !strings.Contains(first, denyBlock) {
+		t.Errorf("untouched permissions.deny did not keep its multi-line layout:\n%s", first)
+	}
+	if !strings.Contains(first, notificationBlock) {
+		t.Errorf("untouched hooks.Notification did not keep its multi-line layout:\n%s", first)
+	}
+	if strings.Contains(first, `"allow": ["Bash(ls)","Read"`) {
+		t.Errorf("changed permissions.allow was collapsed onto one line:\n%s", first)
+	}
+	if !strings.Contains(first, `"allow": [
+      "Bash(ls)",
+      "Read",
+      "mcp__ghost__ghost_decision_record"`) {
+		t.Errorf("changed permissions.allow was not indented with its entries on separate lines:\n%s", first)
+	}
+	if strings.Contains(first, `"hooks": {"Notification"`) {
+		t.Errorf("changed hooks object was collapsed onto one line:\n%s", first)
+	}
+
+	var secondOut bytes.Buffer
+	if err := Run(&secondOut, false); err != nil {
+		t.Fatalf("Run second: %v", err)
+	}
+	secondData, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(secondData) != first {
+		t.Errorf("second run changed bytes:\nfirst:\n%s\nsecond:\n%s", first, secondData)
+	}
+}
+
+// TestRun_FreshSettingsIsIndented verifies that a fresh settings.json keeps
+// the indented document shape origin/main wrote, rather than putting hooks and
+// permissions on single lines (#1882).
+func TestRun_FreshSettingsIsIndented(t *testing.T) {
+	home, _ := installEnv(t)
+	path := filepath.Join(home, ".claude", "settings.json")
+
+	var out bytes.Buffer
+	if err := Run(&out, false); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if !strings.Contains(got, `"permissions": {
+    "allow": [
+      "mcp__ghost__ghost_decision_record",`) {
+		t.Errorf("fresh settings.json permissions are not indented:\n%s", got)
+	}
+	if !strings.Contains(got, `"hooks": {
+    "SessionStart": [`) {
+		t.Errorf("fresh settings.json hooks are not indented:\n%s", got)
+	}
+	if strings.Contains(got, `"permissions": {"allow"`) || strings.Contains(got, `"hooks": {"SessionStart"`) {
+		t.Errorf("fresh settings.json collapsed a container onto one line:\n%s", got)
+	}
+}
+
 // TestRun_SettingsMergePreservesEscapedPermission verifies that a permission
 // the user wrote with escapes (\u0026, \u0041) keeps those exact bytes.
 func TestRun_SettingsMergePreservesEscapedPermission(t *testing.T) {
@@ -595,5 +776,45 @@ func TestRun_SettingsMergePreservesSpecialCharsInKeys(t *testing.T) {
 	second := string(data2)
 	if first != second {
 		t.Errorf("second run changed bytes:\nfirst:\n%s\nsecond:\n%s", first, second)
+	}
+}
+
+// TestRun_SettingsRepointKeepsSiblingValueLayout verifies that repointing a
+// ghost command inside a rule leaves the other values of that rule with their
+// own bytes, duplicate keys included (#1882).
+func TestRun_SettingsRepointKeepsSiblingValueLayout(t *testing.T) {
+	home, _ := installEnv(t)
+	const userAction = `{"type":"command","command":"mytool","extra":[1,2],"x":1,"x":2}`
+	path := writeSettings(t, home, `{"hooks":{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"/old/ghost hook session-start --source claude-code","meta":{"a":1}},`+userAction+`],"userData":{"k":[1,2]},"dup":1,"dup":2}]}}
+`)
+
+	var out bytes.Buffer
+	if err := Run(&out, false); err != nil {
+		t.Fatalf("Run first: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if strings.Contains(got, "/old/ghost") {
+		t.Fatalf("ghost command was not repointed:\n%s", got)
+	}
+	for _, want := range []string{userAction, `{"a":1}`, `{"k":[1,2]}`, `"dup": 1`, `"dup": 2`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("untouched value was lost or re-laid out: want %s in:\n%s", want, got)
+		}
+	}
+
+	out.Reset()
+	if err := Run(&out, false); err != nil {
+		t.Fatalf("Run second: %v", err)
+	}
+	second, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(second) {
+		t.Errorf("second run changed bytes:\nfirst:\n%s\nsecond:\n%s", got, second)
 	}
 }

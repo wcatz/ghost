@@ -908,15 +908,28 @@ func installCodexMCP(w io.Writer, ghostBin string, dryRun bool) (bool, error) {
 }
 
 func renderCodexHooksConfig(ghostBin string) string {
-	events := make(map[string][]codexHookRule, len(codexLifecycleEvents))
+	events := make(map[string]json.RawMessage, len(codexLifecycleEvents))
+	eventOrder := make([]string, 0, len(codexLifecycleEvents))
 	for _, ev := range codexLifecycleEvents {
-		events[ev.Key] = []codexHookRule{{Hooks: []codexHookAction{renderCodexHookAction(ev.EventToken, ghostBin)}}}
+		events[ev.Key] = marshalRawSliceCompact([]json.RawMessage{codexRuleRendered(ev.EventToken, ghostBin)})
+		eventOrder = append(eventOrder, ev.Key)
 	}
-	doc := map[string]any{
-		"description": codexHooksDescription,
-		"hooks":       events,
+	desc, err := marshalNoEscape(codexHooksDescription)
+	if err != nil {
+		panic(fmt.Sprintf("render codex hooks config: %v", err))
 	}
-	return marshalCodexJSON(doc)
+	hooksBytes, err := marshalOrderedRawObjectCompact(events, eventOrder)
+	if err != nil {
+		panic(fmt.Sprintf("render codex hooks config: %v", err))
+	}
+	out := make(map[string]json.RawMessage, 2)
+	out["description"] = desc
+	out["hooks"] = hooksBytes
+	pretty, err := marshalOrderedRawObjectPretty(out, []string{"description", "hooks"}, nil)
+	if err != nil {
+		panic(fmt.Sprintf("render codex hooks config: %v", err))
+	}
+	return string(pretty) + "\n"
 }
 
 func renderCodexHookAction(eventToken, ghostBin string) codexHookAction {
@@ -928,17 +941,6 @@ func renderCodexHookAction(eventToken, ghostBin string) codexHookAction {
 		action.Timeout = codexSessionEndTimeoutSec
 	}
 	return action
-}
-
-func marshalCodexJSON(v any) string {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(v); err != nil {
-		panic(fmt.Sprintf("render codex config: %v", err))
-	}
-	return buf.String()
 }
 
 func codexIsGhostHookAction(cmd, eventToken, ghostBin string) bool {
@@ -1055,11 +1057,7 @@ func (o codexObject) marshal() (json.RawMessage, error) {
 		buf.Write(f.value)
 	}
 	buf.WriteByte('}')
-	var out bytes.Buffer
-	if err := json.Compact(&out, buf.Bytes()); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
+	return buf.Bytes(), nil
 }
 
 func codexRuleRendered(eventToken, ghostBin string) json.RawMessage {
@@ -1126,19 +1124,26 @@ func mergeCodexHooksConfig(existing []byte, ghostBin string) (string, error) {
 		return "", err
 	}
 
+	original := make(map[string]json.RawMessage, len(top))
+	for k, v := range top {
+		original[k] = v
+	}
 	topOrder := topLevelKeyOrder(existing)
 	eventOrder := []string{}
 	if hooksRaw, ok := top["hooks"]; ok {
 		eventOrder = topLevelKeyOrder(hooksRaw)
 	}
 
+	hooksChanged := false
 	for _, ev := range codexLifecycleEvents {
 		if !containsString(eventOrder, ev.Key) {
 			eventOrder = append(eventOrder, ev.Key)
+			hooksChanged = true
 		}
 		var rules []json.RawMessage
-		if raw, ok := events[ev.Key]; ok {
-			if err := json.Unmarshal(raw, &rules); err != nil {
+		originalEventRaw, eventExists := events[ev.Key]
+		if eventExists {
+			if err := json.Unmarshal(originalEventRaw, &rules); err != nil {
 				return "", fmt.Errorf("parse hooks.json %s rules: %w", ev.Key, err)
 			}
 		}
@@ -1146,14 +1151,18 @@ func mergeCodexHooksConfig(existing []byte, ghostBin string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		rendered := marshalRawSliceCompact(merged)
-		events[ev.Key] = rendered
+		if eventExists && sameRawSlice(rules, merged) {
+			continue
+		}
+		events[ev.Key] = marshalRawSliceCompact(merged)
+		hooksChanged = true
 	}
 
 	out := make(map[string]json.RawMessage, len(top))
 	for k, v := range top {
 		out[k] = v
 	}
+	changed := hooksChanged
 	if _, ok := out["description"]; !ok {
 		desc, err := marshalNoEscape(codexHooksDescription)
 		if err != nil {
@@ -1163,18 +1172,36 @@ func mergeCodexHooksConfig(existing []byte, ghostBin string) (string, error) {
 		if !containsString(topOrder, "description") {
 			topOrder = append([]string{"description"}, topOrder...)
 		}
+		changed = true
 	}
-	hooksBytes, err := marshalOrderedRawObjectCompact(events, eventOrder)
-	if err != nil {
-		return "", fmt.Errorf("render hooks: %w", err)
+	if hooksChanged {
+		hooksBytes, err := marshalOrderedRawObjectCompact(events, eventOrder)
+		if err != nil {
+			return "", fmt.Errorf("render hooks: %w", err)
+		}
+		out["hooks"] = hooksBytes
 	}
-	out["hooks"] = hooksBytes
+	if !changed {
+		return string(existing), nil
+	}
 
-	pretty, err := marshalOrderedRawObjectPretty(out, topOrder)
+	pretty, err := marshalOrderedRawObjectPretty(out, topOrder, original)
 	if err != nil {
 		return "", fmt.Errorf("render hooks document: %w", err)
 	}
 	return string(pretty) + "\n", nil
+}
+
+func sameRawSlice(a, b []json.RawMessage) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !bytes.Equal(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func mergeCodexEventRules(rules []json.RawMessage, eventToken, ghostBin string) ([]json.RawMessage, error) {
@@ -1281,8 +1308,16 @@ func mergeCodexEventRules(rules []json.RawMessage, eventToken, ghostBin string) 
 			if err != nil {
 				return nil, fmt.Errorf("render %s rule: %w", eventToken, err)
 			}
-			kept = append(kept, rewritten)
-			rewrote++
+			// Both sides are compacted: rewritten still holds the raw values,
+			// spacing included.
+			var before, after bytes.Buffer
+			if json.Compact(&before, action) == nil && json.Compact(&after, rewritten) == nil &&
+				bytes.Equal(before.Bytes(), after.Bytes()) {
+				kept = append(kept, action)
+			} else {
+				kept = append(kept, rewritten)
+				rewrote++
+			}
 			canonicalKept = true
 			hasGhost = true
 		}
