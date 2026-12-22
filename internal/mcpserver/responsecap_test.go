@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/wcatz/ghost/internal/assemble"
+	"github.com/wcatz/ghost/internal/memory"
 )
 
 func bulkyContent(i int, noun string) string {
@@ -357,5 +358,75 @@ func TestProjectContextOversizedLearnedOnlyStaysInsideBudget(t *testing.T) {
 	}
 	if !strings.Contains(out, projectLearnedCutNote) {
 		t.Errorf("the notice does not name the cut learned summary: %s", tail(out, 400))
+	}
+	for _, advice := range []string{"lower `limit`", "browse the rest"} {
+		if strings.Contains(out, advice) {
+			t.Errorf("nothing but the summary was cut, yet the notice says %q: %s", advice, tail(out, 400))
+		}
+	}
+}
+
+func TestCapResponsePartsAdvisesByWhatWasCut(t *testing.T) {
+	const budget = 1000
+	const advice, note, lower = "Browse the rest.", "(The summary was cut.)\n", "A lower limit can help."
+	row := func(n int) responsePart { return responsePart{text: strings.Repeat("r", n), cuttable: true} }
+	summary := func(n int) responsePart {
+		return responsePart{text: strings.Repeat("s", n), cuttable: true, dropSole: true, cutNote: note, limitAdvice: lower}
+	}
+	for _, tc := range []struct {
+		name               string
+		parts              []responsePart
+		wantCut            int
+		wantAdvice, wantLo bool
+	}{
+		{name: "summary alone", parts: []responsePart{summary(2000)}, wantCut: 1},
+		{name: "summary cut, rows kept", parts: []responsePart{row(300), row(300), summary(600)}, wantCut: 1, wantLo: true},
+		{name: "summary too large for any limit", parts: []responsePart{row(100), summary(2000)}, wantCut: 1},
+		{name: "summary fits only without any row", parts: []responsePart{row(100), summary(950)}, wantCut: 1},
+		{name: "rows cut too", parts: []responsePart{row(500), row(500), summary(600)}, wantCut: 2, wantAdvice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, cut := capResponseParts(tc.parts, budget, advice)
+			if cut != tc.wantCut {
+				t.Fatalf("cut=%d, want %d: %q", cut, tc.wantCut, tail(out, 400))
+			}
+			if got := strings.Contains(out, advice); got != tc.wantAdvice {
+				t.Errorf("row advice present=%v, want %v: %q", got, tc.wantAdvice, tail(out, 400))
+			}
+			if got := strings.Contains(out, lower); got != tc.wantLo {
+				t.Errorf("limit advice present=%v, want %v: %q", got, tc.wantLo, tail(out, 400))
+			}
+			if !strings.Contains(out, note) || strings.Contains(out, " )") {
+				t.Errorf("malformed notice: %q", tail(out, 400))
+			}
+		})
+	}
+}
+
+func TestProjectContextCutSummaryOffersALowerLimitWhenRowsAreKept(t *testing.T) {
+	srv, session := newCapSession(t)
+	ctx := context.Background()
+	for i := range 13 {
+		if _, err := srv.store.Create(ctx, "abc123", memory.Memory{
+			Category: "fact", Content: fmt.Sprintf("row %d %s", i, strings.Repeat("x", 900)), Source: "mcp", Importance: 0.5,
+		}); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+	}
+	if err := srv.store.UpdateLearnedContext(ctx, "abc123", strings.Repeat("s", 5060), ""); err != nil {
+		t.Fatalf("UpdateLearnedContext: %v", err)
+	}
+
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "test-project", "limit": 100}))
+
+	assertWithinBudget(t, out)
+	if cut := cutCount(t, out); cut != 1 {
+		t.Fatalf("cut=%d, want only the summary: %s", cut, tail(out, 600))
+	}
+	if !strings.Contains(out, projectLearnedLimitAdvice) {
+		t.Errorf("a lower limit is not offered: %s", tail(out, 600))
+	}
+	if strings.Contains(out, projectContextCutAdvice) {
+		t.Errorf("the notice offers to browse rows when none was cut: %s", tail(out, 600))
 	}
 }

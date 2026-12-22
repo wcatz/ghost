@@ -13,8 +13,12 @@ type responsePart struct {
 	pinned   bool
 	section  int
 	// cutNote follows the cut notice when this part is cut, and is measured
-	// with it.
+	// with it. While every cut part carries one, the caller's advice about
+	// listing rows is left out.
 	cutNote string
+	// limitAdvice replaces that advice when unpinned rows are in the answer and
+	// this part would fit at the smallest limit.
+	limitAdvice string
 	// dropSole allows this part to be cut even when it is the only cuttable
 	// row left. Without it a sole oversized row is kept whole so the caller
 	// still receives the one row it asked for.
@@ -55,14 +59,56 @@ func capResponseParts(parts []responsePart, budget int, advice string) (string, 
 	cutSet := make([]bool, len(parts))
 	pinnedCut := 0
 	cutNotes := ""
-	for cut := 1; cut < len(order); cut++ {
-		at := order[cut-1]
+	rowsCut := false
+	limitAdvice := ""
+	// floor is what an answer still holds at the smallest limit: the framing,
+	// the pinned rows and the first unpinned row of each section.
+	floor := framing
+	otherRows, taken := false, false
+	for _, p := range parts {
+		if p.section > 0 {
+			taken = false
+		}
+		switch {
+		case !p.cuttable:
+		case p.pinned:
+			floor += len(p.text)
+		case p.cutNote == "":
+			otherRows = true
+			if !taken {
+				floor += len(p.text)
+				taken = true
+			}
+		}
+	}
+	mark := func(at int) {
 		cutSet[at] = true
-		cutNotes += parts[at].cutNote
-		if parts[at].pinned {
+		p := parts[at]
+		cutNotes += p.cutNote
+		if p.cutNote == "" {
+			rowsCut = true
+		}
+		if p.pinned {
 			pinnedCut++
 		}
-		notice := responseCapNoticeFor(cut, budget, advice, len(pinned) > 0) + responseCapPinnedNotice(pinnedCut, budget) + cutNotes
+		if otherRows && p.limitAdvice != "" && floor+len(p.text) <= budget {
+			limitAdvice = p.limitAdvice
+		}
+	}
+	cutNotice := func(n int) string {
+		adv := advice
+		if !rowsCut {
+			adv = limitAdvice
+		}
+		notice := responseCapNoticeFor(n, budget, adv, len(pinned) > 0)
+		if adv == "" {
+			notice = strings.TrimSuffix(notice, " )\n") + ")\n"
+		}
+		return notice + responseCapPinnedNotice(pinnedCut, budget) + cutNotes
+	}
+	for cut := 1; cut < len(order); cut++ {
+		mark(order[cut-1])
+		notice := cutNotice(cut)
 		kept := trimmedParts(parts, cutSet)
 		if textsLen(kept)+len(notice) <= budget {
 			return strings.Join(kept, "") + notice, cut
@@ -71,13 +117,9 @@ func capResponseParts(parts []responsePart, budget int, advice string) (string, 
 	cut := len(order) - 1
 	at := order[cut]
 	if parts[at].dropSole {
-		cutSet[at] = true
-		cutNotes += parts[at].cutNote
-		if parts[at].pinned {
-			pinnedCut++
-		}
+		mark(at)
 		n := cut + 1
-		notice := responseCapNoticeFor(n, budget, advice, len(pinned) > 0) + responseCapPinnedNotice(pinnedCut, budget) + cutNotes
+		notice := cutNotice(n)
 		return strings.Join(trimmedParts(parts, cutSet), "") + notice, n
 	}
 	rowAlone := len(parts[at].text) > budget
@@ -237,4 +279,5 @@ const (
 	healthCutAdvice            = "Only the per-project lines are cut, last first; the Projects count above is the whole store, and every other line is shown in full. `ghost_list_projects` lists the same projects within the same budget."
 	projectContextCutAdvice    = "Ask for fewer results (a lower `limit`) or use ghost_memories_list to browse the rest."
 	projectLearnedCutNote      = "(The learned context summary is one of the cut rows; ghost_memories_list returns memory rows only and cannot show it.)\n"
+	projectLearnedLimitAdvice  = "A lower `limit` can make room for the learned context summary."
 )
