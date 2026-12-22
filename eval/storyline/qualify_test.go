@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -93,6 +94,47 @@ func TestInconclusiveGhostArmDoesNotFailTheRun(t *testing.T) {
 	}
 	if err := exitError(cells, 0); err == nil {
 		t.Fatal("the same failing run counted with no qualification threshold")
+	}
+}
+
+// TestInconclusiveArmStillFailsOnANonGradeError: the inconclusive skip covers
+// grade failures only. A report that could not be written and an errored run
+// are I/O and execution failures, so an inconclusive arm must not hide them.
+func TestInconclusiveArmStillFailsOnANonGradeError(t *testing.T) {
+	story := OpsFact()
+	cases := []struct {
+		name string
+		bad  cell
+	}{
+		{
+			name: "report not written",
+			bad: cell{
+				story: story, arm: armWithGhost, run: 1,
+				res:       &Result{Story: story, Disqualified: "no ghost tool call was observed"},
+				reportErr: context.Canceled,
+			},
+		},
+		{
+			name: "errored run",
+			bad: cell{
+				story: story, arm: armWithGhost, run: 2,
+				err: context.Canceled,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cells := []cell{
+				{story: story, arm: armWithGhost, run: 0, res: &Result{Story: story, Disqualified: "no ghost tool call was observed"}},
+				tc.bad,
+			}
+			if !armInconclusive(cells, story.Key, armWithGhost, defaultMinQualified) {
+				t.Fatal("fixture arm should be inconclusive")
+			}
+			if err := exitError(cells, defaultMinQualified); err == nil {
+				t.Fatal("an inconclusive arm hid a non-grade error")
+			}
+		})
 	}
 }
 
