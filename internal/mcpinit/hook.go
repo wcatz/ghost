@@ -435,6 +435,10 @@ func sessionCountsLine(tally assemble.BucketTally, rankPhrase, toolPhrase string
 		return line
 	}
 
+	// With a size cut the count does not say which cap took each pin, so name neither.
+	if tally.ByteCut > 0 {
+		return fmt.Sprintf("%s; %d pinned memories cut to fit the block's limits", line, tally.PinnedCut)
+	}
 	if tally.Shown == 0 {
 		return fmt.Sprintf("%s; %d pinned memories cut: the pinned rows alone exceed the cap, and none of them are shown above",
 			line, tally.PinnedCut)
