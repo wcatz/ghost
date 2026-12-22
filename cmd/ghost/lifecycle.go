@@ -5127,6 +5127,19 @@ func runResolveStaleReport(parsed resolveArgs) {
 	}
 }
 
+// staleReportID is a stored id as the stale report prints it: whole or the
+// short form, and the guard's placeholder for a token-shaped one. The guard reads
+// the whole id first, because a prefix cut from a token no longer matches it.
+func staleReportID(id string, whole bool) string {
+	if placeholder, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+		return placeholder
+	}
+	if whole {
+		return assemble.Token(id)
+	}
+	return shortID(id)
+}
+
 // resolveStaleReportText renders the report. _global rows print whole ids,
 // because ghost_memory_update looks an id up exactly.
 func resolveStaleReportText(projectName, projectID string, res resolve.StaleReport) string {
@@ -5156,12 +5169,9 @@ func resolveStaleReportText(projectName, projectID string, res resolve.StaleRepo
 		for _, c := range rows {
 			hint := ""
 			if c.NewerID != "" {
-				hint = fmt.Sprintf("  hint: newer row %s mentions %s", shortID(c.NewerID), c.NewerVersion)
+				hint = fmt.Sprintf("  hint: newer row %s mentions %s", staleReportID(c.NewerID, false), c.NewerVersion)
 			}
-			id := shortID(c.Memory.ID)
-			if projectID == memory.GlobalProjectID {
-				id = assemble.Token(c.Memory.ID)
-			}
+			id := staleReportID(c.Memory.ID, projectID == memory.GlobalProjectID)
 			fmt.Fprintf(&b, "  %s  %s  %s%s\n",
 				id,
 				resolve.FormatCreatedDate(c.Memory.CreatedAt),
