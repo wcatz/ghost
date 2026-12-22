@@ -842,7 +842,7 @@ Every backup also writes `<snapshot>.manifest.json` beside the snapshot, and the
 ```json
 {
   "manifest_version": 1,
-  "schema_version": 25,
+  "schema_version": 32,
   "created_at": "2026-09-26T15:32:07Z",
   "database": "ghost.db.backup-20260926T153207Z",
   "bytes": 204800,
@@ -904,7 +904,7 @@ The first line is the verdict, and there are three of them:
 verified ~/.local/share/ghost/ghost.db.backup-20260926T153207Z: 204800 bytes, 1 project, 4 memories, 1 link, 1 task and 1 decision
   sha256           ok       matches the manifest's sha256 9f86d081884c…
   integrity check  ok       SQLite reports the file is structurally sound
-  schema version   ok       the file is at schema v25, this Ghost reads v25
+  schema version   ok       the file is at schema v32, this Ghost reads v32
   row counts       ok       the file holds the 1 project, 4 memories, 1 link, 1 task and 1 decision the manifest records
 ```
 
@@ -914,7 +914,7 @@ A file with **no manifest** beside it is not refused, and does not get the word 
 checked ~/.local/share/ghost/ghost.db.pre-migrate-1758800000: 204800 bytes, 1 project, 4 memories, 1 link, 1 task and 1 decision
   sha256           skipped  no manifest to compare against
   integrity check  ok       SQLite reports the file is structurally sound
-  schema version   ok       the file is at schema v24 and this Ghost reads v25 — it is restorable, and the next open migrates it
+  schema version   ok       the file is at schema v31 and this Ghost reads v32 — it is restorable, and the next open migrates it
   row counts       skipped  no manifest to compare against; the file holds 1 project, 4 memories, 1 link, 1 task and 1 decision
   (no manifest at ~/.local/share/ghost/ghost.db.pre-migrate-1758800000.manifest.json, so the hash and the recorded counts were not checked)
 ```
@@ -1094,7 +1094,7 @@ A dry run is not a separate code path: every record goes through the same valida
 - Because it cannot migrate, a store from an **older** Ghost is refused with a message naming both versions rather than failing on a missing column:
 
   ```text
-  error: the database at ~/.local/share/ghost/ghost.db is at schema v24 and this Ghost reads v25
+  error: the database at ~/.local/share/ghost/ghost.db is at schema v31 and this Ghost reads v32
          — start a session, or run ghost mcp init, to migrate it before exporting it or
          previewing an import into it
   ```
