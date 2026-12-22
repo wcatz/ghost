@@ -256,7 +256,7 @@ func (s *Store) searchVectorLeg(ctx context.Context, projectID string, queryVec 
 func (s *Store) searchVectorLegAt(ctx context.Context, projectID string, queryVec []float32, limit int, scope map[string]string, now time.Time) ([]ScoredMemory, vectorLegFacts, error) {
 	identity := s.configuredEmbeddingIdentity()
 
-	cp, err := s.vectorCorpusFor(ctx, queryVec, identity)
+	cp, err := s.vectorCorpusFor(ctx, queryVec, identity, projectID, false)
 	if err != nil {
 		return nil, vectorLegFacts{}, err
 	}
@@ -850,7 +850,7 @@ func (s *Store) searchVectorAllLeg(ctx context.Context, queryVec []float32, limi
 func (s *Store) searchVectorAllLegAt(ctx context.Context, queryVec []float32, limit int, now time.Time) ([]ScoredMemory, vectorLegFacts, error) {
 	identity := s.configuredEmbeddingIdentity()
 
-	cp, err := s.vectorCorpusFor(ctx, queryVec, identity)
+	cp, err := s.vectorCorpusFor(ctx, queryVec, identity, "", true)
 	if err != nil {
 		return nil, vectorLegFacts{}, err
 	}

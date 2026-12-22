@@ -753,3 +753,259 @@ func TestCachedVectorSearchAgreesWithTheUncachedPathOnTies(t *testing.T) {
 		}
 	}
 }
+
+// A memory inserted under an id that already has an embedding row joins the
+// vector query again, and only vector_epoch_mem_ai can tell. The orphan is left
+// by a delete made with foreign keys off (what a migration step does); the
+// cached search must return the row once it is reinserted.
+func TestVectorEpochSeesAnOrphanedEmbeddingReattach(t *testing.T) {
+	ctx := context.Background()
+	s, _ := cacheStore(t)
+	cacheCorpus(t, s)
+	id := cacheMemory(t, s, cacheProj, "target", 3, nil)
+	q := cacheVec(1)
+
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM memories WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+
+	res, err := s.SearchVector(ctx, cacheProj, q, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cacheFind(res, id); ok {
+		t.Fatal("the orphaned embedding was returned without its memory")
+	}
+	if _, ok := s.vcache.held(); !ok {
+		t.Fatal("nothing cached, so the reattach would not be tested against a copy")
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO memories (id, project_id, category, content, source) VALUES (?, ?, 'fact', 'reattached', 'manual')`,
+		id, cacheProj); err != nil {
+		t.Fatal(err)
+	}
+	res, err = s.SearchVector(ctx, cacheProj, q, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cacheFind(res, id); !ok {
+		t.Error("a memory reinserted over an orphaned embedding is not in the next search: the cache served the old corpus")
+	}
+}
+
+// A project whose own corpus fits the bound is cached even when unrelated
+// projects push the store as a whole past the bound: the bound is scoped to
+// the project being searched, not to the whole store.
+func TestVectorCacheBoundIsScopedToTheSearchedProject(t *testing.T) {
+	ctx := context.Background()
+	s, _ := cacheStore(t)
+	for i := range 4 {
+		cacheMemory(t, s, cacheProj, fmt.Sprintf("proj %d", i), uint64(100+i), nil)
+	}
+	for i := range 8 {
+		cacheMemory(t, s, cacheOther, fmt.Sprintf("other %d", i), uint64(200+i), nil)
+	}
+	q := cacheVec(1)
+	const cap = 200 // 6 rows * 32 = 192 bytes fits; 12 rows total = 384 does not
+	withCacheCap(t, cap)
+
+	for range 2 {
+		res, err := s.SearchVector(ctx, cacheProj, q, 20)
+		if err != nil || len(res) != 4 {
+			t.Fatalf("search = %d rows, %v; want 4", len(res), err)
+		}
+	}
+	if _, ok := s.vcache.held(); !ok {
+		t.Fatal("a project whose own corpus fits the bound was not cached")
+	}
+	if n := s.vcache.loads.Load(); n != 1 {
+		t.Errorf("loads = %d, want 1", n)
+	}
+	if n := s.vcache.hits.Load(); n != 1 {
+		t.Errorf("hits = %d, want 1", n)
+	}
+}
+
+// The bound counts a project's _global rows as well, so a project whose own
+// rows fit but whose project-plus-global corpus does not is not loaded for the
+// cache.
+func TestVectorCacheBoundCountsTheProjectsGlobalRows(t *testing.T) {
+	ctx := context.Background()
+	s, _ := cacheStore(t)
+	if err := s.EnsureProject(ctx, globalProject, "/g", "g"); err != nil {
+		t.Logf("EnsureProject(global): %v", err)
+	}
+	for i := range 4 {
+		cacheMemory(t, s, cacheProj, fmt.Sprintf("proj %d", i), uint64(100+i), nil)
+	}
+	for i := range 3 {
+		cacheMemory(t, s, globalProject, fmt.Sprintf("global %d", i), uint64(300+i), nil)
+	}
+	q := cacheVec(1)
+	const cap = 200 // project+global = 7 rows = 224 bytes > cap
+	withCacheCap(t, cap)
+
+	for range 2 {
+		if _, err := s.SearchVector(ctx, cacheProj, q, 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := s.vcache.held(); ok {
+		t.Fatal("a project+global corpus over the bound was cached")
+	}
+	if n := s.vcache.loads.Load(); n != 0 {
+		t.Errorf("loads = %d, want 0: the global rows were not counted in the bound", n)
+	}
+}
+
+// Both vector legs are reads, so they keep working against a store a newer
+// build has stamped: refusing them would turn "restart your client" into "you
+// cannot search". The count and the corpus reads are on a cold cache, so the
+// test reaches the statements the structural scan classifies.
+func TestVectorSearchesReadAgainstANewerStore(t *testing.T) {
+	ctx := context.Background()
+	s, path := cacheStore(t)
+	cacheCorpus(t, s)
+	q := cacheVec(1)
+
+	stampFromAnotherHandle(t, path, SchemaVersion()+1)
+
+	res, err := s.SearchVector(ctx, cacheProj, q, 20)
+	if err != nil {
+		t.Fatalf("project vector search against a newer store: %v", err)
+	}
+	if len(res) != 6 {
+		t.Fatalf("project vector search = %d rows, want 6", len(res))
+	}
+	all, err := s.SearchVectorAll(ctx, q, 20)
+	if err != nil {
+		t.Fatalf("cross-project vector search against a newer store: %v", err)
+	}
+	if len(all) != 6 {
+		t.Fatalf("cross-project vector search = %d rows, want 6", len(all))
+	}
+}
+
+// alternateVectorScopes searches cacheProj, cacheOther and every project in turn
+// for ten rounds.
+func alternateVectorScopes(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	q := cacheVec(1)
+	for range 10 {
+		for _, project := range []string{cacheProj, cacheOther} {
+			if res, err := s.SearchVector(ctx, project, q, 20); err != nil || len(res) != 4 {
+				t.Fatalf("search of %s = %d rows, %v; want 4", project, len(res), err)
+			}
+		}
+		if res, err := s.SearchVectorAll(ctx, q, 20); err != nil || len(res) != 8 {
+			t.Fatalf("cross-project search = %d rows, %v; want 8", len(res), err)
+		}
+	}
+}
+
+func twoProjectCorpus(t *testing.T, s *Store) {
+	t.Helper()
+	for i := range 4 {
+		cacheMemory(t, s, cacheProj, fmt.Sprintf("proj %d", i), uint64(100+i), nil)
+		cacheMemory(t, s, cacheOther, fmt.Sprintf("other %d", i), uint64(200+i), nil)
+	}
+}
+
+// Under the bound, alternating project scopes and the cross-project leg loads
+// each scope once at most: the scopes do not evict one another, and the
+// store-wide copy serves the project searches that follow it.
+func TestVectorCacheAlternatingScopesDoNotReload(t *testing.T) {
+	s, _ := cacheStore(t)
+	twoProjectCorpus(t, s)
+
+	alternateVectorScopes(t, s)
+
+	if loads, hits := s.vcache.loads.Load(), s.vcache.hits.Load(); loads != 3 || hits != 27 {
+		t.Errorf("loads = %d, hits = %d; want 3 and 27", loads, hits)
+	}
+}
+
+func TestVectorCacheStoreWideCopyServesProjectSearches(t *testing.T) {
+	ctx := context.Background()
+	s, _ := cacheStore(t)
+	twoProjectCorpus(t, s)
+	if _, err := s.SearchVectorAll(ctx, cacheVec(1), 20); err != nil {
+		t.Fatal(err)
+	}
+
+	alternateVectorScopes(t, s)
+
+	if loads := s.vcache.loads.Load(); loads != 1 {
+		t.Errorf("loads = %d, want 1", loads)
+	}
+}
+
+// The bound is on the copies together. Two projects that fit side by side stay
+// cached while the store as a whole does not fit; when they do not both fit, the
+// least recently used one is dropped.
+func TestVectorCacheBoundCoversAllCopies(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cap   int64 // each project's copy is 4 rows * 32 bytes = 128
+		loads int64
+		held  int64
+	}{
+		{name: "both fit", cap: 256, loads: 2, held: 256},
+		{name: "one fits", cap: 200, loads: 6, held: 128},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s, _ := cacheStore(t)
+			twoProjectCorpus(t, s)
+			if err := s.EnsureProject(ctx, "third", "/third", "third"); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 4 {
+				cacheMemory(t, s, "third", fmt.Sprintf("third %d", i), uint64(400+i), nil)
+			}
+			withCacheCap(t, tc.cap)
+
+			for range 3 {
+				for _, project := range []string{cacheProj, cacheOther} {
+					if _, err := s.SearchVector(ctx, project, cacheVec(1), 20); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if loads := s.vcache.loads.Load(); loads != tc.loads {
+				t.Errorf("loads = %d, want %d", loads, tc.loads)
+			}
+			var held int64
+			for _, cp := range s.vcache.entries {
+				held += int64(len(cp.embeds))
+			}
+			if held != tc.held {
+				t.Errorf("cached embedding bytes = %d, want %d", held, tc.held)
+			}
+		})
+	}
+}
+
+// A copy of no embeddings costs no bytes, so the number of copies is bounded as
+// well: searches of ever new project ids must not accumulate entries.
+func TestVectorCacheBoundsTheNumberOfCopies(t *testing.T) {
+	ctx := context.Background()
+	s, _ := cacheStore(t)
+	for i := range vectorCacheMaxEntries + 5 {
+		if _, err := s.SearchVector(ctx, fmt.Sprintf("nobody-%d", i), cacheVec(1), 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(s.vcache.entries); n != vectorCacheMaxEntries {
+		t.Errorf("entries = %d, want %d", n, vectorCacheMaxEntries)
+	}
+}

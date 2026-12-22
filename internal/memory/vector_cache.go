@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,12 +27,6 @@ const vectorCacheIdle = 10 * time.Minute
 
 const vectorEpochQuery = `SELECT COALESCE((SELECT epoch FROM vector_epoch WHERE id = 1), 0)`
 
-const vectorRowCountQuery = `
-	SELECT COUNT(*)
-	FROM memory_embeddings e
-	JOIN memories m ON m.id = e.memory_id
-	WHERE (? = '' OR e.model = ?) AND length(e.embedding)/4 = ?`
-
 type foreignVector struct {
 	project vecSpan // into vectorCorpus.projects
 	model   uint32  // into vectorCorpus.models
@@ -39,6 +35,11 @@ type foreignVector struct {
 type vectorCorpus struct {
 	epoch    int64
 	identity string
+	// project is the project the corpus was loaded for ("" for the
+	// cross-project leg); all is true for that cross-project load. A project's
+	// corpus is served to that project only; the cross-project one to any.
+	project string
+	all     bool
 
 	ids, scopes, projects, embeds []byte
 	validFroms, validUntils       []byte
@@ -48,46 +49,90 @@ type vectorCorpus struct {
 	foreign                       []foreignVector
 }
 
+// vectorCacheMaxEntries bounds the number of held copies. The byte bound alone
+// does not: a scope with no embeddings costs none.
+const vectorCacheMaxEntries = 32
+
+// vectorCache holds one corpus per searched scope, all at the same epoch, with
+// their embeddings bounded together by vectorCacheMaxBytes.
 type vectorCache struct {
-	mu    sync.Mutex
-	cur   *vectorCorpus
-	last  time.Time
-	timer *time.Timer
-	idle  time.Duration
+	mu      sync.Mutex
+	entries []*vectorCorpus // least recently used first
+	last    time.Time
+	timer   *time.Timer
+	idle    time.Duration
 
 	loads, hits atomic.Int64
 }
 
 func newVectorCache() *vectorCache { return &vectorCache{idle: vectorCacheIdle} }
 
-func (c *vectorCache) get(epoch int64, identity string) *vectorCorpus {
+// get returns the copy for a scope. A cross-project copy holds every project's
+// rows and viewVectorCorpus filters them, so it serves a project search too.
+func (c *vectorCache) get(epoch int64, identity, project string, all bool) *vectorCorpus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.cur == nil || c.cur.epoch != epoch || c.cur.identity != identity {
-		return nil
+	// An epoch past the held one makes every copy stale. An older one (a
+	// pinned read transaction) only misses.
+	if len(c.entries) > 0 && c.entries[0].epoch < epoch {
+		c.entries = nil
 	}
-	c.touchLocked()
-	c.hits.Add(1)
-	return c.cur
+	for i, cp := range c.entries {
+		if cp.epoch != epoch || cp.identity != identity {
+			continue
+		}
+		if !cp.all && (all || cp.project != project) {
+			continue
+		}
+		c.entries = append(slices.Delete(c.entries, i, i+1), cp)
+		c.touchLocked()
+		c.hits.Add(1)
+		return cp
+	}
+	return nil
 }
 
 func (c *vectorCache) put(cp *vectorCorpus) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.cur != nil && c.cur.identity == cp.identity && c.cur.epoch >= cp.epoch {
-		return
+	if len(c.entries) > 0 {
+		// A copy older than the held ones is never published.
+		if c.entries[0].epoch > cp.epoch {
+			return
+		}
+		if c.entries[0].epoch < cp.epoch {
+			c.entries = nil
+		}
 	}
-	c.cur = cp
+	for _, held := range c.entries {
+		if held.identity == cp.identity && (held.all || (!cp.all && held.project == cp.project)) {
+			return
+		}
+	}
+	if cp.all { // it serves every project, so their copies are redundant
+		c.entries = slices.DeleteFunc(c.entries, func(held *vectorCorpus) bool {
+			return held.identity == cp.identity
+		})
+	}
+	c.entries = append(c.entries, cp)
+	var size int64
+	for _, held := range c.entries {
+		size += int64(len(held.embeds))
+	}
+	for size > vectorCacheMaxBytes || len(c.entries) > vectorCacheMaxEntries {
+		size -= int64(len(c.entries[0].embeds))
+		c.entries = slices.Delete(c.entries, 0, 1)
+	}
 	c.touchLocked()
 }
 
 func (c *vectorCache) held() (epoch int64, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.cur == nil {
+	if len(c.entries) == 0 {
 		return 0, false
 	}
-	return c.cur.epoch, true
+	return c.entries[0].epoch, true
 }
 
 func (c *vectorCache) touchLocked() {
@@ -104,7 +149,7 @@ func (c *vectorCache) expire() {
 		c.timer.Reset(c.idle - idle)
 		return
 	}
-	c.cur = nil
+	c.entries = nil
 	c.timer = nil
 }
 
@@ -116,7 +161,7 @@ func readVectorEpoch(ctx context.Context, q Queryer) (epoch int64, ok bool) {
 	return e, true
 }
 
-func (s *Store) vectorCorpusFor(ctx context.Context, queryVec []float32, identity string) (*vectorCorpus, error) {
+func (s *Store) vectorCorpusFor(ctx context.Context, queryVec []float32, identity string, projectID string, allProjects bool) (*vectorCorpus, error) {
 	cache := s.vcache
 	if cache == nil || vectorCacheMaxBytes <= 0 {
 		return nil, nil
@@ -129,11 +174,19 @@ func (s *Store) vectorCorpusFor(ctx context.Context, queryVec []float32, identit
 	if !ok {
 		return nil, nil
 	}
-	if cp := cache.get(epoch, identity); cp != nil {
+	if cp := cache.get(epoch, identity, projectID, allProjects); cp != nil {
 		return cp, nil
 	}
+	var where []string
+	var countArgs []any
+	if allProjects {
+		where, countArgs = vectorCountWhere("", nil, identity, len(queryVec))
+	} else {
+		where, countArgs = vectorCountWhere(vectorProjectPredicate, []any{projectID}, identity, len(queryVec))
+	}
+	countQuery := "SELECT COUNT(*) FROM memory_embeddings e JOIN memories m ON m.id = e.memory_id WHERE " + strings.Join(where, " AND ")
 	var n int64
-	if err := q.QueryRowContext(ctx, vectorRowCountQuery, identity, identity, len(queryVec)).Scan(&n); err != nil {
+	if err := q.QueryRowContext(ctx, countQuery, countArgs...).Scan(&n); err != nil {
 		return nil, nil
 	}
 	if n*int64(len(queryVec))*4 > vectorCacheMaxBytes {
@@ -141,7 +194,7 @@ func (s *Store) vectorCorpusFor(ctx context.Context, queryVec []float32, identit
 	}
 
 	beforeVectorCorpusLoad()
-	rows, err := queryVectorCorpus(ctx, q)
+	rows, err := queryVectorCorpus(ctx, q, projectID, allProjects)
 	if err != nil {
 		return nil, fmt.Errorf("load embeddings: %w", err)
 	}
@@ -150,7 +203,7 @@ func (s *Store) vectorCorpusFor(ctx context.Context, queryVec []float32, identit
 	if err != nil {
 		return nil, fmt.Errorf("load embeddings: %w", err)
 	}
-	cp.epoch, cp.identity = epoch, identity
+	cp.epoch, cp.identity, cp.project, cp.all = epoch, identity, projectID, allProjects
 	cache.loads.Add(1)
 
 	exact := s.snapshot != nil // one transaction: the rows ARE the epoch's state

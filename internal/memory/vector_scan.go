@@ -30,7 +30,7 @@ const vectorCountFrom = `
 	FROM memory_embeddings e
 	JOIN memories m ON m.id = e.memory_id`
 
-func vectorCountQuery(projectWhere string, projectArgs []any, identity string, dims int) (string, []any) {
+func vectorCountWhere(projectWhere string, projectArgs []any, identity string, dims int) ([]string, []any) {
 	where := make([]string, 0, 3)
 	args := append([]any(nil), projectArgs...)
 	if projectWhere != "" {
@@ -42,11 +42,19 @@ func vectorCountQuery(projectWhere string, projectArgs []any, identity string, d
 	}
 	where = append(where, "length(e.embedding)/4 = ?")
 	args = append(args, dims)
+	return where, args
+}
+
+func vectorCountQuery(projectWhere string, projectArgs []any, identity string, dims int) (string, []any) {
+	where, args := vectorCountWhere(projectWhere, projectArgs, identity, dims)
 	return vectorCountFrom + " WHERE " + strings.Join(where, " AND "), args
 }
 
-func queryVectorCorpus(ctx context.Context, q Queryer) (*sql.Rows, error) {
-	return q.QueryContext(ctx, vectorScanColumns)
+func queryVectorCorpus(ctx context.Context, q Queryer, projectID string, allProjects bool) (*sql.Rows, error) {
+	if allProjects {
+		return q.QueryContext(ctx, vectorScanColumns)
+	}
+	return q.QueryContext(ctx, vectorScanColumns+" WHERE "+vectorProjectPredicate, projectID)
 }
 
 var (
