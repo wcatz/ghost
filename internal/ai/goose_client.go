@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -44,13 +43,11 @@ func (c *GooseClient) run(ctx context.Context, prompt string) (_ string, err err
 	}
 	defer release()
 	cmd.Stdin = strings.NewReader(prompt)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := runHarnessCommand(cmd); err != nil {
-		return "", fmt.Errorf("goose run: %w: %s", err, harnessFailureOutput(stdout.String(), stderr.String()))
+	var out harnessCapture
+	if err := out.run(cmd, maxHarnessOutputBytes, runHarnessCommand); err != nil {
+		return "", out.failure("goose run", err)
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return strings.TrimSpace(out.stdout.buf.String()), nil
 }
 
 func gooseInvocationArgs() []string {

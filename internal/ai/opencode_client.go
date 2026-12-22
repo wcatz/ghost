@@ -2,7 +2,6 @@ package ai
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -104,18 +103,15 @@ func (c *OpenCodeClient) run(ctx context.Context, prompt string) (_ string, err 
 	defer cleanup()
 
 	cmd.Stdin = strings.NewReader(openCodeNoToolsPreamble + prompt)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := runHarnessCommand(cmd); err != nil {
-
+	var out harnessCapture
+	if err := out.run(cmd, opencodeStdoutLimit(), runHarnessCommand); err != nil {
+		failed := out.failure("opencode run", err)
 		if cause := ctx.Err(); cause != nil {
-			return "", fmt.Errorf("opencode run: %w: %s: %w", err, harnessFailureOutput(stdout.String(), stderr.String()), cause)
+			return "", fmt.Errorf("%w: %w", failed, cause)
 		}
-
-		return "", fmt.Errorf("opencode run: %w: %s", err, harnessFailureOutput(stdout.String(), stderr.String()))
+		return "", failed
 	}
-	return parseOpenCodeOutput(stdout.String())
+	return parseOpenCodeOutput(out.stdout.buf.String())
 }
 
 var opencodeMajors sync.Map

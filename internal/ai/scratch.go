@@ -1,8 +1,8 @@
 package ai
 
 import (
-	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -26,11 +26,17 @@ func runHarnessCommand(cmd *exec.Cmd) error {
 	return err
 }
 
+// runHarnessCommandOutput runs a probe and returns its stdout. Stderr stays on
+// the null device: nothing reads it, and a pipe there would fail a clean exit
+// whose background child still holds it.
 func runHarnessCommandOutput(cmd *exec.Cmd) ([]byte, error) {
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	err := runHarnessCommand(cmd)
-	return stdout.Bytes(), err
+	out := cappedBuffer{limit: maxHarnessOutputBytes}
+	cmd.Stdout = &out
+	err := out.verdict(runHarnessCommand(cmd))
+	if errors.Is(err, errHarnessOutputCeiling) {
+		return nil, err
+	}
+	return out.buf.Bytes(), err
 }
 
 func harnessCommand(ctx context.Context, binary string, args, baseEnv []string, kind harnessKind) (*exec.Cmd, func(), error) {
