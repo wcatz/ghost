@@ -772,6 +772,8 @@ func TestTheNextPhaseWaitsForThePreviousPhasesGroupSweep(t *testing.T) {
 
 	var failed []string
 	done := make(chan struct{})
+	// Read before the loop starts, so it precedes the first phase's deadline.
+	loopStarted := time.Now()
 	go func() {
 		defer close(done)
 		chain.runPhases(phases, func(phase, _ string) { failed = append(failed, phase) })
@@ -814,10 +816,14 @@ func TestTheNextPhaseWaitsForThePreviousPhasesGroupSweep(t *testing.T) {
 	// The second phase starts only after the escalation has swept the
 	// first phase's group, so its marker cannot appear before the grace
 	// period has run, and the helper must be gone when it does.
-	startedAt := time.Now()
+	//
+	// The bound is measured from before the loop started, not from when this
+	// test saw the first phase exit: the grace runs from the deadline, so a
+	// test that is slow to see the exit would read a correct wait as short.
+	// From here, a slow machine can only lengthen the interval.
 	waitForPath(t, nil, secondStarted, "the second phase to start", 20*time.Second)
-	if elapsed := time.Since(startedAt); elapsed < grace/2 {
-		t.Errorf("the second phase started %s after the first phase exited, before the %s grace period was up: the loop did not wait for the sweep", elapsed, grace)
+	if elapsed := time.Since(loopStarted); elapsed < timeout+grace {
+		t.Errorf("the second phase started %s after the loop did, before the %s deadline plus the %s grace period were up: the loop did not wait for the sweep", elapsed, timeout, grace)
 	}
 	select {
 	case <-helperDone:
