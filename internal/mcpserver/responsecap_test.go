@@ -430,3 +430,39 @@ func TestProjectContextCutSummaryOffersALowerLimitWhenRowsAreKept(t *testing.T) 
 		t.Errorf("the notice offers to browse rows when none was cut: %s", tail(out, 600))
 	}
 }
+
+func TestProjectContextCutSummaryOffersALowerLimitWhenAllRowsArePinned(t *testing.T) {
+	srv, session := newCapSession(t)
+	ctx := context.Background()
+	for i := range 12 {
+		id, err := srv.store.Create(ctx, "abc123", memory.Memory{
+			Category: "fact", Content: fmt.Sprintf("row %d %s", i, strings.Repeat("x", 900)), Source: "mcp", Importance: 0.5,
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		if err := srv.store.TogglePin(ctx, id, true); err != nil {
+			t.Fatalf("TogglePin: %v", err)
+		}
+	}
+	learned := strings.Repeat("s", 6000)
+	if err := srv.store.UpdateLearnedContext(ctx, "abc123", learned, ""); err != nil {
+		t.Fatalf("UpdateLearnedContext: %v", err)
+	}
+
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "test-project", "limit": 100}))
+
+	assertWithinBudget(t, out)
+	if cut := cutCount(t, out); cut != 1 || strings.Contains(out, learned) {
+		t.Fatalf("cut=%d, want only the summary: %s", cut, tail(out, 600))
+	}
+	if !strings.Contains(out, projectLearnedLimitAdvice) {
+		t.Errorf("a lower limit is not offered: %s", tail(out, 600))
+	}
+
+	lower := resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "test-project", "limit": 1}))
+	assertWithinBudget(t, lower)
+	if !strings.Contains(lower, learned) {
+		t.Errorf("a lower limit did not return the learned summary: %s", tail(lower, 600))
+	}
+}
