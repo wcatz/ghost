@@ -847,10 +847,10 @@ memory has none, so re-running the step cannot double them.
 
 | Phase | Appended by | What the row records |
 |---|---|---|
-| `save` | `Create`, `Upsert` (new row or linked copy), the decision companion memory, the shipped seeds | the row as inserted |
+| `save` | `Create`, `Upsert` (new row or linked copy), the decision companion memory, the shipped seeds, a row `ReplaceNonManual` inserts | the row as inserted |
 | `merge` | `Upsert`'s near-duplicate fold | the target after its importance and access count were raised |
 | `update` | `UpdateMemory` | the edited row (a content change may also clear `resolved_at`) |
-| `reflect` | `ReplaceNonManual` — a rewrite, a reuse that restated a field, or a fresh insert | the row as the consolidation left it |
+| `reflect` | `ReplaceNonManual` — a reuse that restated a field of an existing row | the row as the consolidation left it |
 | `resolve` / `unresolve` | `SetResolved` / `ClearResolved` | the row with the new `resolved_at`, or without it |
 | `supersede` | `CreateLink` with a `supersedes` edge, when the edge becomes active | the **target**'s state, `related_id` naming the superseding memory |
 | `unsupersede` | `InvalidateLink` on a `supersedes` edge, when a live edge is withdrawn — by the repair pass or by `--withdraw` / `ghost_link_withdraw` | the target's state again — a withdrawal is a change, and a history that shows a claim and no withdrawal reads as though it is still live |
@@ -1335,7 +1335,19 @@ anywhere in the read, and no inference: it is a selection.
   the memory then fell out of both halves and vanished from an answer it belongs
   to. The half that reports tombstones exists for the same reason: a pre-v17
   memory deleted after T has no live row either, so its gap is reachable only
-  through the tombstone's own project id. Two things make that half count a memory
+  through the tombstone's own project id. That half has no `created_at` to test,
+  so it also drops a tombstone whose memory has a `save` row, which is filed only
+  when a row is inserted (including a row a reflection inserts, which files
+  `save` rather than `reflect`). The test is not bounded by T and does not need to be: a `save` row at or
+  before T is already excluded by "no history row at or before T", so one that
+  remains puts the memory's creation after T. An `import` row does not count,
+  because an import keeps the artifact's `created_at`, which may be older than T.
+  The history cannot settle every case, in both directions. A memory created after
+  T is still reported as a gap once it is deleted if it arrived by import, if a
+  reflection inserted it before reflection inserts filed a `save` row (its
+  tombstone looks like that of a reused older memory), or if its `save` row has
+  since been trimmed by the per-memory or whole-table history cap (see
+  [Memory history](#memory-history)). Two things make that half count a memory
   once, and both are needed: it **excludes ids that are live again** (a snapshot
   restore reinstates a row under the id it recorded, so "tombstoned" does not imply
   "not live", and a delete → restore → delete memory would otherwise be in both
