@@ -613,8 +613,21 @@ func linkKey(l *memory.PortableLink) string {
 	return l.SourceID + "\x00" + l.TargetID + "\x00" + l.Relation
 }
 
+// linkDetail is the label a report line shows for an edge: the relation and the
+// memory it is about. The memory that MAKES the claim is the record's own id,
+// so the report prints it beside the detail.
+//
+// The target goes through the shared id renderer, so an id carrying a newline
+// cannot forge a line of the report that names it. Relation and target go
+// through the same guard every other record kind follows: where either holds
+// a token-shaped value the label is the record's id, because both are artifact
+// text that reaches output in the per-record line and again in the
+// rejected-records list, and the refusal message already withholds them. The
+// scan runs on the raw fields that build the label, not the rendered form, so
+// the detector sees what the artifact carried.
 func linkDetail(l *memory.PortableLink) string {
-	return l.Relation + " " + assemble.Token(l.TargetID)
+	raw := l.Relation + " " + assemble.Token(l.TargetID)
+	return safeDetail(raw, l.Relation+" "+l.TargetID, l.SourceID)
 }
 
 func requirePayload(p parsedRecord) error {
