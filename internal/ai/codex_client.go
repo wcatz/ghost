@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -52,13 +51,11 @@ func (c *CodexClient) run(ctx context.Context, prompt string) (_ string, err err
 	}
 	defer release()
 	cmd.Stdin = strings.NewReader(prompt)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := runHarnessCommand(cmd); err != nil {
-		return "", fmt.Errorf("codex exec: %w: %s", err, harnessFailureOutput(stdout.String(), stderr.String()))
+	var out harnessCapture
+	if err := out.run(cmd, maxHarnessOutputBytes, runHarnessCommand); err != nil {
+		return "", out.failure("codex exec", err)
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return strings.TrimSpace(out.stdout.buf.String()), nil
 }
 
 func codexInvocationArgs(declared map[string]bool) []string {
@@ -198,7 +195,6 @@ func probeCodexFeatures(ctx context.Context, path string, id codexBinaryID) code
 
 	support := codexFeatureSupport{at: time.Now()}
 	if out, err := runHarnessCommandOutput(probe); err == nil {
-
 		text := string(out)
 		if !isCodexFeatureTable(text) {
 			support.probed = false
