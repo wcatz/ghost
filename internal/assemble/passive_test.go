@@ -363,3 +363,42 @@ func TestRunPassiveRejectsASliceThatBoundsBytesButNotTheFetch(t *testing.T) {
 		t.Errorf("the retriever was called %d times for a request this seam refused", f.sets)
 	}
 }
+
+// TestRunPassiveCountsThePinnedRowsTheByteCapCut: a pinned row the response-fit
+// pass removes counts in PinnedCut like one the slice cap cut. The all-cut trace
+// the ceiling is judged against carries the same count, and building it leaves
+// the real trace alone.
+func TestRunPassiveCountsThePinnedRowsTheByteCapCut(t *testing.T) {
+	var rows []memory.Candidate
+	for _, id := range []string{"p1", "p2", "p3", "p4", "p5"} {
+		c := projectCandidate(id, 0.5)
+		c.FetchedBy = "proj"
+		rows = append(rows, pinnedCandidate(c))
+	}
+	req := passiveRequest()
+	// The slice cap cuts one pin first, so the real count exists before the
+	// all-cut trace is built from it.
+	req.Budget.Slices[0].MaxItems = 4
+	req.Budget.MaxBytes = 50
+	req.Budget.FramingCeiling = 1000
+	allCut := -1
+	req.Budget.Measure = func(items []Item, trace *Trace) int {
+		if len(items) == 0 && allCut < 0 {
+			allCut = trace.PinnedCut["proj"]
+		}
+		return 80 * len(items)
+	}
+	res, err := Run(context.Background(), &fakeRetriever{set: passiveSet(rows...)}, req)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Items) != 0 {
+		t.Fatalf("kept %d rows, want 0", len(res.Items))
+	}
+	if allCut != 5 {
+		t.Errorf("the all-cut trace says PinnedCut[proj] = %d, want 5", allCut)
+	}
+	if got := res.Trace.PinnedCut["proj"]; got != 5 {
+		t.Errorf("PinnedCut[proj] = %d, want 5", got)
+	}
+}
