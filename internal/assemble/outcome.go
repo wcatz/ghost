@@ -14,7 +14,8 @@ const ftsRankFloor = 3
 // The reason vocabulary. It is closed: a result that does not fit a reason here
 // has a bug, not a new cause, and adding one is a contract change rather than a
 // patch. The empty reasons name a stage; the non-empty ones name the state of
-// the floor.
+// the floor. It includes the exported ReasonHostInstructions, declared in
+// pipeline.go because it is also a drop reason.
 const (
 	reasonNoMemories             = "no_memories"
 	reasonNotApplicable          = "not_applicable"
@@ -160,15 +161,58 @@ func (p *pipeline) dominantRemoval() (string, string) {
 }
 
 func (p *pipeline) predicateReason() string {
-	switch {
-	case p.droppedBy[dropCategory] > 0 && p.droppedBy[dropCategory] >= p.droppedBy[dropRetention] && p.droppedBy[dropCategory] >= p.droppedBy[dropScope]:
+	cause, _ := dominantPredicate(map[string]int{
+		causeCategory:          p.droppedBy[dropCategory],
+		causeRetention:         p.droppedBy[dropRetention],
+		causeScope:             p.droppedBy[dropScope],
+		ReasonHostInstructions: p.droppedBy[dropHostInstructions],
+	})
+	switch cause {
+	case causeCategory:
 		return reasonAllOutOfCategory
-	case p.droppedBy[dropRetention] > 0 && p.droppedBy[dropRetention] >= p.droppedBy[dropScope]:
+	case causeRetention:
 		return reasonAllOutOfRetention
-	case p.droppedBy[dropScope] > 0:
+	case causeScope:
 		return reasonAllOutOfScope
 	}
-	return ""
+	return cause
+}
+
+// dominantPredicate picks the predicate cause a withholding sentence names, from
+// removals counted by decision reason, and returns it with the removals of all
+// predicate causes together. The verdict and BucketTally both select through it,
+// so they make the same choice among the predicate causes; which stage wins
+// overall is decided by each reader (see dominantCause). A tie goes to the host
+// instructions: "some candidates restate the loaded rules" stays true of a mixed
+// window, where "nothing matched the requested scope" would not.
+func dominantPredicate(counts map[string]int) (string, int) {
+	best, bestN, total := "", 0, 0
+	for _, cause := range []string{ReasonHostInstructions, causeCategory, causeRetention, causeScope} {
+		n := counts[cause]
+		total += n
+		if n > bestN {
+			best, bestN = cause, n
+		}
+	}
+	return best, total
+}
+
+// hostInstructionsAccountForAllRemovals reports whether every removed
+// candidate was dropped because it restates the host's loaded instruction
+// files, so a sentence about every candidate remains true. A query read counts
+// expired rows only for a leg that returned nothing, so it cannot rule them out
+// and never claims every candidate. A passive census that stopped at its cap
+// cannot rule them out either.
+func (p *pipeline) hostInstructionsAccountForAllRemovals() bool {
+	host := p.droppedBy[dropHostInstructions]
+	if !p.passive || host == 0 || p.set.ValidityCensusCapped {
+		return false
+	}
+	total := p.set.ValidityExcluded
+	for _, stage := range removalStages {
+		total += p.droppedBy[stage]
+	}
+	return host == total
 }
 
 func (p *pipeline) armValues() (ftsApplied, vectorApplied bool) {
@@ -322,6 +366,11 @@ func (p *pipeline) abstention(outcome Outcome, reason string) string {
 			}
 			return "No sufficiently trustworthy memory found: nothing found matched the requested scope." +
 				p.stageNote()
+		case ReasonHostInstructions:
+			if p.hostInstructionsAccountForAllRemovals() {
+				return hostInstructionsWithheldSentence
+			}
+			return hostInstructionsMixedSentence
 		case reasonAllOverBudget:
 			if p.droppedBy[stageResponseFit] > 0 {
 				return fmt.Sprintf("No sufficiently trustworthy memory found: the candidates this search found "+

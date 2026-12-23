@@ -241,7 +241,7 @@ Each row reports the numbers the ranking recorded (`fts_rank`, `vector_rank`, `v
 - **A cross-project row is under `## Global`, on every path.** The window is one ranked union of this project's rows and `_global`'s, and it is split by the row's own project before it is rendered: the project's own under `## Memories`, the rest under `## Global (applies to all projects)`. Nothing is added, dropped or re-sorted **by the split**: the two sections hold exactly the rows the unsplit window admitted, in the window's order, and on the tool `limit` still caps the whole block. The resource's rows beyond that window are its second read's, added under the one `## Global` heading. The split matters because that heading is not decoration: the instructions every session loads tell an agent that the memories under it "are not all the user's own", and to trust each row's origin label rather than the fact that a row is global. Under a single `## Memories` heading a cross-project row lost the one thing the guidance points at, and only the per-row `source=` label survived. `ghost_project_context` used to do exactly that on all three of its paths — a project that resolves, the `as_of` reading (which is a union too), and the unknown-name path — while the session-start block has always split the same way.
 - **A memory whose validity window has closed, or has not opened, is not shown.** It was marked `expired` before; it is now withheld, the same as on `ghost_memory_search`, in the session-start block and on `ghost://memories/global`. `ghost_memories_list` and `ghost_search_all` are the two that still show it, still marked, because they browse rather than filter.
 
-  `ghost://memories/global` moved onto the assembler with everything else, so its two empties are now told apart as well: a store whose cross-project rows have all retired is told they were withheld rather than that nothing was ever saved, and a store with no global rows at all still gets the census telling it to use `ghost_save_global`. It is the same split `ghost_project_context` makes for a `_global` request, and it needs no project-scoped count to be sound — a `_global` read is the population, not a mixture of two.
+  `ghost://memories/global` moved onto the assembler with everything else, so a store whose cross-project rows have all retired for validity is told they were withheld rather than that nothing was ever saved, and a store with no global rows at all still gets the census telling it to use `ghost_save_global`. Resolved rows are filtered by the passive fetch before the assembler sees them, so the verdict is `no_memories` and cannot tell an empty bucket from one whose rows were all resolved; the resource therefore asks `CountMemories` for `_global` when the result is empty and carries no withheld note, answering with the cross-project empty sentence `ghost_project_context` gives for `_global` when the bucket holds rows, and keeping the never-saved census only when the count is zero. A failed count is returned as the read's error rather than reported as absence.
 
   The session-start block's own global section says the same. When the whole `_global` window is withheld it keeps its `Global (applies to all projects)` heading, prints that withheld sentence and the `ghost_memories_list` pointer, and drops the origin-guidance line an empty section has no shown rows to justify — instead of omitting the section outright, which made the block indistinguishable from one for a store holding no cross-project rows while the resource beside it said they were withheld (#1316). The response-fit pass keeps a reserved minimum for the `_global` bucket (one row, plus every pinned global up to the globals cap, ahead of the project's own pins) and cuts it last, only when the byte cap cannot otherwise be met; if global rows are still cut for size, the section keeps the same heading (bucket label alone, as the withheld branch does) and its counts line, which already carries the "cut to keep this block under the host's output limit" clause and points at `ghost_search_all` for the rest (#1837). The heading and the counts line are part of the block the fit pass measures, so the cap still holds, and a pinned-cut note never claims rows were shown when none were. A store with no global rows at all still renders no global section.
 
@@ -264,7 +264,7 @@ Each row reports the numbers the ranking recorded (`fts_rank`, `vector_rank`, `v
 | `ghost://project/{project_id}/context` | Bounded project memory and learned context (assembled, so it withholds a memory whose validity window has closed) |
 | `ghost://project/{project_id}/decisions` | Project decision records, active and revisit, active first and a revisit one labelled `(revisit)` (a project Ghost has never registered fails the read with the resource-not-found error, `Resource not found: project "…" not found`) |
 | `ghost://project/{project_id}/tasks` | Project tasks (a project Ghost has never registered fails the read with the resource-not-found error, `Resource not found: project "…" not found`) |
-| `ghost://memories/global` | Top 15 global memories shared across projects (assembled, so it withholds a memory whose validity window has closed, reports an empty window as withheld rather than as never saved, and records the read under `source=project_context`) |
+| `ghost://memories/global` | Top 15 global memories shared across projects (assembled, so it withholds a memory whose validity window has closed, reports an empty window as withheld rather than as never saved, distinguishes a bucket whose rows are all resolved from one never saved, and records the read under `source=project_context`) |
 
 A read whose URI routes to none of these is answered with `Resource not found` (-32602) and `data.uri` naming the URI, except that a URI holding a token-shaped value (judged as sent and decoded), or one longer than 256 bytes, comes back without `data` and with the URI withheld from the message.
 
@@ -344,6 +344,15 @@ leaves under the host's 10,000-character limit. The stored text is untouched;
 budgets, so a block of the past is the same size as a block of the present. It also discloses the as-of
 unknown-memory gap for the project and global rows, including when no project matches the directory and
 only an unversioned global row is in scope, rather than returning an empty block.
+
+A session start that assembles the block (startup, clear, `ghost context`, or a compact start
+with a handoff in a resolved project) records a `retrieval_record` row under source
+`session_start`, including when no project matches the directory and the block rendered only
+`_global` rows; that row carries `project_id=_global`, the bucket the request read, and the
+hook payload's `session_id` where one was given. A resume, a subagent start and a compact
+start that prints only the short notice record nothing, a historical `--as-of` read records
+nothing, and a failed or refused write is only logged.
+
 The `source=` origin label is printed as a quoted token when it is not a plain
 identifier, not verbatim.
 
@@ -363,7 +372,9 @@ tabs and a tab starts no sequence.
 
 The same escaping applies to the single-line previews printed by
 `ghost_resolve_mark`, `ghost_resolve`, `ghost_link_withdraw`, `ghost_health`
-and the CLI listings (`ghost reflect`). These previews are
+and the CLI listings (`ghost reflect`). A stored `«` or `»` in a preview prints
+as `\u00ab` or `\u00bb`, the way a label does, so a preview printed bare cannot
+open or close a data block the reader attributes to Ghost. These previews are
 bounded by their column width (70, 80, 60 or 120 runes) in their **rendered**
 form: an escape sequence such as `\x1b` or `\u202e` counts as its full length,
 so a preview is at most max runes plus the ellipsis when the text was cut.
@@ -563,22 +574,25 @@ is for:
   block's heading, while its `Use project_id:` line never carries the placeholder:
   it names a handle that a read resolves to the project (the stored id, or the
   directory the session runs in, made absolute and with its symlinks resolved,
-  when the id is withheld too), or says plainly that no usable project_id can be
+  when the id is withheld too or cannot print as its own bytes), or says plainly that no usable project_id can be
   printed. A save can miss that directory: from a checkout with a git remote,
   into a project with no repository remote recorded, it is compared with the
   stored path as a literal string, so it reaches the project only when that
-  path is the resolved spelling (and, from a subdirectory, longer than 10
-  bytes), and otherwise opens a second project. That directory is not printed
-  when it is home or the filesystem root,
-  is itself recognised by the token guard, or would require escaping.
+  path is the resolved spelling (and, from a subdirectory, is not too short for
+  the path-prefix match), and otherwise opens a second project. Either handle is
+  bare when it is a safe token and between quotes otherwise. The directory is not
+  printed when it is home or the filesystem root,
+  is itself recognised by the token guard, or would require escaping or is not
+  valid UTF-8. Neither handle is ever printed in an escaped spelling.
 
 **3. As a single-line preview.** `ghost_resolve`, `ghost_resolve_mark` and
 `ghost_link_withdraw` name what they touched by the first line of a memory's
 content, capped at 70 characters. That is not delimited — it is a preview, and
 labelling it as data would misrepresent what it is — but it is cut at the first
 line break of any kind, the same `isLineBreak` set the content fold and the label
-escape use (LF, VT, FF, CR, FS/GS/RS, NEL, LS, PS), so a memory's content cannot
-forge a line there either. The CR half is not pedantry: a lone carriage return is
+escape use (LF, VT, FF, CR, FS/GS/RS, NEL, LS, PS), and its control, FORMAT and
+`«`/`»` characters are escaped, so a memory's content cannot forge a line or
+supply the data delimiters there either. The CR half is not pedantry: a lone carriage return is
 enough on its own, since a terminal reads it as "return to column 0 and
 overwrite", so a memory whose content was `legitimate claim\roverwrite this`
 would otherwise render a preview showing only `overwrite this`.

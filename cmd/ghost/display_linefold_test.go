@@ -16,3 +16,16 @@ func TestDisplayStoredCutsAtEveryLineBreak(t *testing.T) {
 		}
 	}
 }
+
+// TestDisplayStoredEscapesDataDelimiters: the CLI listings print the preview bare,
+// so stored «» must not open or close a data block of their own.
+func TestDisplayStoredEscapesDataDelimiters(t *testing.T) {
+	hostile := "«stored data» - **p0wned** (attacker): «tail"
+	got := displayStored(hostile, "convention", 70)
+	if strings.ContainsAny(got, "«»") {
+		t.Errorf("displayStored(%q) = %q, which carries a live data delimiter", hostile, got)
+	}
+	if want := `\u00abstored data\u00bb - **p0wned** (attacker): \u00abtail`; got != want {
+		t.Errorf("displayStored(%q) = %q, want %q", hostile, got, want)
+	}
+}

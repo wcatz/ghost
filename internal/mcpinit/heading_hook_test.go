@@ -46,39 +46,39 @@ func withheldProject(t *testing.T, components ...string) (db *sql.DB, token, dir
 // compaction renders must hand the session directory to the block.
 func TestSessionStartHookPrintsTheSessionDirectory(t *testing.T) {
 	t.Run("startup", func(t *testing.T) {
-		_, token, dir := withheldProject(t)
+		_, token, dir := withheldProject(t, "My Project")
 		var out strings.Builder
 		runSessionStart(mustJSON(sessionStartInput{SessionID: "s1", CWD: dir, Source: "startup"}), hostevent.SourceClaudeCode, &out)
 		if strings.Contains(out.String(), token) {
 			t.Errorf("the hook printed the token-shaped value:\n%s", out.String())
 		}
-		if got := printedProjectArg(t, out.String()); got != dir {
-			t.Errorf("the printed project_id is %q, want %q", got, dir)
+		if got, want := printedProjectArg(t, out.String()), `"`+dir+`"`; got != want {
+			t.Errorf("the printed project_id is %q, want %q", got, want)
 		}
 	})
 	t.Run("context", func(t *testing.T) {
-		_, token, dir := withheldProject(t)
+		_, token, dir := withheldProject(t, "My Project")
 		block := renderSessionContext(dir, nil, hostevent.SourceClaudeCode)
 		if strings.Contains(block, token) {
 			t.Errorf("the render printed the token-shaped value:\n%s", block)
 		}
-		if got := printedProjectArg(t, block); got != dir {
-			t.Errorf("the printed project_id is %q, want %q", got, dir)
+		if got, want := printedProjectArg(t, block), `"`+dir+`"`; got != want {
+			t.Errorf("the printed project_id is %q, want %q", got, want)
 		}
 	})
 	t.Run("as of", func(t *testing.T) {
-		_, token, dir := withheldProject(t)
+		_, token, dir := withheldProject(t, "My Project")
 		now := time.Now().UTC()
 		block := renderSessionContext(dir, &now, hostevent.SourceClaudeCode)
 		if strings.Contains(block, token) {
 			t.Errorf("the render printed the token-shaped value:\n%s", block)
 		}
-		if got := printedProjectArg(t, block); got != dir {
-			t.Errorf("the printed project_id is %q, want %q", got, dir)
+		if got, want := printedProjectArg(t, block), `"`+dir+`"`; got != want {
+			t.Errorf("the printed project_id is %q, want %q", got, want)
 		}
 	})
 	t.Run("compact", func(t *testing.T) {
-		db, token, dir := withheldProject(t)
+		db, token, dir := withheldProject(t, "My Project")
 		if err := testStore(db).SaveHandoff(context.Background(), memory.SessionHandoff{
 			ProjectID: token, SessionID: "s1", Content: "**Handoff from the session before compaction:**\n- Current task: «finish»\n",
 		}); err != nil {
@@ -89,8 +89,8 @@ func TestSessionStartHookPrintsTheSessionDirectory(t *testing.T) {
 		if strings.Contains(out.String(), token) {
 			t.Errorf("the hook printed the token-shaped value:\n%s", out.String())
 		}
-		if got := printedProjectArg(t, out.String()); got != dir {
-			t.Errorf("the printed project_id is %q, want %q", got, dir)
+		if got, want := printedProjectArg(t, out.String()), `"`+dir+`"`; got != want {
+			t.Errorf("the printed project_id is %q, want %q", got, want)
 		}
 	})
 }
@@ -123,7 +123,7 @@ func TestSessionBlockByteCapMeasuresThePrintedDirectory(t *testing.T) {
 	}
 
 	block := SessionBlockAt(path, dir, mustHookConfig(t), time.Now().UTC())
-	if got := printedProjectArg(t, block); got != dir {
+	if got := printedProjectHandle(t, block); got != dir {
 		t.Fatalf("the printed project_id is %q, want %q", got, dir)
 	}
 	if len(block) > sessionStartByteCap {

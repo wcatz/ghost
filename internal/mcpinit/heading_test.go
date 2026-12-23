@@ -2,12 +2,16 @@ package mcpinit
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/wcatz/ghost/internal/assemble"
 	"github.com/wcatz/ghost/internal/memory"
 )
 
@@ -147,7 +151,7 @@ func TestSessionBlockWithholdsTokenShapedStoredProjectName(t *testing.T) {
 				t.Errorf("the heading does not carry the withheld placeholder:\n%s", block)
 			}
 
-			handle := printedProjectArg(t, block)
+			handle := printedProjectHandle(t, block)
 			if handle == "" || strings.Contains(handle, "withheld") {
 				t.Errorf("the project_id line hands the session %q, which names no project:\n%s", handle, block)
 			}
@@ -187,6 +191,11 @@ func TestSessionBlockPrintsNoProjectIDWhenNoHandleIsUsable(t *testing.T) {
 	if !strings.Contains(block, "No usable project_id") {
 		t.Errorf("the block does not say that no project_id is usable:\n%s", block)
 	}
+	// The list tool prints stored names and ids without asking the token guard,
+	// so sending a session there would hand it the withheld value.
+	if strings.Contains(block, "ghost_list_projects") {
+		t.Errorf("the block points at ghost_list_projects, which prints the withheld value:\n%s", block)
+	}
 }
 
 // TestSessionBlockPrintsAResolvedSessionDirectory: a save matches a directory
@@ -217,7 +226,7 @@ func TestSessionBlockPrintsAResolvedSessionDirectory(t *testing.T) {
 	insertProject(t, db, token, canonical, token)
 
 	block := SessionBlockAt(dbPath, link, mustHookConfig(t), time.Now().UTC())
-	handle := printedProjectArg(t, block)
+	handle := printedProjectHandle(t, block)
 	if handle != canonical {
 		t.Fatalf("the printed project_id is %q, want the resolved directory %q:\n%s", handle, canonical, block)
 	}
@@ -237,12 +246,22 @@ func TestSessionBlockPrintsNoEscapedDirectory(t *testing.T) {
 	const token = "ghp_" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 	for name, base := range map[string]string{
-		"a backtick":  "tok`proj",
-		"a guillemet": "tok«proj",
+		"a backtick":    "tok`proj",
+		"a guillemet":   "tok«proj",
+		"invalid UTF-8": "tok\xffproj",
 	} {
 		t.Run(name, func(t *testing.T) {
+			// Windows stores the invalid byte as U+FFFD, so the directory it
+			// creates has a valid name that the block rightly prints.
+			if runtime.GOOS == "windows" && !utf8.ValidString(base) {
+				t.Skip("Windows cannot hold a name that is not UTF-8")
+			}
 			projectPath := filepath.Join(t.TempDir(), base)
 			if err := os.MkdirAll(projectPath, 0o755); err != nil {
+				// Some filesystems refuse a name that is not UTF-8.
+				if !utf8.ValidString(base) {
+					t.Skipf("the filesystem refuses the name: %v", err)
+				}
 				t.Fatalf("mkdir project: %v", err)
 			}
 			block := formatSessionContext(token, token, nil, nil, "", nil, nil, 0, nil, sessionTally{}, projectPath)
@@ -315,7 +334,7 @@ func TestSessionBlockPrintsARelativeSessionDirectoryAsAbsolute(t *testing.T) {
 
 	for cwd, want := range map[string]string{"./sub": sub, "sub": sub, ".": dir} {
 		block := formatSessionContext(token, token, nil, nil, "", nil, nil, 0, nil, sessionTally{}, cwd)
-		if got := printedProjectArg(t, block); got != want {
+		if got := printedProjectHandle(t, block); got != want {
 			t.Errorf("cwd %q: the printed project_id is %q, want %q", cwd, got, want)
 		}
 	}
@@ -340,4 +359,144 @@ func printedProjectArg(t *testing.T, block string) string {
 	}
 	t.Fatalf("the block has no project_id line:\n%s", block)
 	return ""
+}
+
+// printedProjectHandle is printedProjectArg without the quotes that delimit a
+// value which is not a safe token: what a session passes to a tool.
+func printedProjectHandle(t *testing.T, block string) string {
+	t.Helper()
+	value := printedProjectArg(t, block)
+	if inner, ok := strings.CutPrefix(value, `"`); ok {
+		return strings.TrimSuffix(inner, `"`)
+	}
+	return value
+}
+
+// TestSessionBlockDelimitsTheSessionDirectory: a directory is bare only when it
+// is a safe token. Otherwise quotes mark where it starts and ends, so a space in
+// it, or one at its end, is not read as part of the sentence or lost in a copy.
+func TestSessionBlockDelimitsTheSessionDirectory(t *testing.T) {
+	const token = "ghp_" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	db, err := memory.OpenDB(filepath.Join(t.TempDir(), "ghost.db"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	defer db.Close() //nolint:errcheck
+
+	for i, tc := range []struct {
+		name   string
+		quoted bool
+	}{
+		{name: "tokproj"},
+		{name: "My Project", quoted: true},
+		{name: "trailing ", quoted: true},
+		{name: "projet-é", quoted: true},
+	} {
+		// Windows strips a trailing space from a path component, so it cannot
+		// hold this directory.
+		if runtime.GOOS == "windows" && strings.HasSuffix(tc.name, " ") {
+			continue
+		}
+		dir := filepath.Join(base, tc.name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %q: %v", dir, err)
+		}
+		id := fmt.Sprintf("%s%d", token, i)
+		insertProject(t, db, id, dir, id)
+
+		want := dir
+		if tc.quoted || assemble.Token(base) != base {
+			want = `"` + dir + `"`
+		}
+		block := formatSessionContext(id, id, nil, nil, "", nil, nil, 0, nil, sessionTally{}, dir)
+		if got := printedProjectArg(t, block); got != want {
+			t.Errorf("directory %q: the line prints %q, want %q", tc.name, got, want)
+		}
+		got, _, err := sessionStore(db).ResolveProject(context.Background(), printedProjectHandle(t, block))
+		if err != nil || got != id {
+			t.Errorf("directory %q: the printed value resolves to %q, %v; want %q", tc.name, got, err, id)
+		}
+	}
+}
+
+// TestSessionBlockPrintsTheStoredIDOnlyAsItsOwnBytes: with the name withheld, the
+// project_id line must name the project by the bytes it is stored under. An
+// escaped spelling of an id resolves to nothing, and a save using it opens
+// another project, so such an id gives way to the session directory.
+func TestSessionBlockPrintsTheStoredIDOnlyAsItsOwnBytes(t *testing.T) {
+	const token = "ghp_" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	for name, tc := range map[string]struct {
+		id string
+		// printed is the line's value; "" means the id cannot be printed.
+		printed string
+	}{
+		"a safe token":                {id: "acme/tok-1", printed: "acme/tok-1"},
+		"a non-ASCII id":              {id: "projet-é", printed: `"projet-é"`},
+		"a spaced id":                 {id: " my project ", printed: `" my project "`},
+		"a backslash":                 {id: `C:\work\tok`, printed: `"C:\work\tok"`},
+		"a double quote":              {id: `tok"proj`},
+		"a backtick":                  {id: "tok`proj"},
+		"a guillemet":                 {id: "tok«proj"},
+		"a newline":                   {id: "tok\nproj"},
+		"a format character":          {id: "tok\u200bproj"},
+		"an id that is not UTF-8":     {id: "tok\xffproj"},
+		"non-ASCII with a line break": {id: "é\u2028"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// No session directory, so the id is the only possible handle.
+			block := formatSessionContext(tc.id, token, nil, nil, "", nil, nil, 0, nil, sessionTally{}, "")
+			if tc.printed != "" {
+				if got := printedProjectArg(t, block); got != tc.printed {
+					t.Errorf("the printed project_id is %q, want %q", got, tc.printed)
+				}
+				return
+			}
+			if strings.Contains(block, "Use project_id:") {
+				t.Errorf("the block printed a spelling that is not the stored id:\n%q", block)
+			}
+			if !strings.Contains(block, "No usable project_id") {
+				t.Errorf("the block does not say that no project_id is usable:\n%q", block)
+			}
+
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatalf("EvalSymlinks: %v", err)
+			}
+			block = formatSessionContext(tc.id, token, nil, nil, "", nil, nil, 0, nil, sessionTally{}, dir)
+			if got := printedProjectHandle(t, block); got != dir {
+				t.Errorf("the printed project_id is %q, want the session directory %q", got, dir)
+			}
+		})
+	}
+}
+
+// TestSessionBlockPrintedStoredIDResolves runs the printed value, without the
+// quotes that delimit it, through the lookups a read and a save make.
+func TestSessionBlockPrintedStoredIDResolves(t *testing.T) {
+	const token = "ghp_" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	db, err := memory.OpenDB(filepath.Join(t.TempDir(), "ghost.db"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	defer db.Close() //nolint:errcheck
+	store := sessionStore(db)
+
+	for i, id := range []string{"acme/tok-1", "projet-é", " my project ", `C:\work\tok`} {
+		insertProject(t, db, id, fmt.Sprintf("/nowhere/%d", i), fmt.Sprintf("%s%d", token, i))
+		block := formatSessionContext(id, token, nil, nil, "", nil, nil, 0, nil, sessionTally{}, "")
+		handle := printedProjectHandle(t, block)
+		got, ok, err := store.ResolveExactProjectID(context.Background(), handle)
+		if err != nil || !ok || got != id {
+			t.Errorf("save lookup of %q = %q, %v, %v; want %q", handle, got, ok, err, id)
+		}
+		got, _, err = store.ResolveProject(context.Background(), handle)
+		if err != nil || got != id {
+			t.Errorf("read lookup of %q = %q, %v; want %q", handle, got, err, id)
+		}
+	}
 }

@@ -1,6 +1,7 @@
 package assemble
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/wcatz/ghost/internal/memory"
@@ -165,5 +166,28 @@ func TestEmptyNoteIsSilentOnAnAnswerAndOnAnAbsentWindow(t *testing.T) {
 	absent := run(t, &fakeRetriever{set: passiveSet()}, passiveRequest())
 	if got := EmptyNote(absent); got != "" {
 		t.Errorf("an empty window is an absence, not a withholding, got %q", got)
+	}
+}
+
+// TestWithheldNoteDoesNotClaimEveryCandidateWithoutAWholeCount: a lower bound, or
+// store counts the tally rejected, may leave expired rows unread.
+func TestWithheldNoteDoesNotClaimEveryCandidateWithoutAWholeCount(t *testing.T) {
+	base := BucketTally{Withheld: 45, Reason: ReasonHostInstructions}
+	for _, tc := range []struct {
+		name  string
+		tally BucketTally
+	}{
+		{"lower bound", base.CountedAtLeast(10000, 0, 45)},
+		{"rejected counts", base.CountedAgainst(10, 0, 45)},
+		{"rejected capped counts", base.CountedAtLeast(10, 0, 45)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.tally.WithheldNote(); !strings.HasPrefix(got, "Some candidates") {
+				t.Errorf("note = %q, want the mixed sentence", got)
+			}
+		})
+	}
+	if got := base.CountedAgainst(45, 0, 45).WithheldNote(); !strings.HasPrefix(got, "Every candidate") {
+		t.Errorf("note with a whole count = %q, want the every-candidate sentence", got)
 	}
 }

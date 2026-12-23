@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wcatz/ghost/internal/assemble"
 	"github.com/wcatz/ghost/internal/config"
@@ -431,26 +432,31 @@ func formatSessionContext(projectID, project string, asOf *time.Time, memories [
 // withheld and no other handle for the project can be printed: the line must
 // never offer the guard's placeholder as a project_id, because it resolves to no
 // project and a tool call using it creates a junk one instead.
-const sessionProjectArgNone = "No usable project_id is printed for this project: its stored name is withheld and no other handle for it can be printed. Call ghost_list_projects to choose one."
+// It names no project-listing tool either: ghost_list_projects prints stored
+// names and ids without asking the token guard.
+const sessionProjectArgNone = "No usable project_id is printed for this project: its stored name is withheld and no other handle for it can be printed. Ask the user which project_id to use."
 
 // sessionProjectArg is what the project_id line prints when the stored project
 // name is withheld: a handle that a read resolves to this project. The stored id
-// comes first when the guard does not recognise it; otherwise the session
-// directory, which is what resolved to this project in the first place (home and
-// root are excluded because they may have resolved through the configured
-// default project instead). The directory is printed absolute and with its
+// comes first when the guard does not recognise it and it prints as its own
+// bytes; otherwise the session directory, which is what resolved to this project
+// in the first place (home and root are excluded because they may have resolved
+// through the configured default project instead). Either one is delimited by
+// delimitProjectArg. The directory is printed absolute and with its
 // symlinks resolved, because a save compares it with the stored path as a literal string,
-// and not at all when the token guard recognises it, or when the label renderer
-// would escape it, because the escaped spelling names no directory. "" means no handle is usable.
+// and not at all when the token guard recognises it, or when it cannot print as
+// its own bytes, because an escaped spelling names no directory. "" means no
+// handle is usable.
 //
 // A save can still miss the directory: from a checkout with a git remote, into a
 // project with no repository remote recorded, it is matched against the stored
 // path literally, so it reaches the project only when that path is the resolved
-// spelling (and, from a subdirectory, longer than 10 bytes).
+// spelling (and, from a subdirectory, is not too short for the path-prefix
+// match).
 func sessionProjectArg(projectID, cwd string) string {
 	if projectID != "" {
-		if _, withheld := memory.TokenGuardPlaceholder("project", projectID); !withheld {
-			return assemble.Token(projectID)
+		if _, withheld := memory.TokenGuardPlaceholder("project", projectID); !withheld && printsAsStored(projectID) {
+			return delimitProjectArg(projectID)
 		}
 	}
 	if cwd == "" {
@@ -472,10 +478,27 @@ func sessionProjectArg(projectID, cwd string) string {
 	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
 		dir = resolved
 	}
-	if _, withheld := memory.TokenGuardPlaceholder("project", dir); withheld || assemble.Label(dir) != dir {
+	if _, withheld := memory.TokenGuardPlaceholder("project", dir); withheld || !printsAsStored(dir) {
 		return ""
 	}
-	return dir
+	return delimitProjectArg(dir)
+}
+
+// delimitProjectArg is how the project_id line spells a handle that prints as
+// its own bytes: bare when it is a safe token, between quotes otherwise, so where
+// it starts and ends stays visible.
+func delimitProjectArg(s string) string {
+	if assemble.Token(s) == s {
+		return s
+	}
+	return `"` + s + `"`
+}
+
+// printsAsStored reports whether s can be printed as exactly the bytes it is
+// stored as: nothing the label renderer would escape, and valid UTF-8, since a
+// reader replaces an invalid byte and copies back a different value.
+func printsAsStored(s string) bool {
+	return utf8.ValidString(s) && assemble.Label(s) == s
 }
 
 const (
@@ -878,8 +901,9 @@ func loadSessionContextFrom(dbPath, cwd string, cfg *config.Config, clock func()
 	projectID, project = resolveSessionProject(context.Background(), store, cwd)
 
 	if projectID == "" {
-
-		_, globals, tally = loadSessionPassive(context.Background(), store, cfg, "", clock(), nil, "", sessionFrame{covered: covered, budgetReserve: handoffReserve(handoff)})
+		record, closeRecord := sessionRecordSink(dbPath)
+		_, globals, tally = loadSessionPassive(context.Background(), store, cfg, "", clock(), record, sessionID, sessionFrame{covered: covered, budgetReserve: handoffReserve(handoff)})
+		closeRecord()
 		return
 	}
 

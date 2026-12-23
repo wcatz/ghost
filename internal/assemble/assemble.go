@@ -265,6 +265,8 @@ func candidateRequest(req Request) memory.CandidateRequest {
 		Fetch:     memory.Fetch{FTSTopK: depth, VectorTopK: depth, Limit: window},
 		Passive:   passivePolicies(req),
 		Explain:   req.Explain,
+		// Only a covered row can lead to the "every candidate" sentence.
+		CountValidityExcluded: req.Covered != nil,
 	}
 }
 
