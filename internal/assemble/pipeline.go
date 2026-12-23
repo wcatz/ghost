@@ -516,11 +516,12 @@ func runDiversity(p *pipeline) {
 	kept := make(map[int]bool, in)
 	moved := make(map[int]diversityDeferral, in)
 	returned := make(map[int]bool, in)
+	reserved := p.reservedSuperseders()
 	for _, w := range windows {
 		if len(w.rows) <= w.slots {
 			continue
 		}
-		k, back, def := p.diversityWalk(w)
+		k, back, def := p.diversityWalk(w, reserved)
 		byRank := make(map[int]bool, w.slots)
 		for _, i := range w.rows[:min(w.slots, len(w.rows))] {
 			byRank[i] = true
@@ -631,13 +632,29 @@ func (p *pipeline) diversityBucket(bucket string) []int {
 	return out
 }
 
-func (p *pipeline) diversityWalk(w diversityShareWindow) (keep, backfilled, deferred []int) {
+// reservedSuperseders names the rows that reserve a slot as a pinned row's
+// superseder, the same reservation the store makes for the pinned, non-exempt
+// subset of its SupersededBy map.
+func (p *pipeline) reservedSuperseders() map[string]bool {
+	out := map[string]bool{}
+	for _, c := range p.rows {
+		if !c.Pinned || memory.RetentionExempt(c.Memory) {
+			continue
+		}
+		for _, id := range c.SupersededBy {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+func (p *pipeline) diversityWalk(w diversityShareWindow, reserved map[string]bool) (keep, backfilled, deferred []int) {
 	head := make([]int, 0, w.slots)
 	counts := make(map[string]int, 8)
 	for pos, i := range w.rows {
 		c := p.rows[i]
 		switch {
-		case len(head) < w.slots && (c.Pinned || counts[c.Category] < w.share):
+		case len(head) < w.slots && (c.Pinned || reserved[c.ID] || counts[c.Category] < w.share):
 			head = append(head, i)
 			counts[c.Category]++
 		case pos < w.slots:

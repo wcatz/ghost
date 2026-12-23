@@ -227,6 +227,36 @@ func TestDiversityNeverDefersAPinnedRow(t *testing.T) {
 	}
 }
 
+// TestDiversityNeverDefersASupersederOfAPinnedRow: a pinned row's superseder
+// holds a slot too, so the category share may not defer it behind the cap. Here
+// four pinned convention rows and their superseder overflow a four-row window;
+// the superseder stays and the lowest-ranked pin is the row the cap cuts,
+// reported as a pinned cut instead of rendering that pin as current.
+func TestDiversityNeverDefersASupersederOfAPinnedRow(t *testing.T) {
+	sup := catCandidate("sup", "convention", 0.80)
+	last := pinnedCatCandidate("pin4", "convention", 0.75)
+	last.SupersededBy = []string{"sup"}
+	res := diversityRun(t, diversityWindow,
+		pinnedCatCandidate("pin1", "convention", 0.95),
+		pinnedCatCandidate("pin2", "convention", 0.90),
+		pinnedCatCandidate("pin3", "convention", 0.85),
+		sup,
+		last,
+		catCandidate("f1", "fact", 0.50),
+	)
+	if got := itemIDs(res.Items); !eq(got, []string{"pin1", "pin2", "pin3", "sup"}) {
+		t.Errorf("items = %v, want [pin1 pin2 pin3 sup]: the superseder of a pinned row holds its slot", got)
+	}
+	if got := res.Trace.PinnedCut["proj"]; got != 1 {
+		t.Errorf("PinnedCut[proj] = %d, want 1: the cap cuts the lowest-ranked pin, not the superseder", got)
+	}
+	for _, d := range decisionsAt(res, stageDiversity) {
+		if d.ID == "sup" {
+			t.Errorf("sup supersedes a pinned row and must never be deferred: %+v", d)
+		}
+	}
+}
+
 // TestExplainReasonNamesTheShareARowHit: the sentence a passive deferral renders
 // if a projection ever reads it. It is asked of the renderer directly, because
 // the shipped path cannot reach it — `Request.Explain` is refused without a query
