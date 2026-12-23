@@ -1,8 +1,12 @@
 package assemble
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/wcatz/ghost/internal/memory"
 )
 
 // TestRunPassiveMarksAnUnpinnedRowWithItsSupersederOnThePage is the defect: a live
@@ -25,6 +29,47 @@ func TestRunPassiveMarksAnUnpinnedRowWithItsSupersederOnThePage(t *testing.T) {
 	}
 	if !strings.Contains(line, "(0.7 "+SupersededMarker) {
 		t.Errorf("the superseded row's line does not carry %s at its field: %q", SupersededMarker, line)
+	}
+}
+
+// TestRunPassiveKeepsTheSupersederOfAPinnedRowOverItsCap: fifteen pinned
+// convention rows fill a fifteen-row bucket and the superseder of the last pin
+// shares their category. The category share must not defer the reserved
+// superseder for the cap to cut; the cap cuts the last row of the reserved order
+// (a superseded pin sits directly behind its superseder, so it can be cut ahead
+// of lower-ranked pins) and reports it in PinnedCut. Here the superseded pin is
+// also the lowest-ranked one.
+func TestRunPassiveKeepsTheSupersederOfAPinnedRowOverItsCap(t *testing.T) {
+	r := newReplacementStore(t)
+	ctx := context.Background()
+	pins := make([]string, 0, 15)
+	for i := 0; i < 15; i++ {
+		id := r.add(memory.Memory{
+			Category:   "convention",
+			Importance: float32(0.95) - float32(i)*0.01,
+			Content:    fmt.Sprintf("pinned convention rule %02d", i),
+		}, 20)
+		if err := r.s.TogglePin(ctx, id, true); err != nil {
+			t.Fatalf("TogglePin(%s): %v", id, err)
+		}
+		pins = append(pins, id)
+	}
+	repl := r.add(memory.Memory{Category: "convention", Importance: 0.30, Content: "pinned convention rule retired"}, 21)
+	r.link(repl, pins[len(pins)-1], "supersedes")
+	for i := 0; i < 10; i++ {
+		r.add(memory.Memory{Category: "fact", Importance: 0.10, Content: fmt.Sprintf("filler fact %02d", i)}, 20)
+	}
+	req := passiveRequest()
+	req.Budget.Slices = []Slice{{Bucket: "proj", MaxItems: 15, ClampBytes: 200}}
+	res := run(t, r.s, req)
+	if indexOf(res.Items, repl) < 0 {
+		t.Errorf("answer %v dropped the replacement %s of a pinned row", itemIDs(res.Items), repl)
+	}
+	if indexOf(res.Items, pins[len(pins)-1]) >= 0 {
+		t.Errorf("answer %v kept pin %s, the last row of the reserved order, that the cap had to cut", itemIDs(res.Items), pins[len(pins)-1])
+	}
+	if got := res.Trace.PinnedCut["proj"]; got != 1 {
+		t.Errorf("PinnedCut[proj] = %d, want 1", got)
 	}
 }
 

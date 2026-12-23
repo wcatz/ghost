@@ -179,9 +179,12 @@ type Candidate struct {
 	// page — the only trace a live edge leaves, since it also switches the lexical
 	// guess off. A pinned non-exempt row is placed directly behind its superseder,
 	// which is also reserved a slot.
-	SupersededBy       []string
-	MaybeReplacedBy    []string
-	FloorReserved      bool
+	SupersededBy    []string
+	MaybeReplacedBy []string
+	FloorReserved   bool
+	// SupersederReserved marks the superseder of a pinned, non-exempt row,
+	// which holds a reserved slot too.
+	SupersederReserved bool
 	Base, Decay, Score float64
 	AgeDays            float64
 	KeywordReserved    bool

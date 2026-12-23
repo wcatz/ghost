@@ -637,7 +637,7 @@ func (p *pipeline) diversityWalk(w diversityShareWindow) (keep, backfilled, defe
 	for pos, i := range w.rows {
 		c := p.rows[i]
 		switch {
-		case len(head) < w.slots && (c.Pinned || counts[c.Category] < w.share):
+		case len(head) < w.slots && (c.Pinned || c.SupersederReserved || counts[c.Category] < w.share):
 			head = append(head, i)
 			counts[c.Category]++
 		case pos < w.slots:
@@ -1208,7 +1208,7 @@ func (p *pipeline) arrangeBucket(order []int, limit int, timeOrder bool) []int {
 	placed := map[int]bool{}
 	reserved := func(i int) bool {
 		c := p.rows[i]
-		return c.Pinned || c.FloorReserved || p.diversityAdmitted[c.ID] || placed[i]
+		return c.Pinned || c.SupersederReserved || c.FloorReserved || p.diversityAdmitted[c.ID] || placed[i]
 	}
 	move := func(from, to int) {
 		i := order[from]

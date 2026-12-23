@@ -705,11 +705,13 @@ func (s *Store) selectPassive(ctx context.Context, memories []Memory, pol SliceP
 	chosen = passiveArrange(chosen, supersededBy)
 	rest = append(rest, withheld...)
 
+	repl := passiveReplacements(supersededBy)
 	out := make([]Candidate, 0, len(scored))
 	for _, r := range append(chosen, rest...) {
 		c := passiveCandidate(r, fetchedBy)
 		c.SupersededBy = named[r.mem.ID]
 		c.FloorReserved = floor[r.mem.ID]
+		c.SupersederReserved = repl[r.mem.ID]
 		out = append(out, c)
 	}
 	var losers []DroppedLoser
