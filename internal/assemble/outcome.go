@@ -142,15 +142,54 @@ func (p *pipeline) dominantRemoval() (string, string) {
 }
 
 func (p *pipeline) predicateReason() string {
-	switch {
-	case p.droppedBy[dropCategory] > 0 && p.droppedBy[dropCategory] >= p.droppedBy[dropRetention] && p.droppedBy[dropCategory] >= p.droppedBy[dropScope]:
+	cause, _ := dominantPredicate(map[string]int{
+		causeCategory:          p.droppedBy[dropCategory],
+		causeRetention:         p.droppedBy[dropRetention],
+		causeScope:             p.droppedBy[dropScope],
+		ReasonHostInstructions: p.droppedBy[dropHostInstructions],
+	})
+	switch cause {
+	case causeCategory:
 		return reasonAllOutOfCategory
-	case p.droppedBy[dropRetention] > 0 && p.droppedBy[dropRetention] >= p.droppedBy[dropScope]:
+	case causeRetention:
 		return reasonAllOutOfRetention
-	case p.droppedBy[dropScope] > 0:
+	case causeScope:
 		return reasonAllOutOfScope
 	}
-	return ""
+	return cause
+}
+
+// dominantPredicate picks the predicate cause a withholding sentence names, from
+// removals counted by decision reason, and returns it with the removals of all
+// predicate causes together. The verdict and BucketTally both select through it,
+// so their sentences cannot name different causes. A tie goes to the host
+// instructions: "some candidates restate the loaded rules" stays true of a mixed
+// window, where "nothing matched the requested scope" would not.
+func dominantPredicate(counts map[string]int) (string, int) {
+	best, bestN, total := "", 0, 0
+	for _, cause := range []string{ReasonHostInstructions, causeCategory, causeRetention, causeScope} {
+		n := counts[cause]
+		total += n
+		if n > bestN {
+			best, bestN = cause, n
+		}
+	}
+	return best, total
+}
+
+// hostInstructionsAccountForAllRemovals reports whether every removed
+// candidate was dropped because it restates the host's loaded instruction
+// files, so a sentence about every candidate remains true.
+func (p *pipeline) hostInstructionsAccountForAllRemovals() bool {
+	host := p.droppedBy[dropHostInstructions]
+	if host == 0 {
+		return false
+	}
+	total := p.set.ValidityExcluded
+	for _, stage := range removalStages {
+		total += p.droppedBy[stage]
+	}
+	return host == total
 }
 
 func (p *pipeline) armValues() (ftsApplied, vectorApplied bool) {
@@ -302,6 +341,11 @@ func (p *pipeline) abstention(outcome Outcome, reason string) string {
 			}
 			return "No sufficiently trustworthy memory found: nothing found matched the requested scope." +
 				p.stageNote()
+		case ReasonHostInstructions:
+			if p.hostInstructionsAccountForAllRemovals() {
+				return hostInstructionsWithheldSentence
+			}
+			return hostInstructionsMixedSentence
 		case reasonAllOverBudget:
 			if p.droppedBy[stageResponseFit] > 0 {
 				return fmt.Sprintf("No sufficiently trustworthy memory found: the candidates this search found "+

@@ -7,18 +7,27 @@ const passiveAllInvalidSentence = "No sufficiently trustworthy memory found: the
 // WithheldPointer is the instruction appended to a withholding note.
 const WithheldPointer = " Call ghost_memories_list to see them, still marked with the window they carry."
 
+const (
+	hostInstructionsWithheldSentence = "Every candidate in this block restates a rule from the instruction files " +
+		"this host already loaded, so none is repeated here."
+	hostInstructionsMixedSentence = "Some candidates in this block restate a rule from the instruction files " +
+		"this host already loaded, so they are not repeated here."
+	hostInstructionsPointer = " Call ghost_memories_list to see them."
+)
+
 // BucketTally summarizes one bucket's fate in the assembled block.
 type BucketTally struct {
-	Shown     int
-	RankedOut int
-	Withheld  int
-	Beyond    int
-	Deduped   int
-	Excluded  int
-	PinnedCut int
-	ByteCut   int
-	Reason    string
-	AtLeast   bool
+	Shown       int
+	RankedOut   int
+	Withheld    int
+	Beyond      int
+	Deduped     int
+	Excluded    int
+	PinnedCut   int
+	ByteCut     int
+	Reason      string
+	ReasonMixed bool
+	AtLeast     bool
 }
 
 // Window returns the number of rows in the retrieval window for this bucket.
@@ -58,6 +67,9 @@ func (t BucketTally) countedAgainst(eligible, excluded, overFetch int) (BucketTa
 		t.Beyond += beyond
 	}
 	if excluded > 0 {
+		if t.Withheld > 0 && t.Reason != validityExpired {
+			t.ReasonMixed = true
+		}
 		t.Withheld += excluded
 		t.Excluded += excluded
 		if t.Reason == "" {
@@ -96,14 +108,39 @@ func CountsFor(trace *Trace, bucket string, shown int) BucketTally {
 			counts[d.Reason]++
 		}
 	}
-	best, bestN := "", 0
+	t.Reason = dominantCause(counts, order)
+	// A near-duplicate drop is not a withholding cause, but the row was never
+	// checked against any of them, so no cause accounts for every candidate.
+	t.ReasonMixed = len(counts) > 1 || t.Deduped > 0
+	return t
+}
+
+// dominantCause picks a tally's reason the way the verdict picks its own: the
+// two validity states are one cause, the predicates are compared as one stage
+// and then among themselves, and a tie goes to the earlier stage. order holds
+// the causes in the order the trace first recorded them.
+func dominantCause(counts map[string]int, order []string) string {
+	best, bestN := validityExpired, counts[validityExpired]+counts[validityFuture]
+	if counts[validityExpired] == 0 {
+		best = validityFuture
+	}
+	predicate, predicates := dominantPredicate(counts)
+	if predicates > bestN {
+		best, bestN = predicate, predicates
+	}
 	for _, r := range order {
-		if n := counts[r]; n > bestN {
-			best, bestN = r, n
+		switch r {
+		case validityExpired, validityFuture, causeCategory, causeRetention, causeScope, ReasonHostInstructions:
+			continue
+		}
+		if counts[r] > bestN {
+			best, bestN = r, counts[r]
 		}
 	}
-	t.Reason = best
-	return t
+	if bestN == 0 {
+		return ""
+	}
+	return best
 }
 
 // WithheldNote returns the note for a block whose project bucket was entirely withheld.
@@ -111,10 +148,14 @@ func (t BucketTally) WithheldNote() string {
 	if t.Shown != 0 || t.Withheld == 0 || t.RankedOut-t.Beyond != 0 {
 		return ""
 	}
-	if t.Reason == ReasonHostInstructions {
-		return withheldSentence(t.Reason) + " Call ghost_memories_list to see them."
+	return withheldSentence(t.Reason, t.ReasonMixed) + withheldPointer(t.Reason)
+}
+
+func withheldPointer(reason string) string {
+	if reason == ReasonHostInstructions {
+		return hostInstructionsPointer
 	}
-	return withheldSentence(t.Reason) + WithheldPointer
+	return WithheldPointer
 }
 
 // EmptyNote returns the note for an empty result whose rows were found and withheld.
@@ -126,18 +167,21 @@ func EmptyNote(res Result) string {
 	if note == "" {
 		return "Ghost holds memories for this project, but none of them is current."
 	}
-	return note + WithheldPointer
+	return note + withheldPointer(res.Reason)
 }
 
-func withheldSentence(reason string) string {
+func withheldSentence(reason string, mixed bool) string {
 	p := &pipeline{passive: true}
 	switch reason {
 	case validityExpired, validityFuture:
 		return p.abstention(OutcomeEmpty, reasonAllInvalid)
-	case "scope_contradiction":
+	case causeScope:
 		return p.abstention(OutcomeEmpty, reasonAllOutOfScope)
 	case ReasonHostInstructions:
-		return "Every candidate in this block restates a rule from the instruction files this host already loaded, so none is repeated here."
+		if mixed {
+			return hostInstructionsMixedSentence
+		}
+		return hostInstructionsWithheldSentence
 	default:
 		return "No sufficiently trustworthy memory found: the candidates this block was assembled from were " +
 			"withheld before the answer was assembled."

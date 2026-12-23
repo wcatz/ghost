@@ -182,3 +182,86 @@ func TestRenderSessionContextForOpencodeWithholdsAgentsMdRules(t *testing.T) {
 		t.Errorf("opencode block repeats a rule its AGENTS.md already gives it:\n%s", oc)
 	}
 }
+
+// TestSessionBlockAllCoveredReportsHostInstructionSentence: when every project
+// row restates the host's instruction files, the block says they were withheld
+// for that reason rather than claiming no matching memories were found.
+func TestSessionBlockAllCoveredReportsHostInstructionSentence(t *testing.T) {
+	dir, dbPath := historicalStore(t)
+	t.Setenv("OPENCODE_CONFIG_DIR", filepath.Join(t.TempDir(), "oc"))
+	const rule = "NEVER add Co-Authored-By or any AI attribution to commit messages. All commits belong to the user."
+	writeFile(t, filepath.Join(dir, "AGENTS.md"), "# Rules\n\n- "+rule+"\n")
+
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE memories SET content = ? WHERE id = 'histmem1'`, rule); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	block := RenderSessionContextFor(dir, hostevent.SourceOpencode)
+	if strings.Contains(block, "No matching memories found") {
+		t.Errorf("all-covered block reports an absent match:\n%s", block)
+	}
+	if !strings.Contains(block, "instruction files") {
+		t.Errorf("all-covered block does not state the host-instruction withholding:\n%s", block)
+	}
+}
+
+// TestSessionBlockCoveredPlusExpiredDoesNotClaimEveryCandidate: the passive read
+// counts expired rows only for a bucket that fetched nothing, so beside a covered
+// row only the store's count knows of them. The project section reads the same
+// with and without a global row.
+func TestSessionBlockCoveredPlusExpiredDoesNotClaimEveryCandidate(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		globalRow bool
+	}{
+		{"no global row", false},
+		{"one global row", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, dbPath := historicalStore(t)
+			t.Setenv("OPENCODE_CONFIG_DIR", filepath.Join(t.TempDir(), "oc"))
+			const rule = "NEVER add Co-Authored-By or any AI attribution to commit messages. All commits belong to the user."
+			writeFile(t, filepath.Join(dir, "AGENTS.md"), "# Rules\n\n- "+rule+"\n")
+
+			db, err := memory.OpenDB(dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			exec := func(q string, args ...any) {
+				t.Helper()
+				if _, err := db.Exec(q, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(`UPDATE memories SET content = ? WHERE id = 'histmem1'`, rule)
+			exec(`INSERT INTO memories (id, project_id, category, content, source, valid_until)
+				VALUES ('histexpired', 'histproj', 'fact', 'the old mirror is read first', 'manual', '2001-01-01 00:00:00')`)
+			if tc.globalRow {
+				exec(`INSERT OR IGNORE INTO projects (id, path, name) VALUES (?, '', ?)`, memory.GlobalProjectID, memory.GlobalProjectID)
+				exec(`INSERT INTO memories (id, project_id, category, content, source)
+					VALUES ('histglobal', ?, 'preference', 'prefer tabs in makefiles', 'manual')`, memory.GlobalProjectID)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			block := RenderSessionContextFor(dir, hostevent.SourceOpencode)
+			if tc.globalRow != strings.Contains(block, "prefer tabs in makefiles") {
+				t.Fatalf("global row presence wrong:\n%s", block)
+			}
+			if strings.Contains(block, "Every candidate") {
+				t.Errorf("block claims every candidate is covered beside an expired row:\n%s", block)
+			}
+			if !strings.Contains(block, "Some candidates") {
+				t.Errorf("block does not state the mixed host-instruction withholding:\n%s", block)
+			}
+		})
+	}
+}

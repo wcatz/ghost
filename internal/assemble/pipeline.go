@@ -118,21 +118,21 @@ func runPredicates(p *pipeline) {
 			p.dropped[c.ID] = "category_mismatch"
 			p.droppedBy[stagePredicates]++
 			p.droppedBy[dropCategory]++
-			p.trace.decide(c.ID, c.ProjectID, stagePredicates, "category_mismatch", c.Score)
+			p.trace.decide(c.ID, c.ProjectID, stagePredicates, causeCategory, c.Score)
 			continue
 		case p.req.Retention != "" && c.Retention != p.req.Retention:
 			dropped = append(dropped, c.ID)
 			p.dropped[c.ID] = "retention_mismatch"
 			p.droppedBy[stagePredicates]++
 			p.droppedBy[dropRetention]++
-			p.trace.decide(c.ID, c.ProjectID, stagePredicates, "retention_mismatch", c.Score)
+			p.trace.decide(c.ID, c.ProjectID, stagePredicates, causeRetention, c.Score)
 			continue
 		case !sig.ScopeMatched:
 			dropped = append(dropped, c.ID)
-			p.dropped[c.ID] = "scope_contradiction"
+			p.dropped[c.ID] = causeScope
 			p.droppedBy[stagePredicates]++
 			p.droppedBy[dropScope]++
-			p.trace.decide(c.ID, c.ProjectID, stagePredicates, "scope_contradiction", c.Score)
+			p.trace.decide(c.ID, c.ProjectID, stagePredicates, causeScope, c.Score)
 			continue
 		case p.req.Covered != nil && p.req.Covered(c):
 			dropped = append(dropped, c.ID)
@@ -165,6 +165,13 @@ const (
 	dropScope     = "predicate:scope"
 
 	dropHostInstructions = "predicate:host_instructions"
+)
+
+// The decision reasons of the other stage 3 predicates.
+const (
+	causeCategory  = "category_mismatch"
+	causeRetention = "retention_mismatch"
+	causeScope     = "scope_contradiction"
 )
 
 // ReasonHostInstructions is the drop reason for a row Request.Covered reported:
@@ -1344,10 +1351,14 @@ func (p *pipeline) cutNotes(notes []string) []string {
 	return notes[:len(notes)-p.noteCut]
 }
 
+var removalStages = []string{
+	stageValidity, stagePredicates, stageProvenance, stageConflicts, stageDedup,
+	stageDiversity, stageLegConsensus, stageCutoff, stageNoAnswer, stageBudget, stageResponseFit,
+}
+
 func (p *pipeline) removalBreakdown() string {
-	order := []string{stageValidity, stagePredicates, stageProvenance, stageConflicts, stageDedup, stageDiversity, stageLegConsensus, stageCutoff, stageNoAnswer, stageBudget, stageResponseFit}
-	parts := make([]string, 0, len(order))
-	for _, stage := range order {
+	parts := make([]string, 0, len(removalStages))
+	for _, stage := range removalStages {
 		if n := p.droppedBy[stage]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", stage, n))
 		}

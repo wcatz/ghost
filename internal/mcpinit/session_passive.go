@@ -288,7 +288,10 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	}
 	memories, globals = sessionRowsFrom(res.Items)
 	tally = tallyFor(res.Trace, len(memories), len(globals))
-	if tally.globals.Total() == 0 && tally.project.WithheldNote() != "" {
+	// A host-instruction withholding renders from the tally alone: only it counts
+	// the expired rows a passive read leaves unreported beside fetched ones, so
+	// the assembler's sentence could claim every candidate when some expired.
+	if tally.globals.Total() == 0 && tally.project.WithheldNote() != "" && res.Reason != assemble.ReasonHostInstructions {
 		tally.emptyNote = assemble.EmptyNote(res)
 	}
 	return memories, globals, tally

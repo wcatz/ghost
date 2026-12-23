@@ -204,7 +204,7 @@ func (p *pipeline) explainReason(id string, row memory.ExplainRow, rows map[stri
 		case reasonNothingClearedBar:
 			return fmt.Sprintf("withheld by the no-answer bar: the best vector match in the block scored below "+
 				"cosine %.3f (context.no_answer_cosine), so nothing here answers the query", p.req.NoAnswerCosine)
-		case "scope_contradiction":
+		case causeScope:
 			return "excluded by scope: memory scope conflicts with the requested scope"
 		case reasonDiversityDeferred:
 			d, ok := p.deferred[id]
