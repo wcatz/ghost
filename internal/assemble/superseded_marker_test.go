@@ -35,8 +35,10 @@ func TestRunPassiveMarksAnUnpinnedRowWithItsSupersederOnThePage(t *testing.T) {
 // TestRunPassiveKeepsTheSupersederOfAPinnedRowOverItsCap: fifteen pinned
 // convention rows fill a fifteen-row bucket and the superseder of the last pin
 // shares their category. The category share must not defer the reserved
-// superseder for the cap to cut; the cap cuts the lowest-ranked pin and reports
-// the pinned cut instead of rendering that pin as current.
+// superseder for the cap to cut; the cap cuts the last row of the reserved order
+// (a superseded pin sits directly behind its superseder, so it can be cut ahead
+// of lower-ranked pins) and reports it in PinnedCut. Here the superseded pin is
+// also the lowest-ranked one.
 func TestRunPassiveKeepsTheSupersederOfAPinnedRowOverItsCap(t *testing.T) {
 	r := newReplacementStore(t)
 	ctx := context.Background()
@@ -64,7 +66,7 @@ func TestRunPassiveKeepsTheSupersederOfAPinnedRowOverItsCap(t *testing.T) {
 		t.Errorf("answer %v dropped the replacement %s of a pinned row", itemIDs(res.Items), repl)
 	}
 	if indexOf(res.Items, pins[len(pins)-1]) >= 0 {
-		t.Errorf("answer %v kept the lowest-ranked pin %s that the cap had to cut", itemIDs(res.Items), pins[len(pins)-1])
+		t.Errorf("answer %v kept pin %s, the last row of the reserved order, that the cap had to cut", itemIDs(res.Items), pins[len(pins)-1])
 	}
 	if got := res.Trace.PinnedCut["proj"]; got != 1 {
 		t.Errorf("PinnedCut[proj] = %d, want 1", got)

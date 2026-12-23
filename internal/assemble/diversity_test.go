@@ -230,8 +230,10 @@ func TestDiversityNeverDefersAPinnedRow(t *testing.T) {
 // TestDiversityNeverDefersASupersederOfAPinnedRow: a pinned row's superseder
 // holds a slot too, so the category share may not defer it behind the cap. Here
 // four pinned convention rows and their superseder overflow a four-row window;
-// the superseder stays and the lowest-ranked pin is the row the cap cuts,
-// reported as a pinned cut instead of rendering that pin as current.
+// the superseder stays and the cap cuts the last row of the reserved order (a
+// superseded pin sits directly behind its superseder, so it can be cut ahead of
+// lower-ranked pins) and reports it in PinnedCut. Here the superseded pin is
+// also the lowest-ranked one.
 func TestDiversityNeverDefersASupersederOfAPinnedRow(t *testing.T) {
 	sup := catCandidate("sup", "convention", 0.80)
 	sup.SupersederReserved = true
@@ -249,7 +251,7 @@ func TestDiversityNeverDefersASupersederOfAPinnedRow(t *testing.T) {
 		t.Errorf("items = %v, want [pin1 pin2 pin3 sup]: the superseder of a pinned row holds its slot", got)
 	}
 	if got := res.Trace.PinnedCut["proj"]; got != 1 {
-		t.Errorf("PinnedCut[proj] = %d, want 1: the cap cuts the lowest-ranked pin, not the superseder", got)
+		t.Errorf("PinnedCut[proj] = %d, want 1: the cap cuts the last row of the reserved order, here the superseded pin, not the superseder", got)
 	}
 	for _, d := range decisionsAt(res, stageDiversity) {
 		if d.ID == "sup" {
