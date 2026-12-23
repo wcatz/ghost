@@ -1699,17 +1699,24 @@ func (s *Server) registerTools() {
 				return nil, nil, fmt.Errorf("read memories as of %s: %w", asOf.Format(time.RFC3339), err)
 			}
 			inScope := set.Live()
-			live := withholdInvalidAt(inScope, *asOf)
+			live, decisions := partitionInvalidAt(inScope, *asOf)
 			withheldAtT := len(inScope) - len(live)
 			if len(live) > args.Limit {
+				for _, r := range live[args.Limit:] {
+					decisions = append(decisions, assemble.Decision{
+						ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageBudget, Reason: assemble.ReasonSliceBudget,
+					})
+				}
 				live = live[:args.Limit]
 			}
 			var parts []responsePart
 			parts = append(parts, responsePart{text: memory.AsOfSourceNote(*asOf)})
+			var rendered []memory.AsOfRow
 			if len(live) > 0 {
-				own, globals := splitMemoriesByProject(live)
-				parts = append(parts, responseSection(responsePartsLen(parts), memorySectionHeading, memoryLines(own, asOf), nil, "")...)
-				parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, memoryLines(globals, asOf), nil, "")...)
+				own, globals := splitAsOfRowsByProject(live)
+				parts = append(parts, responseSection(responsePartsLen(parts), memorySectionHeading, memoryLines(asOfRowMemories(own), asOf), nil, "")...)
+				parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, memoryLines(asOfRowMemories(globals), asOf), nil, "")...)
+				rendered = append(append(rendered, own...), globals...)
 			}
 			if note := set.UnknownNote(); note != "" {
 				parts = append(parts, responsePart{text: "\n" + note + "\n"})
@@ -1718,7 +1725,17 @@ func (s *Server) registerTools() {
 				parts = append(parts, responsePart{text: "\n(" + memory.AsOfValidityNote(*asOf, withheldAtT) + ")\n"})
 			}
 			parts = append(parts, responsePart{text: "\n(" + memory.AsOfUnversionedNote() + ")\n"})
-			text, _ := capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
+			text, cut := capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
+			if cut > 0 {
+				cutRows := rendered[len(rendered)-cut:]
+				rendered = rendered[:len(rendered)-cut]
+				for _, r := range cutRows {
+					decisions = append(decisions, assemble.Decision{
+						ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
+					})
+				}
+			}
+			s.recordAsOfProjectContext(ctx, args.ProjectID, *asOf, len(inScope), rendered, decisions)
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{&mcp.TextContent{Text: text}},
 			}, nil, nil
@@ -3678,15 +3695,25 @@ func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bo
 	return lines
 }
 
-func withholdInvalidAt(rows []memory.AsOfRow, t time.Time) []memory.AsOfRow {
-	out := make([]memory.AsOfRow, 0, len(rows))
+func partitionInvalidAt(rows []memory.AsOfRow, t time.Time) ([]memory.AsOfRow, []assemble.Decision) {
+	kept := make([]memory.AsOfRow, 0, len(rows))
+	var withheld []assemble.Decision
 	for _, r := range rows {
-		if _, withheld := memory.ValidityAt(r.ValidFrom, r.ValidUntil, r.VerifiedAt, t); withheld {
+		state, dropped := memory.ValidityAt(r.ValidFrom, r.ValidUntil, r.VerifiedAt, t)
+		if dropped {
+			withheld = append(withheld, assemble.Decision{
+				ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageValidity, Reason: state,
+			})
 			continue
 		}
-		out = append(out, r)
+		kept = append(kept, r)
 	}
-	return out
+	return kept, withheld
+}
+
+func withholdInvalidAt(rows []memory.AsOfRow, t time.Time) []memory.AsOfRow {
+	kept, _ := partitionInvalidAt(rows, t)
+	return kept
 }
 
 func formatMemories(memories []memory.Memory) string {

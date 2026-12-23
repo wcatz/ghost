@@ -36,6 +36,7 @@ const (
 	reasonFloorMet               = "floor_met"
 	reasonNoFloorArm             = "no_floor_arm"
 	reasonBudgetDropped          = "response_budget"
+	reasonSliceBudget            = "slice_budget"
 	reasonRelevanceCutoff        = "relevance_cutoff"
 	reasonLegConsensus           = "leg_consensus"
 	reasonNothingClearedBar      = "nothing_cleared_the_bar"
