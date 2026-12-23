@@ -86,7 +86,8 @@ reached per memory, so that finding names one memory by **full id** and quotes
 in the window — which is what the countdown closes against. The id goes through the
 shared `memory.RefusalArg` renderer: an ordinary id is named whole and quoted, which
 is the operand `ghost history <id>` takes, while a token-shaped or over-256-byte
-stored id — legal because `ghost import` writes an artifact's id verbatim — is
+stored id — legal because a row written before the guard, a restored snapshot or
+a hand edit can hold one, and import now refuses a token-shaped record id — is
 withheld behind a placeholder naming the field and the format rather than written
 into an agent's context. A memory can be *at* its cap while still being written,
 because pruning holds it there, so that is a separate sentence rather than a
@@ -587,7 +588,19 @@ written bare.
 **Validation is separate, and refuses rather than clamps.** `ghost import`
 refuses a record id — a memory's, a task's, a decision's or an **edge's
 endpoint**'s — carrying a control character, whitespace, a backtick or a `«»`,
-and one longer than 128 bytes. A project's id, name and path are refused the
+one longer than 128 bytes, or shaped like a credential. A token-shaped id would be
+printed bare on every assembled line and replayed whole into session-start
+blocks, search answers and project context without any redaction, so the token
+guard refuses it, naming the field and the format and never the value, on a
+dry run and an apply run alike. A record the store already holds is skipped
+before that guard is asked, so re-running an import over an older store that
+holds token-shaped ids writes nothing and rejects nothing; a new record pointing
+at one travels without the pointer. Every report line and error list
+withholds a token-shaped memory, task, decision or edge id or
+dropped pointer behind the guard's placeholder rather than printing it, and
+puts the record's id (itself withheld if token-shaped) where a token-shaped
+title or content preview would have gone. A project id is not token-guarded: it is still accepted, and its
+per-record result carries it as written. A project's id, name and path are refused the
 same characters *except* whitespace and *except* any length, because a project
 id is routinely a filesystem path and
 `/Users/w/My Projects/ghost` is a real one; a deep checkout is a longer one, and
@@ -778,9 +791,9 @@ it exists to stop. The one message between the two checks therefore names no id 
 all. The refusal never echoes the value, so the `ghost import` report cannot be
 forged by the record it is refusing. A store failure the import WRAPS after the
 shape check — `import project <id>: …`, `import memory <id>: …` and their task
-and decision siblings — renders that id through `memory.RefusalArg` as well: the
-shape check lets a token-shaped id through, so the failure the record caused must
-not be the sentence that repeats it. The rejection is per-record and named by
+and decision siblings — renders that id through `memory.RefusalArg` as well: an
+older store, a restored snapshot or a hand edit can still hold a token-shaped
+id, so the failure the record caused must not be the sentence that repeats it. The rejection is per-record and named by
 artifact line number, so one damaged line does not abandon a file that may hold ten
 thousand good ones, and a dry run classifies the file exactly as the apply run it
 previews. The same parity holds for an id the artifact repeats: the plan tracks the

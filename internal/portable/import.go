@@ -50,6 +50,9 @@ const (
 	DropRejected DropReason = iota
 	DropAbsent
 	DropCycle
+	// DropTokenShaped is a pointer at a row the store does hold that is not
+	// written back because the pointer itself is token-shaped.
+	DropTokenShaped
 )
 
 // ImportReport summarises one import run, counted per record type.
@@ -124,7 +127,7 @@ func newImportReport(opts ImportOptions) ImportReport {
 func (a *Artifact) Import(ctx context.Context, s *memory.Store, opts ImportOptions, onRecord func(RecordResult)) (ImportReport, error) {
 	report := newImportReport(opts)
 
-	plan, err := planRecords(a.recs, s, ctx, opts)
+	plan, err := planRecords(a.recs, a.unreadable, s, ctx, opts)
 	if err != nil {
 		return report, err
 	}
@@ -146,6 +149,11 @@ type unreadable struct {
 	line   int
 	result RecordResult
 	err    error
+	// refusedID is the id of a task or decision refused for its id's shape, kept so a
+	// pointer at it reports a rejected record. Nothing prints this field; a
+	// pointer naming it is reported like any dropped pointer, withheld only when
+	// token-shaped.
+	refusedID string
 }
 
 func readRecords(r io.Reader) ([]parsedRecord, []unreadable, error) {
@@ -210,7 +218,7 @@ func readRecords(r io.Reader) ([]parsedRecord, []unreadable, error) {
 			return nil, nil, fmt.Errorf("line %d: a second %q line — an artifact has exactly one header", lineNum, TypeHeader)
 		}
 		if rec.Memory != nil && rec.Type == TypeMemory && otherPayloads(rec, TypeMemory) == "" {
-			if err := memory.CheckImportedID(rec.Memory.ID); err != nil {
+			if err := memory.CheckImportedIDShape(rec.Memory.ID); err != nil {
 				unread = append(unread, unreadable{
 					line: lineNum,
 					result: RecordResult{
@@ -225,8 +233,42 @@ func readRecords(r io.Reader) ([]parsedRecord, []unreadable, error) {
 				continue
 			}
 		}
+		if rec.Task != nil && rec.Type == TypeTask && otherPayloads(rec, TypeTask) == "" {
+			if err := memory.CheckImportedIDShape(rec.Task.ID); err != nil {
+				unread = append(unread, unreadable{
+					line: lineNum,
+					result: RecordResult{
+						Type:   TypeTask,
+						Line:   lineNum,
+						Action: ActionReject,
+						Detail: "task id this build will not store",
+						Error:  err,
+					},
+					err:       fmt.Errorf("line %d: %s: %w", lineNum, TypeTask, err),
+					refusedID: rec.Task.ID,
+				})
+				continue
+			}
+		}
+		if rec.Decision != nil && rec.Type == TypeDecision && otherPayloads(rec, TypeDecision) == "" {
+			if err := memory.CheckImportedIDShape(rec.Decision.ID); err != nil {
+				unread = append(unread, unreadable{
+					line: lineNum,
+					result: RecordResult{
+						Type:   TypeDecision,
+						Line:   lineNum,
+						Action: ActionReject,
+						Detail: "decision id this build will not store",
+						Error:  err,
+					},
+					err:       fmt.Errorf("line %d: %s: %w", lineNum, TypeDecision, err),
+					refusedID: rec.Decision.ID,
+				})
+				continue
+			}
+		}
 		if rec.Link != nil && rec.Type == TypeLink && otherPayloads(rec, TypeLink) == "" {
-			if err := memory.CheckImportedID(rec.Link.SourceID); err != nil {
+			if err := memory.CheckImportedIDShape(rec.Link.SourceID); err != nil {
 				unread = append(unread, unreadable{
 					line: lineNum,
 					result: RecordResult{
@@ -240,14 +282,16 @@ func readRecords(r io.Reader) ([]parsedRecord, []unreadable, error) {
 				})
 				continue
 			}
-			if err := memory.CheckImportedID(rec.Link.TargetID); err != nil {
+			if err := memory.CheckImportedIDShape(rec.Link.TargetID); err != nil {
 				unread = append(unread, unreadable{
 					line: lineNum,
 					result: RecordResult{
 						Type:   TypeLink,
 						Line:   lineNum,
 						Action: ActionReject,
-						Detail: "edge id this build will not store",
+						// The source id names an edge whose own label would hold
+						// a token, as linkDetail does.
+						Detail: safeDetail("edge id this build will not store", rec.Link.Relation+" "+rec.Link.TargetID, memory.GuardedToken("source id", rec.Link.SourceID)),
 						Error:  err,
 					},
 					err: fmt.Errorf("line %d: %s: %w", lineNum, TypeLink, err),
@@ -338,7 +382,7 @@ type outcome struct {
 
 const landedElsewhere = "\x00elsewhere"
 
-func planRecords(recs []parsedRecord, s *memory.Store, ctx context.Context, opts ImportOptions) ([]step, error) {
+func planRecords(recs []parsedRecord, unread []unreadable, s *memory.Store, ctx context.Context, opts ImportOptions) ([]step, error) {
 	var (
 		projects  []parsedRecord
 		memories  []parsedRecord
@@ -444,6 +488,18 @@ func planRecords(recs []parsedRecord, s *memory.Store, ctx context.Context, opts
 				return outcome{action: actionFor(created)}
 			}})
 	}
+	// A record refused for its id's shape never reaches recs, so the ordering below
+	// reads a pointer at it as naming nothing. The artifact does hold it.
+	refusedTasks := map[string]bool{}
+	refusedDecisions := map[string]bool{}
+	for _, u := range unread {
+		switch u.result.Type {
+		case TypeTask:
+			refusedTasks[u.refusedID] = true
+		case TypeDecision:
+			refusedDecisions[u.refusedID] = true
+		}
+	}
 	landedTasks := map[string]string{}
 	landedDecisions := map[string]string{}
 	createdTasks := map[string]bool{}
@@ -451,6 +507,9 @@ func planRecords(recs []parsedRecord, s *memory.Store, ctx context.Context, opts
 	for _, p := range orderTasks(tasks) {
 		t := p.rec.Task
 		t.ProjectID = under(t.ProjectID)
+		if p.dropReason == DropAbsent && refusedTasks[p.droppedRef] {
+			p.dropReason = DropRejected
+		}
 		steps = append(steps, step{rec: p, kind: TypeTask, detail: safeDetail(t.Title, t.Title, t.ID), check: checkFor(t.ProjectID), opts: opts,
 			runFunc: func(ctx context.Context, s *memory.Store, opts ImportOptions) outcome {
 				task := *t
@@ -460,6 +519,10 @@ func planRecords(recs []parsedRecord, s *memory.Store, ctx context.Context, opts
 						dropped, reason, task.BlockedBy = task.BlockedBy, DropRejected, ""
 					} else if landed != task.ProjectID {
 						dropped, reason, task.BlockedBy = task.BlockedBy, DropAbsent, ""
+					} else if memory.CheckImportedRef("blocked_by", task.BlockedBy) != nil {
+						// The named record is a skip of a row already held
+						// under that id; the pointer is still not written.
+						dropped, reason, task.BlockedBy = task.BlockedBy, DropTokenShaped, ""
 					}
 				}
 				if dropped != "" {
@@ -468,7 +531,13 @@ func planRecords(recs []parsedRecord, s *memory.Store, ctx context.Context, opts
 						return outcome{action: ActionReject, err: fmt.Errorf("look up the task blocked_by names, %s: %w", memory.RefusalArg("blocked_by", dropped), err)}
 					}
 					if held && !createdTasks[dropped] {
-						task.BlockedBy, dropped = dropped, ""
+						// An older store can hold the row under a token-shaped
+						// id; holding it is no reason to write the value again.
+						if memory.CheckImportedRef("blocked_by", dropped) == nil {
+							task.BlockedBy, dropped = dropped, ""
+						} else if reason == DropAbsent {
+							reason = DropTokenShaped
+						}
 					}
 				}
 				created, clamped, err := s.ImportTask(ctx, task, opts.Apply)
@@ -495,6 +564,9 @@ func planRecords(recs []parsedRecord, s *memory.Store, ctx context.Context, opts
 	for _, p := range orderDecisions(decisions) {
 		d := p.rec.Decision
 		d.ProjectID = under(d.ProjectID)
+		if p.dropReason == DropAbsent && refusedDecisions[p.droppedRef] {
+			p.dropReason = DropRejected
+		}
 		steps = append(steps, step{rec: p, kind: TypeDecision, detail: safeDetail(d.Title, d.Title, d.ID), check: checkFor(d.ProjectID), opts: opts,
 			runFunc: func(ctx context.Context, s *memory.Store, opts ImportOptions) outcome {
 				decision := *d
@@ -504,6 +576,10 @@ func planRecords(recs []parsedRecord, s *memory.Store, ctx context.Context, opts
 						dropped, reason, decision.SupersededBy = decision.SupersededBy, DropRejected, ""
 					} else if landed != decision.ProjectID {
 						dropped, reason, decision.SupersededBy = decision.SupersededBy, DropAbsent, ""
+					} else if memory.CheckImportedRef("superseded_by", decision.SupersededBy) != nil {
+						// The named record is a skip of a row already held
+						// under that id; the pointer is still not written.
+						dropped, reason, decision.SupersededBy = decision.SupersededBy, DropTokenShaped, ""
 					}
 				}
 				if dropped != "" {
@@ -512,7 +588,13 @@ func planRecords(recs []parsedRecord, s *memory.Store, ctx context.Context, opts
 						return outcome{action: ActionReject, err: fmt.Errorf("look up the decision superseded_by names, %s: %w", memory.RefusalArg("superseded_by", dropped), err)}
 					}
 					if held && !createdDecisions[dropped] {
-						decision.SupersededBy, dropped = dropped, ""
+						// An older store can hold the row under a token-shaped
+						// id; holding it is no reason to write the value again.
+						if memory.CheckImportedRef("superseded_by", dropped) == nil {
+							decision.SupersededBy, dropped = dropped, ""
+						} else if reason == DropAbsent {
+							reason = DropTokenShaped
+						}
 					}
 				}
 				created, clamped, err := s.ImportDecision(ctx, decision, opts.Apply)
@@ -627,8 +709,8 @@ func linkKey(l *memory.PortableLink) string {
 // label as it stands. The scan runs on the raw fields that build the label, not
 // the rendered form, so the detector sees what the artifact carried.
 func linkDetail(l *memory.PortableLink) string {
-	raw := l.Relation + " " + assemble.Token(l.TargetID)
-	return safeDetail(raw, l.Relation+" "+l.TargetID, assemble.Token(l.SourceID))
+	raw := l.Relation + " " + memory.GuardedToken("target id", l.TargetID)
+	return safeDetail(raw, l.Relation+" "+l.TargetID, memory.GuardedToken("source id", l.SourceID))
 }
 
 func requirePayload(p parsedRecord) error {
@@ -767,15 +849,32 @@ func (st step) run(ctx context.Context, s *memory.Store, report *ImportReport, o
 	if got.action == ActionCreate {
 		created.add(st.kind, key)
 	}
+	droppedRef := got.droppedRef
+	if droppedRef != "" {
+		field := "ref"
+		switch st.kind {
+		case TypeTask:
+			field = "blocked_by"
+		case TypeDecision:
+			field = "superseded_by"
+		}
+		droppedRef = memory.GuardedText(field, droppedRef)
+	}
+	// A refused record's token-shaped id is not carried out in its result; the
+	// line number identifies it. A project id is not token-guarded.
+	id := st.rec.id()
+	if got.action == ActionReject && st.kind != TypeProject && memory.CheckImportedRef("id", id) != nil {
+		id = ""
+	}
 	result := RecordResult{
 		Type:       st.kind,
-		ID:         st.rec.id(),
+		ID:         id,
 		Line:       st.rec.line,
 		Action:     got.action,
 		Detail:     st.detail,
 		Clamped:    got.clamped,
 		Downgraded: got.downgraded,
-		DroppedRef: got.droppedRef,
+		DroppedRef: droppedRef,
 		DropReason: got.dropReason,
 		Error:      got.err,
 	}
@@ -796,24 +895,26 @@ func (st step) run(ctx context.Context, s *memory.Store, report *ImportReport, o
 
 func safeDetail(label, full, id string) string {
 	if _, ok := secret.Detect(full); ok {
-		return id
+		return memory.GuardedText("id", id)
 	}
 	return label
 }
 
 func labelOrID(r RecordResult, err error) string {
+	id := memory.GuardedToken("id", r.ID)
 	var refused *memory.SecretContentError
 	if errors.As(err, &refused) {
 		if r.ID != "" {
-			return assemble.Token(r.ID)
+			return id
 		}
 		return "(no id)"
 	}
+	detail := memory.GuardedText("detail", r.Detail)
 	switch {
-	case r.Detail != "" && r.ID != "":
-		return fmt.Sprintf("%q (%s)", r.Detail, assemble.Token(r.ID))
+	case detail != "" && r.ID != "":
+		return fmt.Sprintf("%q (%s)", detail, id)
 	case r.ID != "":
-		return assemble.Token(r.ID)
+		return id
 	default:
 		return "(no id)"
 	}

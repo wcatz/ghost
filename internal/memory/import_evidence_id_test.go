@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -50,6 +51,57 @@ func TestImportedEvidenceIDIsJudgedOnDryRunAndApply(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A token-shaped evidence id is a stored primary key like any other id, so the
+// guard refuses it on both the dry run and the apply, names the field and the
+// format, and never repeats the value. An empty evidence id is still allowed:
+// the importer mints one for it.
+func TestImportedEvidenceIDIsTokenGuarded(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	token := "ghp_" + strings.Repeat("a1B2c3D4e5F6", 3) + "AbCd"
+	m := PortableMemory{
+		ID: "evidid0000000000000000000000CA", ProjectID: testProject,
+		Category: "fact", Content: "an ordinary imported fact", Source: "onboarding",
+		Evidence: []PortableEvidence{{ID: token, Kind: "observed"}},
+	}
+	err := CheckImportedMemory(m)
+	if err == nil {
+		t.Fatal("CheckImportedMemory accepted a token-shaped evidence id")
+	}
+	if !errors.Is(err, ErrSecretContent) {
+		t.Fatalf("CheckImportedMemory = %v, want the token guard's refusal", err)
+	}
+	for _, want := range []string{"evidence[0].id", "GitHub personal access token"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal does not contain %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "ghp_") {
+		t.Errorf("refusal echoed the refused evidence id: %v", err)
+	}
+	for _, apply := range []bool{false, true} {
+		created, _, _, err := s.ImportMemory(ctx, m, ImportOptions{Apply: apply})
+		if err == nil {
+			t.Fatalf("apply=%v: ImportMemory accepted a token-shaped evidence id", apply)
+		}
+		if created {
+			t.Fatalf("apply=%v: ImportMemory reported a create for a refused evidence id", apply)
+		}
+		if !errors.Is(err, ErrSecretContent) {
+			t.Errorf("apply=%v: ImportMemory = %v, want the token guard's refusal", apply, err)
+		}
+		if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "ghp_") {
+			t.Errorf("apply=%v: refusal echoed the refused evidence id: %v", apply, err)
+		}
+	}
+	empty := m
+	empty.ID = "evidid0000000000000000000000CB"
+	empty.Evidence = []PortableEvidence{{Kind: "observed"}}
+	if err := CheckImportedMemory(empty); err != nil {
+		t.Errorf("CheckImportedMemory refused an empty evidence id that is minted on import: %v", err)
 	}
 }
 

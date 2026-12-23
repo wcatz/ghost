@@ -372,11 +372,11 @@ func TestParseOpResponseErrorSnippetIsRuneSafe(t *testing.T) {
 }
 
 // TestGroundingRefusalWithholdsTokenShapedStoredIDs: the grounding WARN names
-// the ids the refused merge was given, and every one of them is a stored id —
-// `ghost import` writes an artifact's id verbatim, so an imported one can be
-// token-shaped. The line is a WARN, so it is emitted without a debug switch and
-// on the detached lifecycle path it lands in lifecycle.log; the ids must go
-// through the token guard rather than being joined raw.
+// the ids the refused merge was given, and every one of them is a stored id — an
+// older store, a restored snapshot or a hand edit can hold a token-shaped one.
+// The line is a WARN, so it is emitted without a debug switch and on the
+// detached lifecycle path it lands in lifecycle.log; the ids must go through the
+// token guard rather than being joined raw.
 func TestGroundingRefusalWithholdsTokenShapedStoredIDs(t *testing.T) {
 	// Assembled rather than written out: GitHub push protection matches the PAT
 	// format anywhere in a diff.

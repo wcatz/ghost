@@ -56,15 +56,36 @@ const ArgEchoMaxBytes = 256
 
 // ProjectArg renders a caller's argument — the value a `project_id` or `project`
 func ProjectArg(field, value string) string {
-	refusal := rejectSecret(field, value)
-	if refusal == nil {
-		return fmt.Sprintf("%q", value)
+	return fmt.Sprintf("%q", GuardedText(field, value))
+}
+
+// WithheldLabel is the unquoted placeholder for a value the token guard
+// withholds, and whether it withheld it at all. Length never withholds.
+func WithheldLabel(field, value string) (string, bool) {
+	finding, ok := secret.Detect(value)
+	if !ok {
+		return "", false
 	}
-	var detected *SecretContentError
-	if errors.As(refusal, &detected) {
-		return fmt.Sprintf("%q", "<"+field+" withheld: it holds a "+detected.Format+">")
+	return "<" + field + " withheld: it holds a " + finding.Label + ">", true
+}
+
+// GuardedText is the report form of a stored value that is printed as text,
+// such as a title or a dropped pointer: the value itself, or the placeholder
+// when it is token-shaped.
+func GuardedText(field, value string) string {
+	if label, withheld := WithheldLabel(field, value); withheld {
+		return label
 	}
-	return fmt.Sprintf("%q", "<"+field+" withheld: it holds a credential>")
+	return value
+}
+
+// GuardedToken is GuardedText for a stored id: an ordinary one renders through
+// SafeToken and a token-shaped one as the quoted placeholder.
+func GuardedToken(field, value string) string {
+	if placeholder, withheld := TokenGuardPlaceholder(field, value); withheld {
+		return placeholder
+	}
+	return SafeToken(value)
 }
 
 // RefusalArg is ProjectArg for a sentence that REFUSES an argument, and it adds

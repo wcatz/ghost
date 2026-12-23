@@ -170,6 +170,32 @@ func (s *Store) PortableProjects(ctx context.Context) ([]PortableProject, error)
 	return out, rows.Err()
 }
 
+// PortableRowID returns the rowid of one record, so a report that withholds an
+// id can still say which row it means. table is one of the four record tables.
+func (s *Store) PortableRowID(ctx context.Context, table, id string) (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var row *sql.Row
+	switch table {
+	case "projects":
+		row = s.db.QueryRowContext(ctx, `SELECT rowid FROM projects WHERE id = ?`, id)
+	case "memories":
+		row = s.db.QueryRowContext(ctx, `SELECT rowid FROM memories WHERE id = ?`, id)
+	case "tasks":
+		row = s.db.QueryRowContext(ctx, `SELECT rowid FROM tasks WHERE id = ?`, id)
+	case "decisions":
+		row = s.db.QueryRowContext(ctx, `SELECT rowid FROM decisions WHERE id = ?`, id)
+	default:
+		return 0, fmt.Errorf("portable rowid: unknown table %q", table)
+	}
+	var rowid int64
+	if err := row.Scan(&rowid); err != nil {
+		return 0, fmt.Errorf("portable rowid in %s: %w", table, err)
+	}
+	return rowid, nil
+}
+
 func (s *Store) PortableMemories(ctx context.Context, projectIDs []string) ([]PortableMemory, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

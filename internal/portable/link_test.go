@@ -239,57 +239,35 @@ func TestAnExportLeftOutEdgeWithholdsATokenShapedTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("export: %v", err)
 	}
-	var lines []SkippedRecord
+	if stats.Links != 0 || stats.LinksLeftOut != 1 {
+		t.Fatalf("stats=%+v, want the edge counted as left out", stats)
+	}
+	// The memory holding the token-shaped id is left out itself, so its edge
+	// gets no report line that could print the target.
 	for _, sk := range stats.Skipped {
 		if sk.Type == TypeLink {
-			lines = append(lines, sk)
+			t.Fatalf("skipped=%+v, want no link line", stats.Skipped)
+		}
+		if strings.Contains(sk.Detail+sk.Reason, target) {
+			t.Fatalf("the export report echoed the token-shaped target: %+v", sk)
 		}
 	}
-	if len(lines) != 1 || lines[0].ID != source {
-		t.Fatalf("skipped=%+v, want one link left out under %q", stats.Skipped, source)
-	}
-	if lines[0].Detail != source {
-		t.Fatalf("link Detail = %q, want the record id %q", lines[0].Detail, source)
-	}
-	if strings.Contains(lines[0].Detail+lines[0].Reason, target) {
-		t.Fatalf("the export report echoed the token-shaped target: %+v", lines[0])
+	if strings.Contains(buf.String(), target) {
+		t.Fatalf("the artifact carries the token-shaped target:\n%s", buf.String())
 	}
 }
 
-// The fallback label is printed as it stands by the export report, so the record
-// id it falls back to has to be rendered: a format rune in a stored id would
-// otherwise reorder the line that names it.
+// The fallback label is printed as it stands by the reports, so the record id
+// it falls back to has to be rendered: a format rune in a stored id would
+// otherwise reorder the line that names it. An export leaves out a memory with
+// a token-shaped id and only counts its edges, so this calls linkDetail
+// directly.
 func TestAnExportLeftOutEdgeRendersTheFallbackID(t *testing.T) {
-	ctx := context.Background()
-	db, src := newTestStoreWithDB(t)
-	_ = src.EnsureProject(ctx, "p1", "/src/p1", "one")
-	source := "source\u202eid"
 	// Assembled for the reason credentialInArtifact gives.
 	target := "ghp_" + strings.Repeat("a", 36)
-	for _, id := range []string{source, target} {
-		if _, err := db.Exec(`INSERT INTO memories (id, project_id, category, content, source) VALUES (?, 'p1', 'fact', 'an answer', 'mcp')`, id); err != nil {
-			t.Fatalf("plant a memory: %v", err)
-		}
-	}
-	if _, err := db.Exec(`INSERT INTO memory_links (source_id, target_id, relation, strength, source, created_at) VALUES (?, ?, 'supersedes', 4.2, 'llm', '2026-01-01 00:00:00')`, source, target); err != nil {
-		t.Fatalf("plant the edge: %v", err)
-	}
-	var buf bytes.Buffer
-	stats, err := Export(ctx, src, &buf, "")
-	if err != nil {
-		t.Fatalf("export: %v", err)
-	}
-	var lines []SkippedRecord
-	for _, sk := range stats.Skipped {
-		if sk.Type == TypeLink {
-			lines = append(lines, sk)
-		}
-	}
-	if len(lines) != 1 || lines[0].ID != source {
-		t.Fatalf("skipped=%+v, want one link left out under %q", stats.Skipped, source)
-	}
-	if want := `"source\u202eid"`; lines[0].Detail != want {
-		t.Fatalf("link Detail = %+q, want the rendered record id %s", lines[0].Detail, want)
+	got := linkDetail(&memory.PortableLink{SourceID: "source\u202eid", TargetID: target, Relation: "supersedes"})
+	if want := `"source\u202eid"`; got != want {
+		t.Fatalf("linkDetail = %+q, want the rendered record id %s", got, want)
 	}
 }
 

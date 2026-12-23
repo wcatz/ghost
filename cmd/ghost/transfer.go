@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wcatz/ghost/internal/assemble"
 	"github.com/wcatz/ghost/internal/mcpserver"
 	"github.com/wcatz/ghost/internal/memory"
 	"github.com/wcatz/ghost/internal/portable"
@@ -570,7 +569,7 @@ func runExportCore(ctx context.Context, store *memory.Store, summary, warn io.Wr
 		if err := printExportSummary(summary, "-", stats); err != nil {
 			return err
 		}
-		return reportSkippedRecords(warn, stats.Skipped)
+		return reportExportLosses(warn, stats)
 	}
 	if _, err := os.Lstat(dest); err == nil {
 		return fmt.Errorf("refusing to overwrite an existing file: %s", dest)
@@ -603,7 +602,36 @@ func runExportCore(ctx context.Context, store *memory.Store, summary, warn io.Wr
 	if err := printExportSummary(summary, dest, stats); err != nil {
 		return err
 	}
-	return reportSkippedRecords(warn, stats.Skipped)
+	return reportExportLosses(warn, stats)
+}
+
+// reportExportLosses reports everything the artifact holds less of than the
+// store does, and returns an error if there was any.
+func reportExportLosses(out io.Writer, stats portable.Stats) error {
+	clearedErr := reportClearedRefs(out, stats.Cleared)
+	if err := reportSkippedRecords(out, stats.Skipped); err != nil {
+		return err
+	}
+	return clearedErr
+}
+
+// reportClearedRefs names each pointer the artifact was written without. A
+// non-empty list is an error: the artifact says less than the store does.
+func reportClearedRefs(out io.Writer, cleared []portable.ClearedRef) error {
+	if len(cleared) == 0 {
+		return nil
+	}
+	for _, c := range cleared {
+		if _, err := fmt.Fprintf(out, "  ! cleared: %s %s %s — it is credential-shaped, so the artifact carries the record without it\n",
+			c.Type, memory.GuardedToken("id", c.ID), c.Field); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintln(out, "  A cleared pointer stays in the store; no tool edits a task's blocked_by, and a decision's superseded_by changes only when ghost_decision_record supersedes that row (refused while the row is marked superseded and its successor is live)."); err != nil {
+		return err
+	}
+	return fmt.Errorf("%s cleared in this artifact because it is credential-shaped — named above",
+		pluralCount(len(cleared), "pointer was", "pointers were"))
 }
 
 var repairableKinds = map[string]bool{
@@ -621,11 +649,23 @@ func reportSkippedRecords(out io.Writer, skipped []portable.SkippedRecord) error
 	if len(skipped) == 0 {
 		return nil
 	}
-	var hasRepairable, hasUnrepairable, hasSecret, hasScope, hasScopeChar, hasOrphan, hasValidity, hasEvidence, hasLink bool
+	var hasRepairable, hasUnrepairable, hasSecret, hasScope, hasScopeChar, hasOrphan, hasValidity, hasEvidence, hasLink, hasWithheldID bool
 	for _, sk := range skipped {
-		label := assemble.Token(sk.ID)
+		idLabel := memory.GuardedToken("id", sk.ID)
+		if _, withheld := memory.WithheldLabel("id", sk.ID); withheld {
+			hasWithheldID = true
+		}
+		label := idLabel
 		if sk.Type == portable.TypeLink && sk.Detail != "" {
-			label = sk.Detail + " (" + assemble.Token(sk.ID) + ")"
+			detail := sk.Detail
+			if placeholder, withheld := memory.TokenGuardPlaceholder("target id", detail); withheld {
+				detail = placeholder
+				hasWithheldID = true
+			}
+			label = detail + " (" + idLabel + ")"
+		}
+		if sk.RowID != 0 {
+			label += fmt.Sprintf(" (rowid %d in %s)", sk.RowID, sk.Table)
 		}
 		if _, err := fmt.Fprintf(out, "  ! left out: %s %s — %s\n", sk.Type, label, sk.Reason); err != nil {
 			return err
@@ -666,6 +706,11 @@ func reportSkippedRecords(out io.Writer, skipped []portable.SkippedRecord) error
 			return err
 		}
 		if err := printSecretFixes(out); err != nil {
+			return err
+		}
+	}
+	if hasWithheldID {
+		if _, err := fmt.Fprintln(out, "  An id left out above is withheld because it is credential-shaped, so this report never repeats the value. The `!` line of a memory, task, decision or project with a withheld id gives its rowid and table; to see that row without printing its id, list its table by record type: `SELECT rowid, created_at FROM memories` (or `tasks`, `decisions`); for a project, `SELECT rowid, created_at FROM projects`. A memory and a project can be deleted on their own: a memory through `ghost_memory_delete`, which takes the id this report withholds, and a project through `ghost project delete <name>`, where it has a name, which needs no id and deletes every row under the project with it. A task or a decision cannot be deleted on its own. Any other change to a row found by its rowid is a direct database edit."); err != nil {
 			return err
 		}
 	}
@@ -754,7 +799,7 @@ var secretFieldFixers = map[string]string{
 var secretUnfixableRoutes = []string{
 	"a memory's agent and session_id — the memory update overwrites both with the EDITING SESSION's identity, because a caller must not be able to name its own author, so it cannot clear a value a pre-#656 row already holds; edit the row's agent and session_id in the database directly",
 
-	"a memory's evidence agent, session_id and source_ref — no tool writes an evidence row; they are appended by a save, an import and a reflect, and the only surface that reaches one is `ghost history purge <memory-id>`, which erases the memory's whole recorded history rather than editing a field",
+	"a memory's evidence id, agent, session_id and source_ref — no tool writes an evidence row; they are appended by a save, an import and a reflect, and the only surface that reaches one is `ghost history purge <memory-id>`, which erases the memory's whole recorded history rather than editing a field",
 
 	"a memory's scope keys and values (scope_key and scope) — written when the memory is saved; `ghost_memory_update` takes no scope, so the only routes are to delete the memory with ghost_memory_delete and save it again with a clean scope, or to edit the row's scope in the database directly",
 
@@ -764,6 +809,10 @@ var secretUnfixableRoutes = []string{
 
 	"a project's path — `ghost project bind <project-id> <checkout-directory>` rewrites it, and note that `ghost project delete` is NOT the fix here: it cascades away every memory in the project",
 	"a project's name — nothing rewrites it; a project is created, bound, merged or deleted, never renamed, so the only route is the database directly",
+
+	// A record's id. It is the primary key, so no tool re-keys it: links,
+	// history and every history read are attached to the id this store holds.
+	"a record's id — Ghost cannot re-key a row, because links, history and every history read are attached to the id this store holds, so a memory can be deleted with ghost_memory_delete and saved again under a new id, and a task's or decision's id can only be changed in the database directly",
 }
 
 func editableBy(tool, field string) bool {
@@ -845,6 +894,9 @@ func printExportSummary(out io.Writer, path string, stats portable.Stats) error 
 	if len(stats.Skipped) > 0 {
 		headline += fmt.Sprintf(" — %s left out, see below", countLabel(len(stats.Skipped)))
 	}
+	if len(stats.Cleared) > 0 {
+		headline += fmt.Sprintf(" — %s cleared, see below", pluralCount(len(stats.Cleared), "pointer", "pointers"))
+	}
 	if _, err := fmt.Fprintln(out, headline); err != nil {
 		return err
 	}
@@ -858,11 +910,16 @@ func printExportSummary(out io.Writer, path string, stats portable.Stats) error 
 }
 
 func printRecordLine(out io.Writer, r portable.RecordResult) error {
-	detail := r.Detail
-	id := assemble.Token(r.ID)
+	detail := memory.GuardedText("detail", r.Detail)
+	id := memory.GuardedToken("id", r.ID)
 	var refused *memory.SecretContentError
-	if errors.As(r.Error, &refused) {
-		detail = id
+	// A parse-time reject has no id, so its own detail is the only description.
+	if errors.As(r.Error, &refused) && r.ID != "" {
+		if label, withheld := memory.WithheldLabel("id", r.ID); withheld {
+			detail = label
+		} else {
+			detail = id
+		}
 	}
 	isCreate := r.Action == portable.ActionCreate
 	isMemory := r.Type == portable.TypeMemory
@@ -875,8 +932,8 @@ func printRecordLine(out io.Writer, r portable.RecordResult) error {
 	if isCreate && isMemory && !r.Downgraded && len(r.Clamped) == 0 {
 		detail = strings.TrimSpace(detail) + " (provenance kept as exported)"
 	}
-	switch {
-	case detail == "":
+	switch detail {
+	case "":
 		detail = id
 	default:
 		if r.ID != "" {
@@ -896,8 +953,10 @@ func printRecordLine(out io.Writer, r portable.RecordResult) error {
 			why = "not in this artifact or this store"
 		case portable.DropCycle:
 			why = "part of a cycle"
+		case portable.DropTokenShaped:
+			why = "token-shaped, so not restored from this store"
 		}
-		detail += fmt.Sprintf(" (%s %s dropped: %s)", field, assemble.Token(r.DroppedRef), why)
+		detail += fmt.Sprintf(" (%s %s dropped: %s)", field, memory.GuardedToken(field, r.DroppedRef), why)
 	}
 	_, err := fmt.Fprintf(out, "  %-7s %-9s line %d  %s\n", r.Action, r.Type+":", r.Line, detail)
 	return err

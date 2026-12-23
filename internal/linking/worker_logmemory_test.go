@@ -89,9 +89,9 @@ func (s scriptedLinkStoreMem) MarkLinkScanned(context.Context, string, []float32
 // the linking worker writes with a memory id: the get embedding debug line, the
 // no usable vector debug line, the get source scope debug line, the source
 // memory disappeared debug line, the search debug line, the create link debug
-// line, and the mark scanned error line. A stored memory id is not token-checked
-// on import, so an imported artifact can carry a token-shaped one, and these
-// lines reach the MCP client's stderr.
+// line, and the mark scanned error line. An older store, a restored snapshot or a
+// hand edit can hold a token-shaped memory id, and these lines reach the MCP
+// client's stderr.
 //
 // Each case asserts both halves: the token-shaped id never appears, and an
 // ordinary id still does, so a renderer that withheld everything fails the

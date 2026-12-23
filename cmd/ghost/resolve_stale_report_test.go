@@ -160,9 +160,68 @@ func TestResolveStaleReportText_GuardsStoredIDs(t *testing.T) {
 		if !strings.Contains(out, "newer row "+shortID(forged)+" mentions v1.3.0") {
 			t.Fatalf("%s: missing guarded hint:\n%q", project, out)
 		}
-		if !strings.Contains(out, "1 id(s) cannot be written one per line") {
+		if !strings.Contains(out, "1 id(s) are token-shaped or cannot be written one per line") {
 			t.Fatalf("%s: the skipped id is not reported:\n%q", project, out)
 		}
+	}
+}
+
+func TestResolveStaleReportText_SaysTokenShapedIDIsLeftOut(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a1B2c3D4e5F6", 3) + "AbCd"
+	res := resolve.StaleReport{
+		ProjectID: "p",
+		OlderThan: 14 * 24 * time.Hour,
+		Candidates: []resolve.StaleCandidate{{
+			Memory:    memory.Memory{ID: token, Category: "fact", Content: "not pushed", CreatedAt: "2026-01-01 00:00:00"},
+			Heuristic: resolve.HeuristicNotPushed,
+		}},
+	}
+	for _, project := range []string{"p", memory.GlobalProjectID} {
+		out := resolveStaleReportText(project, project, res)
+		want := "1 id(s) are token-shaped or cannot be written one per line; --out leaves them out."
+		if !strings.Contains(out, want) {
+			t.Fatalf("%s: missing %q:\n%s", project, want, out)
+		}
+		assertStaleReportWithholds(t, project, out, token)
+	}
+}
+
+// The hint names a second stored id, which needs the same guard as the
+// candidate's own.
+func TestResolveStaleReportText_WithholdsTokenShapedNewerID(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a1B2c3D4e5F6", 3) + "AbCd"
+	res := resolve.StaleReport{
+		ProjectID: "p",
+		OlderThan: 14 * 24 * time.Hour,
+		Candidates: []resolve.StaleCandidate{{
+			Memory:       memory.Memory{ID: "aaaaaaaa11111111", Category: "fact", Content: "not pushed", CreatedAt: "2026-01-01 00:00:00"},
+			Heuristic:    resolve.HeuristicNotPushed,
+			NewerID:      token,
+			NewerVersion: "v1.3.0",
+		}},
+	}
+	for _, project := range []string{"p", memory.GlobalProjectID} {
+		out := resolveStaleReportText(project, project, res)
+		assertStaleReportWithholds(t, project, out, token)
+	}
+}
+
+// assertStaleReportWithholds fails if out holds token or the eight-character
+// prefix the short id form would print, or lacks the placeholder for it.
+func assertStaleReportWithholds(t *testing.T, project, out, token string) {
+	t.Helper()
+	if strings.Contains(out, token) {
+		t.Errorf("%s: the whole token-shaped id reached the report:\n%s", project, out)
+	}
+	if strings.Contains(out, token[:8]) {
+		t.Errorf("%s: a prefix of the token-shaped id reached the report:\n%s", project, out)
+	}
+	placeholder, withheld := memory.TokenGuardPlaceholder("id", token)
+	if !withheld {
+		t.Fatalf("the fixture is not token-shaped")
+	}
+	if !strings.Contains(out, placeholder) {
+		t.Errorf("%s: missing placeholder %s:\n%s", project, placeholder, out)
 	}
 }
 

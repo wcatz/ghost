@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -117,6 +119,11 @@ func TestTheImportRecordLineNamesADroppedPointer(t *testing.T) {
 				Detail: "kept", DroppedRef: "dx9", DropReason: portable.DropAbsent},
 			want: "  create  decision: line 3  \"kept\" (da1) (superseded_by dx9 dropped: not in this artifact or this store)\n",
 		},
+		"task whose pointer is token-shaped": {
+			r: portable.RecordResult{Type: portable.TypeTask, ID: "ta1", Line: 3, Action: portable.ActionCreate,
+				Detail: "blocked", DroppedRef: "tx9", DropReason: portable.DropTokenShaped},
+			want: "  create  task:     line 3  \"blocked\" (ta1) (blocked_by tx9 dropped: token-shaped, so not restored from this store)\n",
+		},
 		"task in a cycle": {
 			r: portable.RecordResult{Type: portable.TypeTask, ID: "tc1", Line: 3, Action: portable.ActionCreate,
 				Detail: "blocked", DroppedRef: "tc2", DropReason: portable.DropCycle},
@@ -139,7 +146,7 @@ func TestTheImportRecordLineNamesADroppedPointer(t *testing.T) {
 		})
 	}
 
-	for _, reason := range []portable.DropReason{portable.DropRejected, portable.DropAbsent, portable.DropCycle} {
+	for _, reason := range []portable.DropReason{portable.DropRejected, portable.DropAbsent, portable.DropCycle, portable.DropTokenShaped} {
 		var buf bytes.Buffer
 		if err := printRecordLine(&buf, portable.RecordResult{Type: portable.TypeTask, ID: "tb2", Line: 4,
 			Action: portable.ActionCreate, Detail: "blocked", DroppedRef: "AAAA\n- forged", DropReason: reason}); err != nil {
@@ -148,6 +155,103 @@ func TestTheImportRecordLineNamesADroppedPointer(t *testing.T) {
 		if out := buf.String(); strings.Count(out, "\n") != 1 {
 			t.Errorf("reason %d: a hostile dropped id broke the record line:\n%q", reason, out)
 		}
+	}
+}
+
+// TestTheImportRecordLineWithholdsTokenShapedIDs: the per-record line is the
+// CLI half of the token guard. A task or decision id, a detail, and a dropped
+// back-pointer are all printed by this line, and a token-shaped value in any of
+// them is withheld behind the guard's placeholder, with the field and format
+// named and the value absent.
+func TestTheImportRecordLineWithholdsTokenShapedIDs(t *testing.T) {
+	token := importCredential()
+	for name, r := range map[string]portable.RecordResult{
+		"a token-shaped task id": {
+			Type: portable.TypeTask, ID: token, Line: 3, Action: portable.ActionReject,
+			Detail: "task id this build will not store", Error: context.Canceled,
+		},
+		"a token-shaped decision id with no detail": {
+			Type: portable.TypeDecision, ID: token, Line: 4, Action: portable.ActionReject,
+			Error: context.Canceled,
+		},
+		"a token-shaped detail": {
+			Type: portable.TypeMemory, ID: "m1", Line: 5, Action: portable.ActionCreate,
+			Detail: "rotate " + token,
+		},
+		"a token-shaped credential refusal": {
+			Type: portable.TypeTask, ID: token, Line: 6, Action: portable.ActionReject,
+			Detail: "rotate it",
+			Error:  &memory.SecretContentError{Field: "title", Format: "GitHub personal access token"},
+		},
+		"a token-shaped dropped blocked_by": {
+			Type: portable.TypeTask, ID: "t1", Line: 7, Action: portable.ActionCreate,
+			Detail: "blocked", DroppedRef: token, DropReason: portable.DropAbsent,
+		},
+		"a token-shaped dropped superseded_by": {
+			Type: portable.TypeDecision, ID: "d1", Line: 8, Action: portable.ActionCreate,
+			Detail: "kept", DroppedRef: token, DropReason: portable.DropCycle,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := printRecordLine(&buf, r); err != nil {
+				t.Fatalf("printRecordLine: %v", err)
+			}
+			out := buf.String()
+			if strings.Contains(out, token) || strings.Contains(out, "ghp_") {
+				t.Errorf("printRecordLine echoed the token-shaped value:\n%s", out)
+			}
+			if strings.Count(out, "\n") != 1 {
+				t.Errorf("the token-shaped record broke the one-line shape:\n%q", out)
+			}
+			if !strings.Contains(out, "withheld") {
+				t.Errorf("the record line does not say the value was withheld:\n%s", out)
+			}
+			if r.ID != "" && strings.Contains(r.ID, token) && !strings.Contains(out, "line "+strconv.Itoa(r.Line)) {
+				t.Errorf("the record line lost its line number:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestAnImportReportNeverEchoesTokenShapedTaskOrDecisionIDs drives the real
+// report on an artifact holding token-shaped task, decision and pointer ids, in
+// both a dry run and an apply. The rejected records still land as lines with
+// their line numbers, and no part of the printed report carries the token.
+func TestAnImportReportNeverEchoesTokenShapedTaskOrDecisionIDs(t *testing.T) {
+	token := importCredential()
+	body := `{"type":"header","schema_version":2}` + "\n" +
+		`{"type":"project","project":{"id":"p1","path":"/src/p1","name":"one"}}` + "\n" +
+		`{"type":"task","task":{"id":"` + token + `","project_id":"p1","title":"planted","status":"pending","priority":2}}` + "\n" +
+		`{"type":"decision","decision":{"id":"` + token + `","project_id":"p1","title":"planted","decision":"d","rationale":"r","status":"active"}}` + "\n" +
+		`{"type":"task","task":{"id":"t-ok","project_id":"p1","title":"blocked","status":"blocked","priority":2,"blocked_by":"` + token + `"}}` + "\n" +
+		`{"type":"decision","decision":{"id":"d-ok","project_id":"p1","title":"superseded","decision":"d","rationale":"r","status":"superseded","superseded_by":"` + token + `"}}` + "\n"
+	for _, apply := range []bool{false, true} {
+		t.Run(fmt.Sprintf("apply=%v", apply), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "artifact.jsonl")
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatalf("write artifact: %v", err)
+			}
+			var out strings.Builder
+			err := runImportCore(context.Background(), transferTestStore(t), path, portable.ImportOptions{Apply: apply}, &out)
+			report := out.String() + fmtErr(err)
+			if strings.Contains(report, token) || strings.Contains(report, "ghp_") {
+				t.Errorf("the import report echoed the token-shaped id:\n%s", report)
+			}
+			if err == nil {
+				t.Error("an import with rejected records exited 0")
+			}
+			for _, want := range []string{
+				`line 3  "planted"`,
+				`line 4  "planted"`,
+				"t-ok", "d-ok", "withheld",
+				"that task was rejected", "that decision was rejected",
+			} {
+				if !strings.Contains(report, want) {
+					t.Errorf("the import report is missing %q:\n%s", want, report)
+				}
+			}
+		})
 	}
 }
 
