@@ -149,7 +149,7 @@ type unreadable struct {
 	line   int
 	result RecordResult
 	err    error
-	// refusedID is the id of a task or decision refused for that id, kept so a
+	// refusedID is the id of a task or decision refused for its id's shape, kept so a
 	// pointer at it reports a rejected record. Nothing prints this field; a
 	// pointer naming it is reported like any dropped pointer, withheld only when
 	// token-shaped.
@@ -488,7 +488,7 @@ func planRecords(recs []parsedRecord, unread []unreadable, s *memory.Store, ctx 
 				return outcome{action: actionFor(created)}
 			}})
 	}
-	// A record refused for its id never reaches recs, so the ordering below
+	// A record refused for its id's shape never reaches recs, so the ordering below
 	// reads a pointer at it as naming nothing. The artifact does hold it.
 	refusedTasks := map[string]bool{}
 	refusedDecisions := map[string]bool{}

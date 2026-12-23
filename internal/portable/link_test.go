@@ -259,8 +259,10 @@ func TestAnExportLeftOutEdgeWithholdsATokenShapedTarget(t *testing.T) {
 
 // The fallback label is printed as it stands by the reports, so the record id
 // it falls back to has to be rendered: a format rune in a stored id would
-// otherwise reorder the line that names it.
-func TestLinkDetailRendersTheFallbackID(t *testing.T) {
+// otherwise reorder the line that names it. An export leaves out a memory with
+// a token-shaped id and only counts its edges, so this calls linkDetail
+// directly.
+func TestAnExportLeftOutEdgeRendersTheFallbackID(t *testing.T) {
 	// Assembled for the reason credentialInArtifact gives.
 	target := "ghp_" + strings.Repeat("a", 36)
 	got := linkDetail(&memory.PortableLink{SourceID: "source\u202eid", TargetID: target, Relation: "supersedes"})
