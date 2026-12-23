@@ -34,6 +34,7 @@ func TestTheSessionStartBlockQuotesEveryFieldItPrints(t *testing.T) {
 		[][4]string{{hostileID, "active", taskPayload, taskDescPayload}},
 		[][4]string{{hostileID, titlePayload, decisionPayload, "active"}},
 		0, nil, shownOnly(1, 0),
+		"",
 	)
 
 	// The fixture, asserted first: a block that dropped a section would pass the

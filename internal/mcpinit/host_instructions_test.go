@@ -299,7 +299,7 @@ func TestSessionBlockCoveredAtTheCensusCapDoesNotClaimEveryCandidate(t *testing.
 			now := time.Now().UTC()
 			projectID, project, memories, globals, learned, tasks, decisions, count, tally :=
 				loadSessionContextFrom(dbPath, canonical, mustHookConfig(t), func() time.Time { return now }, "", covered, "")
-			block := formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, count, globals, tally)
+			block := formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, count, globals, tally, canonical)
 			if tc.globalRow != strings.Contains(block, "prefer tabs in makefiles") {
 				t.Fatalf("global row presence wrong:\n%s", block)
 			}

@@ -100,7 +100,7 @@ func alertBudgetBlock(t *testing.T, dbPath, projectPath string) string {
 	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	projectID, project, memories, globals, learned, tasks, decisions, interactionCount, tally :=
 		loadSessionContextFrom(dbPath, projectPath, cfg, func() time.Time { return now }, "", nil, "")
-	return formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally)
+	return formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally, "")
 }
 
 // TestSessionStart_AlertAndBlockStayUnderTheHostLimit is the issue's

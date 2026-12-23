@@ -93,6 +93,7 @@ func TestSessionContextDoesNotClaimReflectionGlobalsAreYours(t *testing.T) {
 			out := formatSessionContext(
 				"p1", "ghost", nil, nil, "", nil, nil, 1,
 				tc.globals, shownOnly(0, len(tc.globals)),
+				"",
 			)
 
 			const claim = "the user's own saved cross-project preferences"

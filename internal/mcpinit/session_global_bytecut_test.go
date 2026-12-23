@@ -19,7 +19,7 @@ func TestGlobalHeadingKeptWhenEveryGlobalRowIsByteCut(t *testing.T) {
 		globals: assemble.BucketTally{Shown: 0, RankedOut: 8, ByteCut: 8},
 	}
 
-	block := formatSessionContext("p1", project, nil, nil, learned, tasks, decisions, 1, nil, tally)
+	block := formatSessionContext("p1", project, nil, nil, learned, tasks, decisions, 1, nil, tally, "")
 
 	if !strings.Contains(block, "**Global (applies to all projects):**") {
 		t.Fatalf("global heading must be kept when every global row is byte-cut; got:\n%s", block)
@@ -41,7 +41,7 @@ func TestGlobalHeadingKeptWhenEveryGlobalRowIsByteCut(t *testing.T) {
 		project: assemble.BucketTally{Shown: 2, RankedOut: 10},
 		globals: assemble.BucketTally{Shown: 0},
 	}
-	plain := formatSessionContext("p1", project, nil, nil, learned, tasks, decisions, 1, nil, emptyTally)
+	plain := formatSessionContext("p1", project, nil, nil, learned, tasks, decisions, 1, nil, emptyTally, "")
 	if strings.Contains(plain, "**Global (applies to all projects):**") {
 		t.Fatalf("global heading must not appear when no globals and no ByteCut; got:\n%s", plain)
 	}
