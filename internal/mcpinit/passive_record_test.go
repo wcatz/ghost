@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wcatz/ghost/internal/config"
 	"github.com/wcatz/ghost/internal/memory"
@@ -240,6 +241,50 @@ func TestSessionStartRecordsTheCallItRendered(t *testing.T) {
 		if kept[i] != id {
 			t.Errorf("kept[%d] = %q, want %q — the kept ids are the rendered ones, in order", i, kept[i], id)
 		}
+	}
+}
+
+// TestASessionStartInAnUnmatchedDirectoryRecordsTheGlobalsItRendered covers the
+// no-project branch of loadSessionContextFrom: the block still renders cross-project
+// rows, so the call it served belongs in the same audit denominator as a resolved
+// session start.
+func TestASessionStartInAnUnmatchedDirectoryRecordsTheGlobalsItRendered(t *testing.T) {
+	_, dbPath := sessionRecordFixture(t)
+	unmatched := filepath.Join(t.TempDir(), "rec-unmatched")
+	if err := os.MkdirAll(unmatched, 0o755); err != nil {
+		t.Fatalf("mkdir unmatched: %v", err)
+	}
+
+	projectID, _, memories, globals, _, _, _, _, _ := loadSessionContextFrom(
+		dbPath, unmatched, config.LoadForHook(), func() time.Time { return time.Now() }, "s-2228", nil, "",
+	)
+	if projectID != "" {
+		t.Fatalf("project = %q, want empty: the fixture directory resolved to a project, so the unmatched branch is not exercised", projectID)
+	}
+	if len(memories) != 0 || len(globals) != 1 {
+		t.Fatalf("the block rendered %d project and %d global rows, want 0 and 1", len(memories), len(globals))
+	}
+
+	calls := recordedCalls(t, dbPath)
+	if len(calls) != 1 {
+		t.Fatalf("an unmatched session start that rendered %d global row(s) recorded %d calls, want exactly 1", len(globals), len(calls))
+	}
+	rec := calls[0]
+	if rec.source != "session_start" {
+		t.Errorf("source = %q, want session_start", rec.source)
+	}
+	if rec.projectID != memory.GlobalProjectID {
+		t.Errorf("project_id = %q, want %q: the read named the global bucket", rec.projectID, memory.GlobalProjectID)
+	}
+	if rec.sessionID != "s-2228" {
+		t.Errorf("session_id = %q, want s-2228", rec.sessionID)
+	}
+	if rec.queryHash != "" {
+		t.Errorf("query_hash = %q, want empty for a session start", rec.queryHash)
+	}
+	kept := keptIDs(t, rec.verdicts)
+	if len(kept) != 1 || kept[0] != globals[0].ID {
+		t.Errorf("record kept %v, want [%s]", kept, globals[0].ID)
 	}
 }
 

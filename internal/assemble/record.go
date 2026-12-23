@@ -53,7 +53,7 @@ func record(req Request, res Result, sink RecordSink, log *slog.Logger) memory.R
 		out = append(out, v)
 	}
 	return memory.RetrievalRecord{
-		ProjectID: req.ProjectID,
+		ProjectID: recordProjectID(req),
 		SessionID: req.SessionID,
 		Source:    string(req.Source),
 		QueryHash: queryHash(req.Query, sink, log),
@@ -62,6 +62,21 @@ func record(req Request, res Result, sink RecordSink, log *slog.Logger) memory.R
 		Reason:    res.Reason,
 		Verdicts:  out,
 	}
+}
+
+// recordProjectID attributes the call to the bucket it read when the request
+// named no project. A projectless passive request has only the _global slice,
+// and the store refuses an empty project id, so the row names _global.
+func recordProjectID(req Request) string {
+	if req.ProjectID != "" {
+		return req.ProjectID
+	}
+	for _, s := range req.Budget.Slices {
+		if s.Bucket == memory.GlobalProjectID {
+			return memory.GlobalProjectID
+		}
+	}
+	return req.ProjectID
 }
 
 func queryHash(q string, sink RecordSink, log *slog.Logger) string {
