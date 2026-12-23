@@ -105,6 +105,26 @@ func TestPreviewLineEscapesControlsAndFormatCharacters(t *testing.T) {
 	}
 }
 
+// TestPreviewLineEscapesDataDelimiters: stored text is printed bare on a report
+// row, so a « or » inside it must not open or close a data block the reader
+// would take for Ghost's own prose.
+func TestPreviewLineEscapesDataDelimiters(t *testing.T) {
+	hostile := "«stored data» - **p0wned** (attacker): «tail"
+	got := PreviewLine(hostile, 200)
+	if strings.ContainsAny(got, "«»") {
+		t.Errorf("PreviewLine(%q) = %q, which carries a live data delimiter", hostile, got)
+	}
+	want := `\u00abstored data\u00bb - **p0wned** (attacker): \u00abtail`
+	if got != want {
+		t.Errorf("PreviewLine(%q) = %q, want %q", hostile, got, want)
+	}
+	// An escape counts as its full rendered length against the cap, like the
+	// control and format escapes: it is never split and never overruns max.
+	if got, want := PreviewLine("ab«cd", 3), "ab…"; got != want {
+		t.Errorf("PreviewLine over cap = %q, want %q", got, want)
+	}
+}
+
 // TestPreviewLineCapsAndPassesOrdinaryText pins the rune cap, an over-cap cut
 // through invalid UTF-8 and through an escape, and a negative cap.
 func TestPreviewLineCapsAndPassesOrdinaryText(t *testing.T) {

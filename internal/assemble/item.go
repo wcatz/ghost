@@ -345,7 +345,8 @@ func isLineEndingOrControl(r rune) bool {
 
 // PreviewLine returns the first line of stored text, capped at max runes with an
 // ellipsis, for the places that name a record by a glimpse of its content rather
-// than by printing all of it.
+// than by printing all of it. It escapes controls, format runes and the «» data
+// delimiters so a preview printed bare cannot forge a data block.
 func PreviewLine(s string, max int) string {
 	if i := strings.IndexFunc(s, isLineBreak); i >= 0 {
 		s = s[:i]
@@ -375,7 +376,7 @@ func PreviewLine(s string, max int) string {
 		}
 
 		var rendered string
-		if isEscapedControl(r) {
+		if isEscapedControl(r) || r == '«' || r == '»' {
 			q := strconv.QuoteRuneToASCII(r)
 			rendered = q[1 : len(q)-1] // strip surrounding quotes
 		} else {

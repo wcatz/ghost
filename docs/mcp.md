@@ -372,7 +372,9 @@ tabs and a tab starts no sequence.
 
 The same escaping applies to the single-line previews printed by
 `ghost_resolve_mark`, `ghost_resolve`, `ghost_link_withdraw`, `ghost_health`
-and the CLI listings (`ghost reflect`). These previews are
+and the CLI listings (`ghost reflect`). A stored `«` or `»` in a preview prints
+as `\u00ab` or `\u00bb`, the way a label does, so a preview printed bare cannot
+open or close a data block the reader attributes to Ghost. These previews are
 bounded by their column width (70, 80, 60 or 120 runes) in their **rendered**
 form: an escape sequence such as `\x1b` or `\u202e` counts as its full length,
 so a preview is at most max runes plus the ellipsis when the text was cut.
@@ -574,8 +576,9 @@ is for:
 content, capped at 70 characters. That is not delimited — it is a preview, and
 labelling it as data would misrepresent what it is — but it is cut at the first
 line break of any kind, the same `isLineBreak` set the content fold and the label
-escape use (LF, VT, FF, CR, FS/GS/RS, NEL, LS, PS), so a memory's content cannot
-forge a line there either. The CR half is not pedantry: a lone carriage return is
+escape use (LF, VT, FF, CR, FS/GS/RS, NEL, LS, PS), and its control, FORMAT and
+`«`/`»` characters are escaped, so a memory's content cannot forge a line or
+supply the data delimiters there either. The CR half is not pedantry: a lone carriage return is
 enough on its own, since a terminal reads it as "return to column 0 and
 overwrite", so a memory whose content was `legitimate claim\roverwrite this`
 would otherwise render a preview showing only `overwrite this`.
