@@ -624,7 +624,15 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 
 	render := func(rows []assemble.Item, t sessionTally) string {
 		mem, glob := sessionRowsFrom(rows)
-		return formatSessionContext(projectID, project, &asOf, mem, "", nil, nil, 0, glob, t)
+		block := formatSessionContext(projectID, project, &asOf, mem, "", nil, nil, 0, glob, t)
+		// Appended here so the fit measures them against the byte cap.
+		if readErr != "" {
+			block += "\n\n(" + readErr + ")"
+		}
+		if gapNote != "" {
+			block += "\n\n" + gapNote
+		}
+		return block
 	}
 
 	cut := func(rows []assemble.Item, at int) []assemble.Item {
@@ -659,14 +667,7 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 		ReserveByProject:       sessionGlobalReserve(),
 		ReservePinnedByProject: sessionGlobalPinnedReserve(),
 	}, func(rows []assemble.Item) int { return len(render(rows, tally)) }, allCutFraming, cut, nil, false)
-	block := render(items, tally)
-	if readErr != "" {
-		block += "\n\n(" + readErr + ")"
-	}
-	if gapNote != "" {
-		block += "\n\n" + gapNote
-	}
-	return block
+	return render(items, tally)
 }
 
 func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[string]string, cap int, asOf time.Time) ([]assemble.Item, int, int) {
