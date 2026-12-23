@@ -221,6 +221,24 @@ func foldCount(t assemble.BucketTally, n, excluded int, capped bool, overFetch i
 	return t.CountedAgainst(n, excluded, overFetch)
 }
 
+// eligibleCount is the store's count of one bucket's eligible rows.
+type eligibleCount struct {
+	n, excluded int
+	capped      bool
+}
+
+// foldBucket folds a bucket's store count into its tally. A bucket with no
+// count, because the read failed, may hold expired rows the tally never saw, so
+// it is marked mixed.
+func foldBucket(t assemble.BucketTally, counts map[string]eligibleCount, bucket string, overFetch int) assemble.BucketTally {
+	c, ok := counts[bucket]
+	if !ok {
+		t.ReasonMixed = true
+		return t
+	}
+	return foldCount(t, c.n, c.excluded, c.capped, overFetch)
+}
+
 func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Config, projectID string, now time.Time, record assemble.RecordSink, sessionID string, frames ...sessionFrame) (memories, globals []sessionMemory, tally sessionTally) {
 	var frame sessionFrame
 	if len(frames) > 0 {
@@ -228,18 +246,14 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	}
 	budget := sessionPassiveBudget(cfg, projectID)
 
-	type eligible struct {
-		n, excluded int
-		capped      bool
-	}
-	counts := make(map[string]eligible, len(budget.Slices))
+	counts := make(map[string]eligibleCount, len(budget.Slices))
 	for _, sl := range budget.Slices {
 		n, excluded, capped, err := store.PassiveEligibleCount(ctx, memory.SlicePolicy{Bucket: sl.Bucket, IncludeGlobal: sl.IncludeGlobal}, now, cfg.Injection.SessionScope)
 		if err != nil {
 			slog.Warn("ghost: session-start eligible count failed, so the header counts the retrieval window", "bucket", sl.Bucket, "error", err)
 			continue
 		}
-		counts[sl.Bucket] = eligible{n, excluded, capped}
+		counts[sl.Bucket] = eligibleCount{n, excluded, capped}
 	}
 	tallyFor := func(trace *assemble.Trace, nProject, nGlobals int) sessionTally {
 		t := sessionTally{
@@ -247,15 +261,11 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 			globals: assemble.CountsFor(trace, memory.GlobalProjectID, nGlobals),
 		}
 		for _, sl := range budget.Slices {
-			c, ok := counts[sl.Bucket]
-			if !ok {
-				continue
-			}
 			switch sl.Bucket {
 			case projectID:
-				t.project = foldCount(t.project, c.n, c.excluded, c.capped, sl.OverFetch+windowExtra(trace, sl.Bucket))
+				t.project = foldBucket(t.project, counts, sl.Bucket, sl.OverFetch+windowExtra(trace, sl.Bucket))
 			case memory.GlobalProjectID:
-				t.globals = foldCount(t.globals, c.n, c.excluded, c.capped, sl.OverFetch+windowExtra(trace, sl.Bucket))
+				t.globals = foldBucket(t.globals, counts, sl.Bucket, sl.OverFetch+windowExtra(trace, sl.Bucket))
 			}
 		}
 		return t
@@ -288,10 +298,7 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	}
 	memories, globals = sessionRowsFrom(res.Items)
 	tally = tallyFor(res.Trace, len(memories), len(globals))
-	// A host-instruction withholding renders from the tally alone: only it counts
-	// the expired rows a passive read leaves unreported beside fetched ones, so
-	// the assembler's sentence could claim every candidate when some expired.
-	if tally.globals.Total() == 0 && tally.project.WithheldNote() != "" && res.Reason != assemble.ReasonHostInstructions {
+	if tally.globals.Total() == 0 && tally.project.WithheldNote() != "" {
 		tally.emptyNote = assemble.EmptyNote(res)
 	}
 	return memories, globals, tally

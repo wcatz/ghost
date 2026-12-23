@@ -55,6 +55,7 @@ func (t BucketTally) CountedAtLeast(eligible, excluded, overFetch int) BucketTal
 
 func (t BucketTally) countedAgainst(eligible, excluded, overFetch int) (BucketTally, bool) {
 	if eligible < 0 || excluded < 0 || excluded > eligible || eligible < t.Total() {
+		t.ReasonMixed = true
 		return t, false
 	}
 	inWindow := eligible - excluded
@@ -145,12 +146,14 @@ func dominantCause(counts map[string]int, order []string) string {
 	return best
 }
 
-// WithheldNote returns the note for a block whose project bucket was entirely withheld.
+// WithheldNote returns the note for a block whose project bucket was entirely
+// withheld. A lower-bound tally may have missed expired rows, so it reads as
+// mixed.
 func (t BucketTally) WithheldNote() string {
 	if t.Shown != 0 || t.Withheld == 0 || t.RankedOut-t.Beyond != 0 {
 		return ""
 	}
-	return withheldSentence(t.Reason, t.ReasonMixed) + withheldPointer(t.Reason)
+	return withheldSentence(t.Reason, t.ReasonMixed || t.AtLeast) + withheldPointer(t.Reason)
 }
 
 func withheldPointer(reason string) string {

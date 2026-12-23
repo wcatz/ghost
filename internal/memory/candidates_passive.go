@@ -114,13 +114,15 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 			set.WindowExtra[pol.Bucket] = extra
 		}
 		set.DroppedLosers = append(set.DroppedLosers, losers...)
-		// the set is non-empty and the assembler never reads this count. Probing the
-		if len(fetched) == 0 {
-			excluded, _, err := s.passiveValidityExcluded(ctx, req, pol, cols)
+		// An empty bucket needs the count to tell withheld from absent; otherwise
+		// the probe runs only when the caller asks.
+		if len(fetched) == 0 || req.CountValidityExcluded {
+			excluded, capped, err := s.passiveValidityExcluded(ctx, req, pol, cols)
 			if err != nil {
 				return nil, err
 			}
 			set.ValidityExcluded += excluded
+			set.ValidityCensusCapped = set.ValidityCensusCapped || capped
 		}
 		beyond, err := s.passivePinnedBeyond(ctx, req, pol, cols, window)
 		if err != nil {
@@ -599,36 +601,49 @@ func (s *Store) PassiveEligibleCount(ctx context.Context, pol SlicePolicy, now t
 		}
 		return eligible, 0, eligible >= PassiveEligibleCountCap, nil
 	}
+	eligible, validityExcluded, capped, err = s.passiveValidityCensus(ctx, where, popArgs, now)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("candidates: passive eligible count for bucket %q: %w", pol.Bucket, err)
+	}
+	return eligible, validityExcluded, capped, nil
+}
+
+// passiveValidityCensus reads at most PassiveEligibleCountCap rows of the
+// population where selects, and reports how many it read, how many of those the
+// validity predicate removes, and whether it stopped at the cap. It is the one
+// statement and the one capped rule behind PassiveEligibleCount and
+// passiveValidityExcluded. The caller has checked that the validity columns
+// exist.
+func (s *Store) passiveValidityCensus(ctx context.Context, where string, popArgs []any, now time.Time) (read, invalid int, capped bool, err error) {
 	stamp := now.UTC().Format(stampLayoutForSQL)
 	inner := "SELECT CASE WHEN " + validityMatchesSQL() + " THEN 0 ELSE 1 END AS invalid FROM memories WHERE " + where + " LIMIT ?"
 	args := append([]any{stamp, stamp}, popArgs...)
 	args = append(args, PassiveEligibleCountCap)
 	query := "SELECT COUNT(*), COALESCE(SUM(invalid), 0) FROM (" + inner + ")"
-	if err := s.queryDB().QueryRowContext(ctx, query, args...).Scan(&eligible, &validityExcluded); err != nil {
-		return 0, 0, false, fmt.Errorf("candidates: passive eligible count for bucket %q: %w", pol.Bucket, err)
+	if err := s.queryDB().QueryRowContext(ctx, query, args...).Scan(&read, &invalid); err != nil {
+		return 0, 0, false, err
 	}
-	return eligible, validityExcluded, eligible >= PassiveEligibleCountCap, nil
+	return read, invalid, read >= PassiveEligibleCountCap, nil
 }
 
 // passiveValidityExcluded counts rows the validity predicate removed before the
 // LIMIT. SQL filtering alone would leave the assembler an empty set with no
 // verdict, and "nothing was found" (no_memories) differs from "rows were found
 // and withheld" (all_invalid); only the first licenses a claim of absence.
+//
+// It reads at most PassiveEligibleCountCap rows of the bucket, excluded or not,
+// because it runs at session start; capped reports that it stopped there, where
+// a zero count no longer means the bucket holds no excluded row.
 func (s *Store) passiveValidityExcluded(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns) (int, bool, error) {
 	if !cols.HasValidity {
 		return 0, false, nil
 	}
-	where, args := passivePopulationSQL(pol, req, cols)
-	stamp := req.Now.UTC().Format(stampLayoutForSQL)
-	args = append(args, stamp, stamp)
-	inner := `SELECT 1 FROM memories WHERE ` + where + ` AND NOT (` + validityMatchesSQL() + `) LIMIT ?`
-	args = append(args, PassiveEligibleCountCap)
-	query := `SELECT COUNT(*) FROM (` + inner + `)`
-	var n int
-	if err := s.queryDB().QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+	where, popArgs := passivePopulationSQL(pol, req, cols)
+	_, n, capped, err := s.passiveValidityCensus(ctx, where, popArgs, req.Now)
+	if err != nil {
 		return 0, false, fmt.Errorf("candidates: passive validity exclusion count for bucket %q: %w", pol.Bucket, err)
 	}
-	return n, n >= PassiveEligibleCountCap, nil
+	return n, capped, nil
 }
 
 func (s *Store) selectPassive(ctx context.Context, memories []Memory, pol SlicePolicy, now time.Time, fetchedBy string) ([]Candidate, []DroppedLoser, error) {

@@ -14,7 +14,8 @@ const ftsRankFloor = 3
 // The reason vocabulary. It is closed: a result that does not fit a reason here
 // has a bug, not a new cause, and adding one is a contract change rather than a
 // patch. The empty reasons name a stage; the non-empty ones name the state of
-// the floor.
+// the floor. It includes the exported ReasonHostInstructions, declared in
+// pipeline.go because it is also a drop reason.
 const (
 	reasonNoMemories             = "no_memories"
 	reasonNotApplicable          = "not_applicable"
@@ -198,10 +199,13 @@ func dominantPredicate(counts map[string]int) (string, int) {
 
 // hostInstructionsAccountForAllRemovals reports whether every removed
 // candidate was dropped because it restates the host's loaded instruction
-// files, so a sentence about every candidate remains true.
+// files, so a sentence about every candidate remains true. A query read counts
+// expired rows only for a leg that returned nothing, so it cannot rule them out
+// and never claims every candidate. A passive census that stopped at its cap
+// cannot rule them out either.
 func (p *pipeline) hostInstructionsAccountForAllRemovals() bool {
 	host := p.droppedBy[dropHostInstructions]
-	if host == 0 {
+	if !p.passive || host == 0 || p.set.ValidityCensusCapped {
 		return false
 	}
 	total := p.set.ValidityExcluded

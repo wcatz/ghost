@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wcatz/ghost/internal/assemble"
 	"github.com/wcatz/ghost/internal/hostevent"
 	"github.com/wcatz/ghost/internal/memory"
 )
@@ -212,10 +213,10 @@ func TestSessionBlockAllCoveredReportsHostInstructionSentence(t *testing.T) {
 	}
 }
 
-// TestSessionBlockCoveredPlusExpiredDoesNotClaimEveryCandidate: the passive read
-// counts expired rows only for a bucket that fetched nothing, so beside a covered
-// row only the store's count knows of them. The project section reads the same
-// with and without a global row.
+// TestSessionBlockCoveredPlusExpiredDoesNotClaimEveryCandidate: both the passive
+// read (with Covered set) and the store's eligible count see the expired row; the
+// tally learns of it only from the store's count. The project section reads the
+// same with and without a global row.
 func TestSessionBlockCoveredPlusExpiredDoesNotClaimEveryCandidate(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -263,5 +264,66 @@ func TestSessionBlockCoveredPlusExpiredDoesNotClaimEveryCandidate(t *testing.T) 
 				t.Errorf("block does not state the mixed host-instruction withholding:\n%s", block)
 			}
 		})
+	}
+}
+
+// TestSessionBlockCoveredAtTheCensusCapDoesNotClaimEveryCandidate: the validity
+// census of a bucket that returned rows stops at the cap, so past it an expired
+// row may be unread and the block cannot speak for every candidate.
+func TestSessionBlockCoveredAtTheCensusCapDoesNotClaimEveryCandidate(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		globalRow bool
+	}{
+		{"no global row", false},
+		{"one global row", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canonical := outcomeSession(t, 0, 0)
+			topUpOutcomeRows(t, memory.PassiveEligibleCountCap)
+			dbPath := filepath.Join(os.Getenv("XDG_DATA_HOME"), "ghost", "ghost.db")
+			if tc.globalRow {
+				db, err := memory.OpenDB(dbPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(`INSERT INTO memories (id, project_id, category, content, source)
+					VALUES ('capglobal', ?, 'preference', 'prefer tabs in makefiles', 'manual')`, memory.GlobalProjectID); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			covered := func(c memory.Candidate) bool { return c.ProjectID != memory.GlobalProjectID }
+			now := time.Now().UTC()
+			projectID, project, memories, globals, learned, tasks, decisions, count, tally :=
+				loadSessionContextFrom(dbPath, canonical, mustHookConfig(t), func() time.Time { return now }, "", covered, "")
+			block := formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, count, globals, tally)
+			if tc.globalRow != strings.Contains(block, "prefer tabs in makefiles") {
+				t.Fatalf("global row presence wrong:\n%s", block)
+			}
+			if strings.Contains(block, "Every candidate") || !strings.Contains(block, "Some candidates") {
+				t.Errorf("block does not state the mixed host-instruction withholding:\n%s", block)
+			}
+		})
+	}
+}
+
+// TestFoldBucketWithoutAStoreCountDoesNotClaimEveryCandidate: when the eligible
+// count failed, the tally never learned whether expired rows sit beside the
+// covered ones.
+func TestFoldBucketWithoutAStoreCountDoesNotClaimEveryCandidate(t *testing.T) {
+	covered := assemble.BucketTally{Withheld: 1, Reason: assemble.ReasonHostInstructions}
+	got := foldBucket(covered, map[string]eligibleCount{}, "p1", 45)
+	if note := got.WithheldNote(); !strings.HasPrefix(note, "Some candidates") {
+		t.Errorf("note without a count = %q, want the mixed sentence", note)
+	}
+	if got.AtLeast || got.Total() != 1 {
+		t.Errorf("a failed count changed the header's numbers: %+v", got)
+	}
+	whole := foldBucket(covered, map[string]eligibleCount{"p1": {n: 1}}, "p1", 45)
+	if note := whole.WithheldNote(); !strings.HasPrefix(note, "Every candidate") {
+		t.Errorf("note with a whole count = %q, want the every-candidate sentence", note)
 	}
 }

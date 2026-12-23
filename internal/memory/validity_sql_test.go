@@ -280,3 +280,47 @@ func TestPassiveValidityExcludedStopsAtTheCap(t *testing.T) {
 	}
 
 }
+
+// TestPassiveValidityCensusOfAFilledBucketStopsAtTheCap: the census a caller asks
+// for beside returned rows reads at most PassiveEligibleCountCap of them, so it
+// reports when it stopped there, including when it met no row outside its window.
+func TestPassiveValidityCensusOfAFilledBucketStopsAtTheCap(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		rows   int
+		capped bool
+	}{
+		{"below the cap", PassiveEligibleCountCap - 1, false},
+		{"above the cap", PassiveEligibleCountCap + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := OpenDB(":memory:")
+			if err != nil {
+				t.Fatalf("OpenDB: %v", err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			st := NewStore(db, nil)
+			if err := st.EnsureProject(context.Background(), testProject, "/src/p", "p"); err != nil {
+				t.Fatalf("EnsureProject: %v", err)
+			}
+			if _, err := db.Exec(`
+				WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
+				INSERT INTO memories (id, project_id, category, content, source)
+				SELECT 'bulk' || i, ?, 'fact', 'bulk row ' || i, 'manual' FROM seq`, tc.rows, testProject); err != nil {
+				t.Fatalf("seed %d rows: %v", tc.rows, err)
+			}
+			set, err := st.Candidates(context.Background(), CandidateRequest{
+				ProjectID: testProject, Mode: ProjectScoped, Condition: CondHybrid,
+				Now: time.Now().UTC(), CountValidityExcluded: true,
+				Passive: []SlicePolicy{{Bucket: testProject, OverFetch: 16, Order: OrderDecay}},
+			})
+			if err != nil {
+				t.Fatalf("Candidates: %v", err)
+			}
+			if set.ValidityExcluded != 0 || set.ValidityCensusCapped != tc.capped {
+				t.Errorf("ValidityExcluded, ValidityCensusCapped = %d, %v, want 0, %v",
+					set.ValidityExcluded, set.ValidityCensusCapped, tc.capped)
+			}
+		})
+	}
+}

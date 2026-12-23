@@ -2133,8 +2133,7 @@ What exists now:
   as `no_memories`, a claim about the over-fetched window and not about the store)
   is NOT rendered on this surface: it reaches the trace and the retrieval record,
   and the block prints only the header's counts and, when every project row was
-  withheld, `assemble.EmptyNote` — except a host-instruction withholding, which
-  renders `BucketTally.WithheldNote` so that expired rows are counted too. The block prints each row's scope with `assemble.ScopeLabel`, the same label
+  withheld, `assemble.EmptyNote`. The block prints each row's scope with `assemble.ScopeLabel`, the same label
   a search line carries, so the two cannot spell one scope differently. It applies
   `injection.session_scope` when the key is set, and the filter is
   `memory.ScopeMatchesSQL`, the SQL statement of the rule stage 3 applies in Go
