@@ -684,3 +684,87 @@ func TestAFitPassThatEmptiesTheBlockClearsTheArmsState(t *testing.T) {
 		t.Errorf("machine line = %q, want the unapplied state on an answer with no rows", res.Machine)
 	}
 }
+
+// TestVerifyAuditFinding4AbstainArmIgnoresStoredCosine: a keyword-only row's
+// VectorScore is the -1 sentinel, but its stored cosine is the value the
+// vector arm has to judge. Both the floor and the arm-presence check read
+// rowCosine, and the stored cosines are loaded when the abstain arm is on even
+// if the no-answer bar is off.
+func TestVerifyAuditFinding4AbstainArmIgnoresStoredCosine(t *testing.T) {
+	cases := []struct {
+		name         string
+		noAnswer     float64
+		ftsRank      int
+		vectorRank   int
+		stored       float32
+		vectorNotRun bool
+		wantReason   string
+		wantOutcome  Outcome
+		wantAbstain  string
+	}{
+		{
+			name: "no-answer and abstain bars judge stored cosine", noAnswer: 0.5,
+			ftsRank: 5, vectorRank: -1, stored: 0.9,
+			wantReason: reasonFloorMet, wantOutcome: OutcomeAnswerable,
+			wantAbstain: "abstain_cosine=0.600",
+		},
+		{
+			name: "abstain-only configuration loads stored cosine", noAnswer: 0,
+			ftsRank: 5, vectorRank: -1, stored: 0.9,
+			wantReason: reasonFloorMet, wantOutcome: OutcomeAnswerable,
+			wantAbstain: "abstain_cosine=0.600",
+		},
+		{
+			name: "stored cosine supplies the arm value", noAnswer: 0.5,
+			ftsRank: -1, vectorRank: -1, stored: 0.9,
+			wantReason: reasonFloorMet, wantOutcome: OutcomeAnswerable,
+			wantAbstain: "abstain_cosine=0.600",
+		},
+		{
+			name: "stored cosine below the floor stays weak", noAnswer: 0.5,
+			ftsRank: 5, vectorRank: -1, stored: 0.55,
+			wantReason: reasonBelowFloor, wantOutcome: OutcomeWeak,
+			wantAbstain: "abstain_cosine=0.600",
+		},
+		{
+			name: "vector leg not run does not use stored cosine", noAnswer: 0.5,
+			ftsRank: 5, vectorRank: -1, stored: 0.9, vectorNotRun: true,
+			wantReason: reasonBelowFloor, wantOutcome: OutcomeWeak,
+			wantAbstain: "abstain_cosine=not_applied",
+		},
+		{
+			name: "vector leg not run leaves no arm value", noAnswer: 0.5,
+			ftsRank: -1, vectorRank: -1, stored: 0.9, vectorNotRun: true,
+			wantReason: reasonNoFloorArm, wantOutcome: OutcomeAnswerable,
+			wantAbstain: "abstain_cosine=not_applied",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kw := cosRow("kw", -1)
+			kw.FTSRank, kw.VectorRank = tc.ftsRank, tc.vectorRank
+			set := hybridSet(kw)
+			if tc.vectorNotRun {
+				set.Legs["vector"] = memory.LegStatus{Applicable: true}
+			}
+			r := &cosineRetriever{
+				fakeRetriever: fakeRetriever{set: set},
+				stored:        map[string]float32{"kw": tc.stored},
+			}
+			req := hybridRequest()
+			req.Budget = Budget{MaxItems: 10}
+			req.NoAnswerCosine = tc.noAnswer
+			req.AbstainCosine = 0.6
+
+			res := run(t, r, req)
+
+			if res.Outcome != tc.wantOutcome || res.Reason != tc.wantReason {
+				t.Errorf("outcome/reason = %q/%q, want %q/%q; machine=%s",
+					res.Outcome, res.Reason, tc.wantOutcome, tc.wantReason, res.Machine)
+			}
+			if !strings.Contains(res.Machine, tc.wantAbstain) {
+				t.Errorf("machine line = %q, want %q", res.Machine, tc.wantAbstain)
+			}
+		})
+	}
+}
