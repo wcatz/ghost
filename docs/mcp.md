@@ -340,7 +340,9 @@ were given up for size. The maintenance alert printed ahead of the block on the
 same stdout carries a cap of its own (900 bytes) — the room the block's own cap
 leaves under the host's 10,000-character limit. The stored text is untouched;
 `ghost_memories_list` reads it back whole. A historical read (`ghost context --as-of`) carries the same two
-budgets, so a block of the past is the same size as a block of the present.
+budgets, so a block of the past is the same size as a block of the present. It also discloses the as-of
+unknown-memory gap for the project and global rows, including when no project matches the directory and
+only an unversioned global row is in scope, rather than returning an empty block.
 The `source=` origin label is printed as a quoted token when it is not a plain
 identifier, not verbatim.
 

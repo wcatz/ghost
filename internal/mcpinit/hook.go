@@ -601,8 +601,14 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 
 		globalItems, w, globalsRankedOut = historicalSessionItems(gset.Live(), memory.GlobalProjectID, scope, globalsCap, asOf)
 		withheldAtT += w
+		if projectID == "" {
+			// A project-scoped read already includes _global rows in its
+			// Unknown count; this separate global read is the only gap
+			// report when no project resolves.
+			gapNote = gset.UnknownNote()
+		}
 	}
-	if projectID == "" && len(globalItems) == 0 && withheldAtT == 0 {
+	if projectID == "" && len(globalItems) == 0 && withheldAtT == 0 && gapNote == "" {
 		return ""
 	}
 

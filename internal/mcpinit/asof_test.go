@@ -85,6 +85,47 @@ func TestRenderSessionContextAtNamesTheInstantWithNoProjectMatched(t *testing.T)
 	}
 }
 
+// TestRenderSessionContextAtReportsGlobalUnknownGapWithNoProject: a store whose
+// only in-scope global row predates the history table has no recorded version to
+// show at T, and no project matches the directory. The block has to disclose the
+// gap rather than return empty, which would be indistinguishable from a store
+// holding nothing.
+func TestRenderSessionContextAtReportsGlobalUnknownGapWithNoProject(t *testing.T) {
+	xdgHome := t.TempDir()
+	ghostDir := filepath.Join(xdgHome, "ghost")
+	if err := os.MkdirAll(ghostDir, 0o700); err != nil {
+		t.Fatalf("mkdir ghostDir: %v", err)
+	}
+	db, err := memory.OpenDB(filepath.Join(ghostDir, "ghost.db"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES (?, ?, ?)`,
+		memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		t.Fatalf("insert _global project: %v", err)
+	}
+	created := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC).Format(memory.StoredStampLayout)
+	if _, err := db.Exec(
+		`INSERT INTO memories (id, project_id, category, content, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		"legacyglobal", memory.GlobalProjectID, "preference", "a global row from before the history table", "manual", created, created,
+	); err != nil {
+		t.Fatalf("insert global memory: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	t.Setenv("XDG_DATA_HOME", xdgHome)
+
+	at := time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC)
+	block := RenderSessionContextAt(filepath.Join(t.TempDir(), "no-project-here"), &at)
+	if block == "" {
+		t.Fatal("the historical block is empty, so a store holding only an unversioned global reads as an empty store")
+	}
+	if want := memory.AsOfUnknownNote(1); !strings.Contains(block, want) {
+		t.Errorf("the block does not disclose the global unknown-memory gap %q:\n%s", want, block)
+	}
+}
+
 // validityRow is one memory a historical-validity fixture writes: its content,
 // the three validity columns (empty means NULL) and nothing else, because the
 // rest of the row is not what these tests are about.
