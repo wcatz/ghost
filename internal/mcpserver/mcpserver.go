@@ -3248,6 +3248,14 @@ func (s *Server) registerResources() {
 			text, _ = capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
 		} else if note := projectContextEmptyNote(res); note != "" {
 			text = note
+		} else {
+			n, err := s.store.CountMemories(ctx, memory.GlobalProjectID)
+			if err != nil {
+				return nil, fmt.Errorf("count global memories: %w", err)
+			}
+			if n > 0 {
+				text = crossProjectEmptyText
+			}
 		}
 		return &mcp.ReadResourceResult{
 			Contents: []*mcp.ResourceContents{{
@@ -3529,7 +3537,7 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 			if note := projectContextEmptyNote(memories); note != "" {
 				emptyText = note
 			} else {
-				emptyText = "No memories found among the cross-project rows."
+				emptyText = crossProjectEmptyText
 			}
 		} else if projectID != "" {
 			emptyText = "No memories found for this project."

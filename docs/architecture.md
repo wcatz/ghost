@@ -2000,7 +2000,12 @@ What exists now:
   which is the sole absence a `LIMIT n*2` read can honestly claim — keeps it.
   Rows found and withheld render the assembler's own abstention sentence and name
   `ghost_memories_list`, where the retired rows are still visible with their
-  marker.
+  marker. On `ghost://memories/global` the verdict alone cannot separate a bucket
+  with no rows from one whose rows were all resolved: the fetch excludes resolved
+  rows before the assembler, so both are `no_memories`. The resource therefore
+  counts the `_global` rows when an empty result carries no withheld note, uses the
+  cross-project empty sentence when the count is nonzero and the never-saved census
+  only when it is zero, and returns a failed count as the read's error.
 
   And the check is on the PROJECT's own rows rather than on the block, which the
   same case forces: `projectContextBudget` sets `IncludeGlobal`, so the block is

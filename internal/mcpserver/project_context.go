@@ -21,8 +21,9 @@ const (
 )
 
 const (
-	memorySectionHeading = "## Memories"
-	globalSectionHeading = "## Global (applies to all projects)"
+	memorySectionHeading  = "## Memories"
+	globalSectionHeading  = "## Global (applies to all projects)"
+	crossProjectEmptyText = "No memories found among the cross-project rows."
 )
 
 func projectContextBudget(projectID string, limit int) assemble.Budget {
@@ -357,7 +358,7 @@ func (s *Server) projectContextBlock(ctx context.Context, projectID, asked strin
 			if note := projectContextEmptyNote(memories); note != "" {
 				return note + s.skippedImportNote(refused, failed, notRegular), nil
 			}
-			return "No memories found among the cross-project rows." + s.skippedImportNote(refused, failed, notRegular), nil
+			return crossProjectEmptyText + s.skippedImportNote(refused, failed, notRegular), nil
 		}
 		exists, existsErr := s.projectExists(ctx, projectID)
 		switch {

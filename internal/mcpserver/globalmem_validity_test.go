@@ -1,10 +1,15 @@
 package mcpserver
 
 import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wcatz/ghost/internal/memory"
 )
 
 // assembler (#581), each pinned by its own fixture rather than by the golden beside
@@ -79,5 +84,40 @@ func TestTheGlobalMemoriesResourceSaysRowsWereExcludedRatherThanThatNothingWasSa
 	bare, _ := newValiditySession(t)
 	if census := renderGlobalMemoriesResource(t, bare); !strings.Contains(census, "No global memories saved yet") {
 		t.Errorf("a store holding no global rows lost the census, so an agent that has saved nothing is told nothing to do:\n%s", census)
+	}
+}
+
+func TestTheGlobalMemoriesResourceDoesNotCallResolvedRowsNeverSaved(t *testing.T) {
+	st := newValidityStore(t)
+	srv, session := validityServerFor(t, st)
+	id := saveGlobalValidityRow(t, session, "global: a cross-project preference that was withdrawn", nil)
+	stamped, err := st.SetResolved(context.Background(), []string{id})
+	if err != nil || stamped != 1 {
+		t.Fatalf("SetResolved = (%d, %v), want 1 and no error", stamped, err)
+	}
+
+	out := renderGlobalMemoriesResource(t, srv)
+	if strings.Contains(out, "No global memories saved yet") {
+		t.Errorf("the census claimed nothing had ever been saved, but Ghost holds %s and it was resolved:\n%s", id, out)
+	}
+	if want := "No memories found among the cross-project rows."; !strings.Contains(out, want) {
+		t.Errorf("the resource answer does not match the cross-project empty answer %q:\n%s", want, out)
+	}
+	if tool := resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": memory.GlobalProjectID})); out != tool {
+		t.Errorf("the resource and ghost_project_context disagree about the same resolved store:\n--- resource ---\n%s\n--- tool ---\n%s", out, tool)
+	}
+}
+
+type countFailsStore struct{ *memory.Store }
+
+func (countFailsStore) CountMemories(context.Context, string) (int, error) {
+	return 0, errors.New("count refused")
+}
+
+func TestTheGlobalMemoriesResourceReturnsAFailedCountRatherThanTheCensus(t *testing.T) {
+	srv := New(countFailsStore{newValidityStore(t)}, slog.New(slog.NewTextHandler(os.Stderr, nil)), "test")
+	rr, err := connectedClient(t, srv).ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "ghost://memories/global"})
+	if err == nil {
+		t.Fatalf("a failed count was reported as an answer: %q", rr.Contents[0].Text)
 	}
 }
