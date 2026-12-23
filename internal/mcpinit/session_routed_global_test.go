@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wcatz/ghost/internal/hostevent"
 	"github.com/wcatz/ghost/internal/memory"
 )
 
@@ -111,6 +112,53 @@ func TestSessionStartRoutedToGlobalCountsGlobalsBeyondWindow(t *testing.T) {
 	block := RenderSessionContext(home)
 	if !strings.Contains(block, fmt.Sprintf("(%d shown of 20 total — 12 not shown", globalsCap)) {
 		t.Fatalf("Global header does not count the eligible rows past the window:\n%s", block)
+	}
+	if strings.Contains(block, "**Memories") {
+		t.Fatalf("a session routed to _global rendered a project Memories section:\n%s", block)
+	}
+}
+
+// TestSessionStartRoutedToGlobalWithheldRowAddsNoMemoriesSection: a global row
+// that assembly withholds is a trace decision in `_global`, the id the routed
+// session resolved to. It belongs to the Global tally alone; counted as the
+// project's too it prints a Memories section for a project never read.
+func TestSessionStartRoutedToGlobalWithheldRowAddsNoMemoriesSection(t *testing.T) {
+	home := t.TempDir()
+	setHome(t, home)
+	xdgData := t.TempDir()
+	xdgConfig := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("GHOST_ROUTING_DEFAULT_PROJECT", memory.GlobalProjectID)
+	writeFile(t, filepath.Join(xdgConfig, "opencode", "AGENTS.md"), sampleInstructions)
+
+	ghostDir := filepath.Join(xdgData, "ghost")
+	if err := os.MkdirAll(ghostDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	db, err := memory.OpenDB(filepath.Join(ghostDir, "ghost.db"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('_global', '_global', 'global')`); err != nil {
+		t.Fatalf("insert global project: %v", err)
+	}
+	for id, content := range map[string]string{
+		"COVERED0": "NEVER add Co-Authored-By or any AI attribution to commit messages. All commits belong to the user.",
+		"KEPTROW0": "NEVER stack PRs (a PR based on another PR's branch). Every piece of work gets its own branch against main.",
+	} {
+		if _, err := db.Exec(`INSERT INTO memories (id, project_id, category, content, importance, source, pinned) VALUES (?, '_global', 'preference', ?, 1.0, 'mcp', 1)`, id, content); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	block := RenderSessionContextFor(home, hostevent.SourceOpencode)
+	if strings.Contains(block, "COVERED0") || !strings.Contains(block, "KEPTROW0") {
+		t.Fatalf("want the covered global withheld and the other shown:\n%s", block)
 	}
 	if strings.Contains(block, "**Memories") {
 		t.Fatalf("a session routed to _global rendered a project Memories section:\n%s", block)
