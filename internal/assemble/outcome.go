@@ -58,7 +58,24 @@ func (p *pipeline) satisfiesFloor(id string, f Floors) bool {
 	if sig.FTSRank >= 0 && sig.FTSRank <= f.FTSRankMax {
 		return true
 	}
-	return f.VectorArmOn && sig.VectorScore >= 0 && sig.VectorScore >= float64(f.VectorCosine)
+	if !f.VectorArmOn {
+		return false
+	}
+	c, ok := p.rowByID(id)
+	if !ok {
+		return false
+	}
+	cos, has := p.rowCosine(c)
+	return has && cos >= float64(f.VectorCosine)
+}
+
+func (p *pipeline) rowByID(id string) (memory.Candidate, bool) {
+	for _, c := range p.rows {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return memory.Candidate{}, false
 }
 
 func (p *pipeline) legInPlay(name string) bool {
@@ -162,8 +179,10 @@ func (p *pipeline) armValues() (ftsApplied, vectorApplied bool) {
 		if sig.FTSRank >= 0 {
 			ftsApplied = true
 		}
-		if sig.VectorScore != -1 {
-			vectorApplied = true
+		if c, ok := p.rowByID(it.ID); ok {
+			if _, has := p.rowCosine(c); has {
+				vectorApplied = true
+			}
 		}
 	}
 	return ftsApplied, vectorApplied

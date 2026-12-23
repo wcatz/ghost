@@ -527,7 +527,7 @@ type cosineReader interface {
 }
 
 func (p *pipeline) loadExactCosines(ctx context.Context, r Retriever) {
-	if p.passive || p.req.NoAnswerCosine <= 0 || len(p.req.QueryVec) == 0 {
+	if p.passive || (p.req.NoAnswerCosine <= 0 && p.req.AbstainCosine <= 0) || len(p.req.QueryVec) == 0 || !p.vectorLegInPlay() {
 		return
 	}
 	cr, ok := r.(cosineReader)
