@@ -46,6 +46,43 @@ func projectContextGlobalBudget(limit int) assemble.Budget {
 	}}}
 }
 
+// recordAsOfProjectContext writes the retrieval record for the historical
+// project-context listing, which reads the change log directly rather than
+// through assemble.Run. rendered holds the rows the listing still carries after
+// the response byte cap (its Items, so record() keeps them); decisions holds
+// the rows withheld for validity at the instant, the rows the limit cut and the
+// rows the response cap cut.
+func (s *Server) recordAsOfProjectContext(ctx context.Context, projectID string, asOf time.Time, inScope int, rendered []memory.AsOfRow, decisions []assemble.Decision) {
+	res := assemble.Result{
+		Items:   make([]assemble.Item, 0, len(rendered)),
+		Outcome: assemble.OutcomeAnswerable,
+		Reason:  assemble.ReasonNotApplicable,
+		Trace: &assemble.Trace{
+			ProjectID: projectID,
+			AsOf:      asOf.UTC().Format(time.RFC3339),
+			Decisions: decisions,
+		},
+	}
+	if len(rendered) == 0 {
+		res.Outcome = assemble.OutcomeEmpty
+		res.Reason = assemble.ReasonNoMemories
+		if inScope > 0 {
+			res.Reason = assemble.ReasonAllInvalid
+		}
+	}
+	for _, r := range rendered {
+		res.Items = append(res.Items, assemble.Item{ID: r.ID, ProjectID: r.ProjectID})
+	}
+	assemble.RecordResult(ctx, assemble.Request{
+		ProjectID: projectID,
+		Source:    assemble.SourceProjectCtx,
+		AsOf:      &asOf,
+		SessionID: s.hostSessionID,
+		Record:    s.recordSink(),
+		Logger:    s.logger,
+	}, res)
+}
+
 func assembleProjectContext(ctx context.Context, s *Server, req assemble.Request) (assemble.Result, error) {
 	return assembleProjectContextTo(ctx, s, req, s.recordSink())
 }
@@ -128,15 +165,23 @@ func projectContextSplit(items []assemble.Item) (own, globals []assemble.Item) {
 	return own, globals
 }
 
-func splitMemoriesByProject(rows []memory.AsOfRow) (own, globals []memory.Memory) {
+func splitAsOfRowsByProject(rows []memory.AsOfRow) (own, globals []memory.AsOfRow) {
 	for _, r := range rows {
 		if r.ProjectID == memory.GlobalProjectID {
-			globals = append(globals, r.Memory)
+			globals = append(globals, r)
 		} else {
-			own = append(own, r.Memory)
+			own = append(own, r)
 		}
 	}
 	return own, globals
+}
+
+func asOfRowMemories(rows []memory.AsOfRow) []memory.Memory {
+	out := make([]memory.Memory, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.Memory)
+	}
+	return out
 }
 
 func projectContextSection(sb *strings.Builder, heading, body string) {

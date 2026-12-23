@@ -496,6 +496,32 @@ const ReasonNoMemories = reasonNoMemories
 // so a caller comparing reasons reads them from one place.
 const ReasonAllInvalid = reasonAllInvalid
 
+// ReasonNotApplicable is the answerable reason for a passive block: no query
+// was asked, so no relevance floor had an arm to clear. It is exported for the
+// same reason as ReasonNoMemories — a surface that fills its own record names
+// the reason from here rather than repeating the token.
+const ReasonNotApplicable = reasonNotApplicable
+
+// ReasonSliceBudget is the budget-stage reason for a row cut by a slice's item
+// cap. It is exported beside the other reasons so a surface filling its own
+// record names the token from the one definition.
+const ReasonSliceBudget = reasonSliceBudget
+
+// ReasonBudgetDropped is the response-fit stage reason for a row cut to fit
+// the response byte cap.
+const ReasonBudgetDropped = reasonBudgetDropped
+
+// StageValidity is the trace stage token for a row withheld by its validity
+// window.
+const StageValidity = stageValidity
+
+// StageBudget is the trace stage token for a row cut by the item budget.
+const StageBudget = stageBudget
+
+// StageResponseFit is the trace stage token for a row cut by the response byte
+// cap.
+const StageResponseFit = stageResponseFit
+
 func sliceBuckets(slices []Slice) []string {
 	seen := make(map[string]bool, len(slices))
 	dupes := make(map[string]bool, len(slices))

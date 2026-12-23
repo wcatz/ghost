@@ -6,6 +6,7 @@ package mcpserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -88,6 +89,273 @@ func TestProjectContextRecordsTheCallItRendered(t *testing.T) {
 	if len(got.Verdicts) != 1 || got.Verdicts[0].ID != id || !got.Verdicts[0].Kept {
 		t.Errorf("verdicts = %+v, want the one rendered row %s kept", got.Verdicts, id)
 	}
+}
+
+func TestProjectContextAsOfRecordsTheCallItRendered(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	st, dbPath := projectRecordStore(t)
+	_, session := validityServerFor(t, st)
+	id := saveValidityRow(t, session, projectContextSentinel, nil)
+
+	const instant = "2035-01-01T00:00:00Z"
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "vproj",
+		"as_of":      instant,
+	}))
+	if !strings.Contains(out, projectContextSentinel) || !strings.Contains(out, "as_of "+instant) {
+		t.Fatalf("the historical block did not render the fixture's memory at %s, so nothing below is about a rendered row:\n%s", instant, out)
+	}
+
+	records, err := st.RetrievalRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("one historical project-context call recorded %d rows, want exactly 1. Recorded: %+v", len(records), records)
+	}
+
+	got := records[0]
+	if got.Source != "project_context" {
+		t.Errorf("source = %q, want project_context", got.Source)
+	}
+	if got.ProjectID != "vproj" {
+		t.Errorf("project_id = %q, want vproj", got.ProjectID)
+	}
+	if got.QueryHash != "" {
+		t.Errorf("query_hash = %q, want empty — a listing carries no question", got.QueryHash)
+	}
+	if got.SessionID != "" {
+		t.Errorf("session_id = %q, want empty under the pinned empty host session id", got.SessionID)
+	}
+	if got.AsOf != instant {
+		t.Errorf("as_of = %q, want %q — the record names the instant the historical read was answered at", got.AsOf, instant)
+	}
+	if got.Outcome != "answerable" || got.Reason != "not_applicable" {
+		t.Errorf("outcome/reason = (%q, %q), want (answerable, not_applicable)", got.Outcome, got.Reason)
+	}
+	if len(got.Verdicts) != 1 || got.Verdicts[0].ID != id || !got.Verdicts[0].Kept {
+		t.Errorf("verdicts = %+v, want the one rendered row %s kept", got.Verdicts, id)
+	}
+
+	db, err := memory.OpenReadDB(dbPath)
+	if err != nil {
+		t.Fatalf("OpenReadDB: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	for _, column := range []string{"project_id", "session_id", "source", "query_hash", "as_of", "reason", "verdicts", "outcome", "recorded_at"} {
+		var leaked int
+		if err := db.QueryRow(`SELECT count(*) FROM retrieval_record WHERE instr(`+column+`, ?) > 0`, projectContextSentinel).Scan(&leaked); err != nil {
+			t.Fatalf("scan retrieval_record.%s for the sentinel: %v", column, err)
+		}
+		if leaked != 0 {
+			t.Errorf("retrieval_record.%s holds the rendered memory's text in %d row(s)", column, leaked)
+		}
+	}
+}
+
+func TestProjectContextAsOfRecordsWithheldAndCutRowsAsDropped(t *testing.T) {
+	st, _ := projectRecordStore(t)
+	_, session := validityServerFor(t, st)
+	liveA := saveValidityRow(t, session, "zephyr quartz policy", nil)
+	liveB := saveValidityRow(t, session, "marble fountain note", nil)
+	expired := saveValidityRow(t, session, "cobalt retired claim", map[string]any{
+		"valid_from":  "2020-01-01",
+		"valid_until": "2021-01-01",
+	})
+
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "vproj",
+		"as_of":      "2035-01-01T00:00:00Z",
+		"limit":      1,
+	}))
+	if strings.Contains(out, "cobalt retired claim") {
+		t.Fatalf("the validity-withheld row reached the historical block:\n%s", out)
+	}
+	if !strings.Contains(out, "zephyr quartz policy") && !strings.Contains(out, "marble fountain note") {
+		t.Fatalf("the historical block rendered neither live row:\n%s", out)
+	}
+
+	records, err := st.RetrievalRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("recorded %d rows, want exactly 1. Recorded: %+v", len(records), records)
+	}
+	keptID := ""
+	dropped := map[string]memory.RowVerdict{}
+	for _, v := range records[0].Verdicts {
+		if v.Kept {
+			keptID = v.ID
+			continue
+		}
+		dropped[v.ID] = v
+	}
+	if keptID != liveA && keptID != liveB {
+		t.Errorf("kept verdict = %q, want one of the two live rows %s/%s: %+v", keptID, liveA, liveB, records[0].Verdicts)
+	}
+	cutID := liveA
+	if keptID == liveA {
+		cutID = liveB
+	}
+	cut, ok := dropped[cutID]
+	if !ok {
+		t.Fatalf("over-limit live row %s absent from verdicts: %+v", cutID, records[0].Verdicts)
+	}
+	if cut.Stage != "budget" || cut.Reason != "slice_budget" {
+		t.Errorf("over-limit row %s stage/reason = (%q, %q), want budget/slice_budget", cutID, cut.Stage, cut.Reason)
+	}
+	var expiredVerdict memory.RowVerdict
+	found := false
+	for _, v := range records[0].Verdicts {
+		if v.ID == expired {
+			expiredVerdict = v
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("validity-withheld row %s absent from verdicts: %+v", expired, records[0].Verdicts)
+	}
+	if expiredVerdict.Kept || expiredVerdict.Stage != "validity" || expiredVerdict.Reason != "expired" {
+		t.Errorf("validity-withheld row verdict = %+v, want dropped at validity/expired", expiredVerdict)
+	}
+}
+
+func TestProjectContextAsOfRecordsRowsCutByResponseCapAsDropped(t *testing.T) {
+	st, _ := projectRecordStore(t)
+	_, session := validityServerFor(t, st)
+	var ids []string
+	for i := 0; i < 6; i++ {
+		content := fmt.Sprintf("project row %02d %s", i, strings.Repeat(fmt.Sprintf("alpha%02d ", i), 220))
+		ids = append(ids, saveValidityRow(t, session, content, map[string]any{"importance": 0.2}))
+	}
+	for i := 0; i < 4; i++ {
+		content := fmt.Sprintf("global row %02d %s", i, strings.Repeat(fmt.Sprintf("beta%02d ", i), 220))
+		ids = append(ids, saveGlobalValidityRow(t, session, content, map[string]any{"importance": 0.9}))
+	}
+
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "vproj",
+		"as_of":      "2035-01-01T00:00:00Z",
+	}))
+	rendered := map[string]bool{}
+	for _, id := range ids {
+		if strings.Contains(out, id) {
+			rendered[id] = true
+		}
+	}
+	if len(rendered) == 0 || len(rendered) == len(ids) {
+		t.Fatalf("fixture did not overflow the response cap: %d of %d rows rendered\n%s", len(rendered), len(ids), out)
+	}
+
+	records, err := st.RetrievalRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("recorded %d rows, want exactly 1. Recorded: %+v", len(records), records)
+	}
+	if len(records[0].Verdicts) != len(ids) {
+		t.Fatalf("verdicts = %d, want one per considered row (%d): %+v", len(records[0].Verdicts), len(ids), records[0].Verdicts)
+	}
+	kept := map[string]bool{}
+	for _, v := range records[0].Verdicts {
+		if v.Kept {
+			kept[v.ID] = true
+			continue
+		}
+		if v.Stage != "response_fit" || v.Reason != "response_budget" {
+			t.Errorf("row %s dropped at (%q, %q), want (response_fit, response_budget)", v.ID, v.Stage, v.Reason)
+		}
+	}
+	if len(kept) != len(rendered) {
+		t.Errorf("recorded kept = %d ids, rendered = %d ids: kept=%v rendered=%v", len(kept), len(rendered), kept, rendered)
+	}
+	for id := range kept {
+		if !rendered[id] {
+			t.Errorf("row %s is recorded as kept but is not in the answer", id)
+		}
+	}
+	for id := range rendered {
+		if !kept[id] {
+			t.Errorf("row %s is in the answer but is not recorded as kept", id)
+		}
+	}
+}
+
+func TestProjectContextAsOfRecordsSoleOversizedRowAsKept(t *testing.T) {
+	st, _ := projectRecordStore(t)
+	srv := New(st, recordTestLogger(), "test")
+	srv.searchMaxBytes = 1000
+	session := connectedClient(t, srv)
+	id := saveValidityRow(t, session, "oversized "+strings.Repeat("solitary ", 300), nil)
+
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "vproj",
+		"as_of":      "2035-01-01T00:00:00Z",
+	}))
+	if !strings.Contains(out, id) {
+		t.Fatalf("the sole oversized row was not kept whole in the answer:\n%s", out)
+	}
+	records, err := st.RetrievalRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 1 || len(records[0].Verdicts) != 1 || records[0].Verdicts[0].ID != id || !records[0].Verdicts[0].Kept {
+		t.Fatalf("records = %+v, want one row verdict keeping the sole oversized row %s", records, id)
+	}
+}
+
+func TestProjectContextAsOfRecordsEmptyOutcomeReasons(t *testing.T) {
+	t.Run("no memories", func(t *testing.T) {
+		st, _ := projectRecordStore(t)
+		_, session := validityServerFor(t, st)
+		saveValidityRow(t, session, "zephyr quartz policy", nil)
+
+		out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+			"project_id": "vproj",
+			"as_of":      "2020-01-01T00:00:00Z",
+		}))
+		if strings.Contains(out, "zephyr quartz policy") {
+			t.Fatalf("a row that did not exist yet was rendered:\n%s", out)
+		}
+		records, err := st.RetrievalRecords(t.Context(), 10)
+		if err != nil {
+			t.Fatalf("RetrievalRecords: %v", err)
+		}
+		if len(records) != 1 {
+			t.Fatalf("recorded %d rows, want exactly 1. Recorded: %+v", len(records), records)
+		}
+		if records[0].Outcome != "empty" || records[0].Reason != "no_memories" {
+			t.Errorf("outcome/reason = (%q, %q), want (empty, no_memories)", records[0].Outcome, records[0].Reason)
+		}
+	})
+	t.Run("all invalid", func(t *testing.T) {
+		st, _ := projectRecordStore(t)
+		_, session := validityServerFor(t, st)
+		saveValidityRow(t, session, "cobalt retired claim", map[string]any{
+			"valid_from":  "2020-01-01",
+			"valid_until": "2021-01-01",
+		})
+
+		out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+			"project_id": "vproj",
+			"as_of":      "2035-01-01T00:00:00Z",
+		}))
+		if strings.Contains(out, "cobalt retired claim") {
+			t.Fatalf("a validity-withheld row was rendered:\n%s", out)
+		}
+		records, err := st.RetrievalRecords(t.Context(), 10)
+		if err != nil {
+			t.Fatalf("RetrievalRecords: %v", err)
+		}
+		if len(records) != 1 {
+			t.Fatalf("recorded %d rows, want exactly 1. Recorded: %+v", len(records), records)
+		}
+		if records[0].Outcome != "empty" || records[0].Reason != "all_invalid" {
+			t.Errorf("outcome/reason = (%q, %q), want (empty, all_invalid)", records[0].Outcome, records[0].Reason)
+		}
+	})
 }
 
 func TestTheProjectContextResourceRecordsBothOfItsReads(t *testing.T) {
