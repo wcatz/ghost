@@ -932,7 +932,7 @@ func runBudget(p *pipeline) {
 			count[bucket]++
 			bytes[bucket] += it.Bytes
 		}
-		rows, items, dropped = trim(rows, items, keepRow, dropped, p, "slice_budget")
+		rows, items, dropped = trim(rows, items, keepRow, dropped, p, reasonSliceBudget)
 	}
 
 	if p.req.Budget.MaxItems > 0 && len(rows) > p.req.Budget.MaxItems {

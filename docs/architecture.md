@@ -2237,8 +2237,11 @@ What exists now:
   `below_floor` there would be a claim against a threshold nobody applied, which is the same error as
   blaming an embedder outage for a weak keyword hit, in the other direction. Presence is the exact -1
   mark and never the sign, in both arms and in every reader of the score: a cosine is in [-1, 1], so
-  one at or below zero was MEASURED and is a very weak match. A block whose every cosine is at or
-  below zero is therefore `weak`/`below_floor` — the arm held a value and judged the rows low — and
+  one at or below zero was MEASURED and is a very weak match. A row at that -1 sentinel still carries
+  an arm value when the vector leg ran and the abstain arm or no-answer bar is on: its stored cosine
+  is read through `rowCosine` by the no-answer step, the floor and the arm-presence check alike. A
+  block whose every cosine is at or below zero is therefore `weak`/`below_floor` — the arm held a
+  value and judged the rows low — and
   counting it as "no vector value" would report `no_floor_arm` for a verdict the vector leg had
   already made. That is the SEAM's rule and Ghost's own leg sits outside it: `*memory.Store` discards
   every candidate whose cosine is not above 0 before fusion, so a shipped query whose rows matched

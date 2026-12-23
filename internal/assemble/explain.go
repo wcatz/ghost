@@ -219,7 +219,7 @@ func (p *pipeline) explainReason(id string, row memory.ExplainRow, rows map[stri
 				"than %d slots for any one category in a %d-row window — so the row was moved behind the "+
 				"window and other categories' rows took the slots",
 				Token(d.category), d.share, slots)
-		case "budget", "slice_budget":
+		case stageBudget, reasonSliceBudget:
 			return fmt.Sprintf("outside the result window: the answer admits only the top %d", p.admitCap())
 		case reasonBudgetDropped:
 			if p.req.Budget.KeepPinned {
