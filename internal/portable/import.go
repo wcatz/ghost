@@ -218,7 +218,7 @@ func readRecords(r io.Reader) ([]parsedRecord, []unreadable, error) {
 			return nil, nil, fmt.Errorf("line %d: a second %q line — an artifact has exactly one header", lineNum, TypeHeader)
 		}
 		if rec.Memory != nil && rec.Type == TypeMemory && otherPayloads(rec, TypeMemory) == "" {
-			if err := memory.CheckImportedID(rec.Memory.ID); err != nil {
+			if err := memory.CheckImportedIDShape(rec.Memory.ID); err != nil {
 				unread = append(unread, unreadable{
 					line: lineNum,
 					result: RecordResult{
@@ -234,7 +234,7 @@ func readRecords(r io.Reader) ([]parsedRecord, []unreadable, error) {
 			}
 		}
 		if rec.Task != nil && rec.Type == TypeTask && otherPayloads(rec, TypeTask) == "" {
-			if err := memory.CheckImportedID(rec.Task.ID); err != nil {
+			if err := memory.CheckImportedIDShape(rec.Task.ID); err != nil {
 				unread = append(unread, unreadable{
 					line: lineNum,
 					result: RecordResult{
@@ -251,7 +251,7 @@ func readRecords(r io.Reader) ([]parsedRecord, []unreadable, error) {
 			}
 		}
 		if rec.Decision != nil && rec.Type == TypeDecision && otherPayloads(rec, TypeDecision) == "" {
-			if err := memory.CheckImportedID(rec.Decision.ID); err != nil {
+			if err := memory.CheckImportedIDShape(rec.Decision.ID); err != nil {
 				unread = append(unread, unreadable{
 					line: lineNum,
 					result: RecordResult{
@@ -268,7 +268,7 @@ func readRecords(r io.Reader) ([]parsedRecord, []unreadable, error) {
 			}
 		}
 		if rec.Link != nil && rec.Type == TypeLink && otherPayloads(rec, TypeLink) == "" {
-			if err := memory.CheckImportedID(rec.Link.SourceID); err != nil {
+			if err := memory.CheckImportedIDShape(rec.Link.SourceID); err != nil {
 				unread = append(unread, unreadable{
 					line: lineNum,
 					result: RecordResult{
@@ -282,16 +282,16 @@ func readRecords(r io.Reader) ([]parsedRecord, []unreadable, error) {
 				})
 				continue
 			}
-			if err := memory.CheckImportedID(rec.Link.TargetID); err != nil {
+			if err := memory.CheckImportedIDShape(rec.Link.TargetID); err != nil {
 				unread = append(unread, unreadable{
 					line: lineNum,
 					result: RecordResult{
 						Type:   TypeLink,
 						Line:   lineNum,
 						Action: ActionReject,
-						// The source id passed the check above, so it can name an
-						// edge whose own label would hold a token, as linkDetail does.
-						Detail: safeDetail("edge id this build will not store", rec.Link.Relation+" "+rec.Link.TargetID, assemble.Token(rec.Link.SourceID)),
+						// The source id names an edge whose own label would hold
+						// a token, as linkDetail does.
+						Detail: safeDetail("edge id this build will not store", rec.Link.Relation+" "+rec.Link.TargetID, memory.GuardedToken("source id", rec.Link.SourceID)),
 						Error:  err,
 					},
 					err: fmt.Errorf("line %d: %s: %w", lineNum, TypeLink, err),
@@ -519,6 +519,10 @@ func planRecords(recs []parsedRecord, unread []unreadable, s *memory.Store, ctx 
 						dropped, reason, task.BlockedBy = task.BlockedBy, DropRejected, ""
 					} else if landed != task.ProjectID {
 						dropped, reason, task.BlockedBy = task.BlockedBy, DropAbsent, ""
+					} else if memory.CheckImportedRef("blocked_by", task.BlockedBy) != nil {
+						// The named record is a skip of a row already held
+						// under that id; the pointer is still not written.
+						dropped, reason, task.BlockedBy = task.BlockedBy, DropTokenShaped, ""
 					}
 				}
 				if dropped != "" {
@@ -572,6 +576,10 @@ func planRecords(recs []parsedRecord, unread []unreadable, s *memory.Store, ctx 
 						dropped, reason, decision.SupersededBy = decision.SupersededBy, DropRejected, ""
 					} else if landed != decision.ProjectID {
 						dropped, reason, decision.SupersededBy = decision.SupersededBy, DropAbsent, ""
+					} else if memory.CheckImportedRef("superseded_by", decision.SupersededBy) != nil {
+						// The named record is a skip of a row already held
+						// under that id; the pointer is still not written.
+						dropped, reason, decision.SupersededBy = decision.SupersededBy, DropTokenShaped, ""
 					}
 				}
 				if dropped != "" {
@@ -702,7 +710,7 @@ func linkKey(l *memory.PortableLink) string {
 // the rendered form, so the detector sees what the artifact carried.
 func linkDetail(l *memory.PortableLink) string {
 	raw := l.Relation + " " + memory.GuardedToken("target id", l.TargetID)
-	return safeDetail(raw, l.Relation+" "+l.TargetID, assemble.Token(l.SourceID))
+	return safeDetail(raw, l.Relation+" "+l.TargetID, memory.GuardedToken("source id", l.SourceID))
 }
 
 func requirePayload(p parsedRecord) error {
@@ -852,9 +860,15 @@ func (st step) run(ctx context.Context, s *memory.Store, report *ImportReport, o
 		}
 		droppedRef = memory.GuardedText(field, droppedRef)
 	}
+	// A refused record's token-shaped id is not carried out in its result; the
+	// line number identifies it. A project id is not token-guarded.
+	id := st.rec.id()
+	if got.action == ActionReject && st.kind != TypeProject && memory.CheckImportedRef("id", id) != nil {
+		id = ""
+	}
 	result := RecordResult{
 		Type:       st.kind,
-		ID:         st.rec.id(),
+		ID:         id,
 		Line:       st.rec.line,
 		Action:     got.action,
 		Detail:     st.detail,

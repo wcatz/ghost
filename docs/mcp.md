@@ -592,8 +592,10 @@ one longer than 128 bytes, or shaped like a credential. A token-shaped id would 
 printed bare on every assembled line and replayed whole into session-start
 blocks, search answers and project context without any redaction, so the token
 guard refuses it, naming the field and the format and never the value, on a
-dry run and an apply run alike. Task and decision ids are refused at parse time
-beside memory and edge endpoint ids, and every report line and error list
+dry run and an apply run alike. A record the store already holds is skipped
+before that guard is asked, so re-running an import over an older store that
+holds token-shaped ids writes nothing and rejects nothing; a new record pointing
+at one travels without the pointer. Every report line and error list
 withholds a token-shaped memory, task, decision or edge id or
 dropped pointer behind the guard's placeholder rather than printing it, and
 puts the record's id (itself withheld if token-shaped) where a token-shaped

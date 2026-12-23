@@ -126,7 +126,7 @@ func TestImportRejectsAMemoryWhoseIDCanForgeALine(t *testing.T) {
 
 // TestImportRejectsTaskAndDecisionIDsShapedLikeAToken is the same artifact
 // boundary for the other two record kinds that carry their own id. Both are
-// rejected at parse time on the dry run and the apply, neither the report nor
+// rejected on the dry run and the apply, neither the report nor
 // the per-record results repeat the id, and the ordinary records around them
 // still land.
 func TestImportRejectsTaskAndDecisionIDsShapedLikeAToken(t *testing.T) {

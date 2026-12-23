@@ -242,8 +242,8 @@ func TestAnImportReportNeverEchoesTokenShapedTaskOrDecisionIDs(t *testing.T) {
 				t.Error("an import with rejected records exited 0")
 			}
 			for _, want := range []string{
-				`line 3  "task id this build will not store"`,
-				`line 4  "decision id this build will not store"`,
+				`line 3  "planted"`,
+				`line 4  "planted"`,
 				"t-ok", "d-ok", "withheld",
 				"that task was rejected", "that decision was rejected",
 			} {
