@@ -8,9 +8,11 @@ import (
 )
 
 // TestFlatNotesArmHandsEverySavedRecordInOrder: the notes arm saves the same
-// records as the Ghost arm, hands each session every record saved before it as
-// a notes file in save order inside the same prompt framing, never asks Ghost
-// for a block, and runs no arc stage.
+// records as the Ghost arm, hands each session the notes file of every record
+// saved before it, in save order inside the same prompt framing, never asks
+// Ghost for a block, and runs no arc stage. CorrectionReplay's notes are under
+// the host's load limit, so the cut does not bite here; the scale arc's tests
+// pin the cut itself.
 func TestFlatNotesArmHandsEverySavedRecordInOrder(t *testing.T) {
 	story := CorrectionReplay()
 	withG, notesG := &fakeGhost{}, &fakeGhost{}
@@ -104,9 +106,35 @@ func TestNotesBlockAnnotatesValidityScopeAndGlobal(t *testing.T) {
 }
 
 func TestFlatNotesAndWithoutGhostAreExclusive(t *testing.T) {
-	r := &Run{Story: CorrectionReplay(), WorkDir: "/w", Ghost: &fakeGhost{}, Agent: &fakeAgent{}, WithoutGhost: true, FlatNotes: true, Out: testWriter{t}}
-	if _, err := r.Execute(context.Background()); err == nil || !strings.Contains(err.Error(), "exclusive") {
-		t.Fatalf("a run with both baselines set was accepted: %v", err)
+	for _, c := range []struct {
+		name                       string
+		without, notes, notesNewer bool
+	}{
+		{"without-ghost and flat-notes", true, true, false},
+		{"without-ghost and flat-notes-newest", true, false, true},
+		{"flat-notes and flat-notes-newest", false, true, true},
+	} {
+		r := &Run{Story: CorrectionReplay(), WorkDir: "/w", Ghost: &fakeGhost{}, Agent: &fakeAgent{},
+			WithoutGhost: c.without, FlatNotes: c.notes, FlatNotesNewest: c.notesNewer, Out: testWriter{t}}
+		if _, err := r.Execute(context.Background()); err == nil || !strings.Contains(err.Error(), "exclusive") {
+			t.Errorf("%s: a two-arm run was accepted: %v", c.name, err)
+		}
+	}
+}
+
+// TestNotesArmsAreRefusedWithFakeHarness: the notes arms grade answer lines
+// only, so a harness that answers with a fixed string has nothing to measure.
+func TestNotesArmsAreRefusedWithFakeHarness(t *testing.T) {
+	for name, cfg := range map[string]config{
+		"-flat-notes":        {fake: true, notes: true},
+		"-flat-notes-newest": {fake: true, notesNewest: true},
+	} {
+		// runs stays 0, so a missing refusal stops at the next check instead
+		// of building the binary.
+		cfg.storyline = "all"
+		if err := run(cfg); err == nil || !strings.Contains(err.Error(), "fixed string") {
+			t.Errorf("%s with -fake-harness was not refused: %v", name, err)
+		}
 	}
 }
 
@@ -133,7 +161,7 @@ func TestSummaryAndExitWithTheNotesArm(t *testing.T) {
 		t.Errorf("an errored notes run did not count: %v", got)
 	}
 	out := formatSummary(cells, 1, defaultMinQualified)
-	if !strings.Contains(out, "| flat-notes | 1 |") || !strings.Contains(out, "n/a (every note)") {
+	if !strings.Contains(out, "| flat-notes | 1 |") || !strings.Contains(out, "n/a (notes file)") {
 		t.Errorf("summary has no notes row:\n%s", out)
 	}
 	if strings.Index(out, "| with-ghost") > strings.Index(out, "| flat-notes") {

@@ -20,7 +20,10 @@ const (
 
 const sessionStartByteCap = 9000
 
-const sessionHostLimit = 10000
+// SessionHostLimit is the host's cap on a hook's output, in characters; over it
+// the host delivers only a preview. eval/storyline holds its with-ghost arm to
+// the same figure.
+const SessionHostLimit = 10000
 
 // A compact handoff is working state, not the block itself: it gets at most a
 // third of the session-start cap so the ranked block still has room even when
@@ -261,7 +264,7 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	budget.KeepPinned = true
 	budget.ReserveByProject = sessionGlobalReserve()
 	budget.ReservePinnedByProject = sessionGlobalPinnedReserve()
-	budget.FramingCeiling = sessionHostLimit
+	budget.FramingCeiling = SessionHostLimit
 	budget.Measure = func(items []assemble.Item, trace *assemble.Trace) int {
 		mem, glob := sessionRowsFrom(items)
 		return len(formatSessionContext(projectID, frame.project, nil, mem, frame.learned, frame.tasks, frame.decisions, frame.interactionCount, glob, tallyFor(trace, len(mem), len(glob))))

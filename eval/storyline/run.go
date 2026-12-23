@@ -14,8 +14,10 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wcatz/ghost/internal/mcpinit"
 	"github.com/wcatz/ghost/internal/memory"
 )
 
@@ -120,8 +122,13 @@ type Result struct {
 	Verdict        string
 	WithoutGhost   bool
 	FlatNotes      bool
-	FakeHarness    bool
-	Probes         map[string]string
+	// FlatNotesNewest marks the newest-lines variant of the notes-file arm: the
+	// same cut, keeping the newest lines instead of the oldest. It is the second
+	// row the scale arc reads, separating a loss about chronology from a loss
+	// about Ghost's selection.
+	FlatNotesNewest bool
+	FakeHarness     bool
+	Probes          map[string]string
 	// Disqualified is empty when the run counts toward its arm's scores. A
 	// non-empty value is the reason it measured nothing and was dropped before
 	// grading: the checks and the judge never run for such a result.
@@ -130,6 +137,9 @@ type Result struct {
 
 // Arm names the arm a result came from, for reports and summaries.
 func (r *Result) Arm() string {
+	if r.FlatNotesNewest {
+		return armFlatNotesNewest
+	}
 	if r.FlatNotes {
 		return armFlatNotes
 	}
@@ -139,13 +149,34 @@ func (r *Result) Arm() string {
 	return armWithGhost
 }
 
-func (r *Result) baseline() bool { return r.WithoutGhost || r.FlatNotes }
+func (r *Result) baseline() bool { return r.WithoutGhost || r.FlatNotes || r.FlatNotesNewest }
 
 const (
-	armWithGhost    = "with-ghost"
-	armWithoutGhost = "without-ghost"
-	armFlatNotes    = "flat-notes"
+	armWithGhost       = "with-ghost"
+	armWithoutGhost    = "without-ghost"
+	armFlatNotes       = "flat-notes"
+	armFlatNotesNewest = "flat-notes-newest"
 )
+
+// The with-ghost host's hook cap: Claude Code caps a hook's additionalContext,
+// systemMessage, initialUserMessage and plain stdout at 10,000 characters, and
+// over it keeps a 2,000-character preview beside a file path. The with-ghost arm
+// holds the session block to that cap, because the host would.
+const (
+	sessionHookCap     = mcpinit.SessionHostLimit
+	sessionHookPreview = 2000
+)
+
+// applyHookCap holds a with-ghost block to the host's real hook cap: a block
+// over 10,000 characters is replaced by its first 2,000 characters, the preview
+// the host delivers in place of the block. The count is in CHARACTERS, as the
+// host counts them, and the preview is a whole number of characters.
+func applyHookCap(block string) string {
+	if utf8.RuneCountInString(block) <= sessionHookCap {
+		return block
+	}
+	return string([]rune(block)[:sessionHookPreview])
+}
 
 // Passed reports whether every GATING check passed; an advisory check (the
 // judge) is reported but never decides. A run with no checks has graded nothing
@@ -207,10 +238,13 @@ type Run struct {
 	Judge        Agent
 	WithoutGhost bool
 	FlatNotes    bool
-	FakeHarness  bool
-	Timeout      time.Duration
-	StageGap     time.Duration
-	Out          io.Writer
+	// FlatNotesNewest runs the newest-lines variant of the notes-file arm: the
+	// same cut, keeping the newest lines. Exclusive with the other two arms.
+	FlatNotesNewest bool
+	FakeHarness     bool
+	Timeout         time.Duration
+	StageGap        time.Duration
+	Out             io.Writer
 
 	lastStageSave time.Time
 }
@@ -247,14 +281,17 @@ func (r *Run) Execute(ctx context.Context) (*Result, error) {
 	if err := r.Story.Validate(); err != nil {
 		return nil, err
 	}
-	if r.WithoutGhost && r.FlatNotes {
-		return nil, fmt.Errorf("a run is one arm: WithoutGhost and FlatNotes are exclusive")
+	if r.WithoutGhost && (r.FlatNotes || r.FlatNotesNewest) {
+		return nil, fmt.Errorf("a run is one arm: WithoutGhost, FlatNotes and FlatNotesNewest are exclusive")
+	}
+	if r.FlatNotes && r.FlatNotesNewest {
+		return nil, fmt.Errorf("a run is one arm: FlatNotes and FlatNotesNewest are exclusive")
 	}
 	if r.Timeout <= 0 {
 		r.Timeout = defaultTimeout
 	}
-	ghostArm := !r.WithoutGhost && !r.FlatNotes
-	res := &Result{Story: r.Story, WorkDir: r.WorkDir, WithoutGhost: r.WithoutGhost, FlatNotes: r.FlatNotes, FakeHarness: r.FakeHarness, SaveOutputs: map[string]string{}, OpeningRaw: map[string]string{}}
+	ghostArm := !r.WithoutGhost && !r.FlatNotes && !r.FlatNotesNewest
+	res := &Result{Story: r.Story, WorkDir: r.WorkDir, WithoutGhost: r.WithoutGhost, FlatNotes: r.FlatNotes, FlatNotesNewest: r.FlatNotesNewest, FakeHarness: r.FakeHarness, SaveOutputs: map[string]string{}, OpeningRaw: map[string]string{}}
 	order := []string{}
 	var notes []Record
 	res.Opening = make(map[string]string, len(r.Story.Opening))
@@ -278,10 +315,15 @@ func (r *Run) Execute(ctx context.Context) (*Result, error) {
 
 	for i, stage := range r.Story.Stages {
 		var block string
-		if r.FlatNotes {
-			block = notesBlock(notes)
+		if r.FlatNotes || r.FlatNotesNewest {
+			block = notesBlockLimited(notes, r.FlatNotesNewest)
 		}
 		if ghostArm {
+			if r.Story.GapBeforeRender {
+				if err := r.awaitStageGap(ctx); err != nil {
+					return nil, fmt.Errorf("stage %d render gap: %w", i+1, err)
+				}
+			}
 			var err error
 			block, err = r.call(ctx, func(c context.Context) (string, error) {
 				if stage.Compact {
@@ -292,6 +334,12 @@ func (r *Run) Execute(ctx context.Context) (*Result, error) {
 			if err != nil {
 				return nil, fmt.Errorf("stage %d injection: %w", i+1, err)
 			}
+			// The host's hook cap, applied as the host would apply it: Ghost's
+			// own session-start cap already sits under this, so the shipped arc
+			// does not reach the preview path, but a block that did exceed the
+			// cap would be held to the host's limit rather than to the model's
+			// context window.
+			block = applyHookCap(block)
 		}
 		var probes map[string]string
 		if ghostArm && len(stage.Probes) > 0 {

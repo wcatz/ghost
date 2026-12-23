@@ -145,13 +145,13 @@ func TestSessionStartFitPassDecidesTheCeilingOnce(t *testing.T) {
 	// started cutting, and the bug could not reproduce) and within a few hundred
 	// bytes of it, and the all-cut framing has to be OVER it (or cutting could
 	// have helped and the rows should have gone).
-	if noCut < sessionHostLimit-bandFramingMargin || noCut >= sessionHostLimit {
+	if noCut < SessionHostLimit-bandFramingMargin || noCut >= SessionHostLimit {
 		t.Fatalf("fixture framing is %d bytes uncut, want within %d of the %d host limit: the band is the case under test",
-			noCut, bandFramingMargin, sessionHostLimit)
+			noCut, bandFramingMargin, SessionHostLimit)
 	}
-	if allCut < sessionHostLimit {
+	if allCut < SessionHostLimit {
 		t.Fatalf("fixture framing is %d bytes with every row cut, want at or over the %d host limit: cutting cannot "+
-			"reach the cap, so this block must keep its rows", allCut, sessionHostLimit)
+			"reach the cap, so this block must keep its rows", allCut, SessionHostLimit)
 	}
 	if len(block) <= sessionStartByteCap {
 		t.Fatalf("fixture block is %d bytes, not over the %d cap — the cap has to bind for the band to be reached",
@@ -223,9 +223,9 @@ func TestSessionStartFitPassStaysUnderTheHostLimitWithPinnedRows(t *testing.T) {
 		if !strings.Contains(block, sizeCut) {
 			continue
 		}
-		if len(block) > sessionHostLimit {
+		if len(block) > SessionHostLimit {
 			t.Errorf("name of %d bytes: the block is %d bytes with rows cut for size, over the %d host limit",
-				nameBytes, len(block), sessionHostLimit)
+				nameBytes, len(block), SessionHostLimit)
 		}
 		if strings.Contains(block, "pinned memories cut") {
 			pinnedCuts++

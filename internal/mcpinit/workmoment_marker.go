@@ -17,7 +17,7 @@ const (
 	workMomentMarkerPrefix   = "working-moment-"
 	workMomentMarkerSuffix   = ".log"
 	workMomentMarkerMaxAge   = 7 * 24 * time.Hour
-	workMomentBudget         = sessionHostLimit
+	workMomentBudget         = SessionHostLimit
 	workMomentMarkerMaxBytes = 256 << 10
 	startToken               = "start"
 )

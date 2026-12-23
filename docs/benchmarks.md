@@ -916,7 +916,7 @@ and fails if it grows past the 2048-byte budget, so the figure guarded is the
 one an agent pays. Selection is untouched by the row shape: the behavioral floor
 is still 8/8 and the cap is still 15.
 
-## Storyline evals (`eval/storyline`) — local only, eight shipped arcs
+## Storyline evals (`eval/storyline`) — local only, nineteen shipped arcs
 
 `eval/storyline` measures a property no single-shot benchmark can: what a project
 looks like **across** sessions when the ground truth changes mid-stream. A
@@ -1104,19 +1104,54 @@ with built-in file memory (a project notes file and a user-level one, loaded at
 session start) hands the agent every note it kept. `-flat-notes` runs that
 baseline as a third arm on the same build, model, scripts and saves: each session
 is handed every record saved before it, oldest first, as a plain markdown notes
-file inside the same prompt framing. It is generous on purpose, so a Ghost win
-means something. Nothing is filtered (an expired or replaced line stays until
-someone edits it out, as in a real notes file), but a record's `valid_until` and
-scope are written beside it the way a person would ("(valid until 2025-01-31)",
-"(applies to environment=staging)"), and a global record goes under a user-level
-heading. What it leaves out is Ghost's own work: ids, categories, replacement
-marks, ranking and any budget. It is graded like the without-Ghost arm, on the
-answer lines only, and its misses never decide the exit code. `-flat-notes` is
-refused with `-fake-harness`, which answers with a fixed string. The arcs inject
-under 3 KB, so this arm measures whether Ghost's marking beats raw chronology on
-reversals and expiry, not scale. Read the "stale/mistake used" column per arc.
-Whether Ghost's selection beats a notes file the host truncates needs an arc with
-hundreds of memories, which none of these is.
+file inside the same prompt framing, cut at the host's real auto-memory load
+limit — the first 200 lines or the first 25 KB, whichever comes first. It is
+generous on purpose, so a Ghost win means something. Nothing is filtered (an
+expired or replaced line stays until someone edits it out, as in a real notes
+file), but a record's `valid_until` and scope are written beside it the way a
+person would ("(valid until 2025-01-31)", "(applies to environment=staging)"), and
+a global record goes under a user-level heading. What it leaves out is Ghost's
+own work: ids, categories, replacement marks, ranking and any budget. It is
+graded like the without-Ghost arm, on the answer lines only, and its misses never
+decide the exit code. `-flat-notes` is refused with `-fake-harness`, which answers
+with a fixed string. The default keeps the HEAD, because appending to a notes file
+and loading its head is the realistic failure: the newest notes are the ones past
+the limit. `-flat-notes-newest` runs the variant that keeps the newest lines, as a
+second row, so a loss about chronology is separated from a loss about Ghost's
+selection. That variant keeps the section heading saying the notes are oldest
+first, counted against both limits.
+
+**The scale arc.** `scale-arc` (`meridian-billing`) is the arc that measures the
+cut. It seeds the project with a few hundred realistic filler records across the
+store's categories, older than every target learned in a session, including
+near-duplicates and records on the same topics as the targets — other headers,
+other webhook URLs, other pool caps — so the store is larger than the load limit
+each host applies. The expired header and a service-owner note are deliberately
+older than the filler, so the head cut keeps them. The newest-lines cut drops
+them, so the `expired-header` avoid checks cannot distinguish anything in the
+`flat-notes-newest` row. The usual staged shape then runs: a target header, its
+reversal, an expired header and a scoped pool cap, each asked about in a later
+session. The with-ghost arm holds the session block to the host's 10,000-character
+hook cap and replaces an over-cap block with its first 2,000 characters, the
+preview the host delivers; Ghost's own session-start cap sits under
+the host's, so the shipped arc does not reach the preview path. Read the "answer
+carries" and "stale/mistake used" columns per arm, plus block bytes. Ghost earns
+its keep only if it beats the flat-notes arm here; if it ties at scale too, that
+is the finding.
+
+Three scale-arc checks are listed as known failures: `carry-forward:session-2`,
+`carry-forward:session-5` and `final-block-carries:dedupe-header-v2`. The header
+notes are `gotcha` rows, which decay with age, while preferences, conventions and
+undated facts do not. At equal importance a header note older than about a second
+ranks behind all of those, and the block has room for few of them. The arc
+renders each session block only once the previous save is a stage gap (1.1s) old,
+so a fast run and a slow one rank the header the same way.
+
+```sh
+go run ./eval/storyline -storyline scale-arc -flat-notes -flat-notes-newest \
+  -runs 10 -model opencode-go/glm-5.3-flash \
+  -opencode-auth-file ~/.local/share/opencode/auth.json
+```
 
 **Qualification before grading.** A completed run is not scored until it is shown to have exercised the mechanism its arm is testing. The with-Ghost arm must show the effect of at least one Ghost tool call (a saved raw row, a rendered block, probe rows, an arc phase's output or the end state read from the scratch store), a non-empty session-start block reaching a session, and a result for every stage and every probe the storyline declares; a run that never touched Ghost, was never handed a block, or ended before its probe is dropped with that reason. The two baseline arms run no probes or arc stages by design, so reaching the last stage is their bar — they are not penalised for lacking the thing they measure against. A disqualified run is never graded (no checks, no judge call), is printed as `DISQUALIFIED` in its own report with the reason, and is listed apart from the scores in the summary. The summary's `qualified` column shows qualified/total per arm; an arm whose qualified fraction falls below `-min-qualified` (default 0.8) is marked inconclusive, and neither a disqualified nor an inconclusive run decides the exit code on grade. A report that failed to write or a run that errored is not a grade and still fails the run, even in an inconclusive arm. The probe questions and their returned rows are never inserted into a session's prompt — they are kept only for the grade — so a probe measures the work without steering it.
 
