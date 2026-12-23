@@ -162,7 +162,8 @@ func (p *pipeline) predicateReason() string {
 // dominantPredicate picks the predicate cause a withholding sentence names, from
 // removals counted by decision reason, and returns it with the removals of all
 // predicate causes together. The verdict and BucketTally both select through it,
-// so their sentences cannot name different causes. A tie goes to the host
+// so they make the same choice among the predicate causes; which stage wins
+// overall is decided by each reader (see dominantCause). A tie goes to the host
 // instructions: "some candidates restate the loaded rules" stays true of a mixed
 // window, where "nothing matched the requested scope" would not.
 func dominantPredicate(counts map[string]int) (string, int) {

@@ -115,10 +115,12 @@ func CountsFor(trace *Trace, bucket string, shown int) BucketTally {
 	return t
 }
 
-// dominantCause picks a tally's reason the way the verdict picks its own: the
-// two validity states are one cause, the predicates are compared as one stage
-// and then among themselves, and a tie goes to the earlier stage. order holds
-// the causes in the order the trace first recorded them.
+// dominantCause picks a tally's reason: the two validity states are one cause,
+// the predicates are compared as one stage and then among themselves, and a tie
+// goes to the earlier stage. Near-duplicate drops have no vote here, unlike in
+// the verdict, so when they outnumber every other cause the verdict is
+// all_dedup_dropped while the tally names the largest of the others. order
+// holds the causes in the order the trace first recorded them.
 func dominantCause(counts map[string]int, order []string) string {
 	best, bestN := validityExpired, counts[validityExpired]+counts[validityFuture]
 	if counts[validityExpired] == 0 {

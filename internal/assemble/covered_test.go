@@ -200,3 +200,32 @@ func TestDedupedBesideCoveredDoesNotClaimEveryCandidate(t *testing.T) {
 		t.Errorf("WithheldNote and EmptyNote disagree beside a deduped row:\n got %q\nwant %q", note, want)
 	}
 }
+
+// TestDedupMajorityNamesDedupInTheVerdictOnly pins where the two readers part:
+// near-duplicate drops outvote the covered row in the verdict, and have no vote
+// in the tally, whose note still claims only some candidates.
+func TestDedupMajorityNamesDedupInTheVerdictOnly(t *testing.T) {
+	set := passiveSet(globalCandidate("g1", 0.9))
+	set.DroppedLosers = []memory.DroppedLoser{
+		droppedLoser(globalCandidate("gdup1", 0.8), "g1"),
+		droppedLoser(globalCandidate("gdup2", 0.7), "g1"),
+	}
+	req := passiveRequest()
+	req.Budget.Slices = []Slice{{
+		Bucket: memory.GlobalProjectID, MaxItems: 8, OverFetch: 16,
+		Order: "pinned_importance_updated", DemotionThreshold: 0.85, DropDemotedLosers: true,
+	}}
+	req.Covered = func(c memory.Candidate) bool { return c.ID == "g1" }
+	res := run(t, &fakeRetriever{set: set}, req)
+
+	if res.Reason != reasonAllDedupDropped {
+		t.Errorf("verdict reason = %q, want %q", res.Reason, reasonAllDedupDropped)
+	}
+	tally := CountsFor(res.Trace, memory.GlobalProjectID, 0)
+	if tally.Reason != ReasonHostInstructions || tally.Deduped != 2 {
+		t.Errorf("tally = %+v, want reason %q beside 2 deduped", tally, ReasonHostInstructions)
+	}
+	if note := tally.WithheldNote(); !strings.Contains(note, "Some candidates") {
+		t.Errorf("WithheldNote = %q, want the mixed host-instruction note", note)
+	}
+}
