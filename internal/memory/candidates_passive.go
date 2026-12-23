@@ -866,6 +866,11 @@ func containsPassiveRow(rows []passiveRow, id string) bool {
 	return false
 }
 
+// passiveTwoPass selects the unpinned rows needed to complete the behavioral
+// floor, then backfills the pool from the window in rank order. Pinned rows
+// are already reserved ahead of ranking, so they stay out of the pick (keeping
+// their window order rather than being lifted ahead of higher-ranked pins) but
+// still count toward the floor and category caps they satisfy.
 func passiveTwoPass(rows []passiveRow, pol SlicePolicy, poolCap int) ([]passiveRow, int) {
 	behavioral := make(map[string]bool, len(pol.BehaviorCategories))
 	for _, c := range pol.BehaviorCategories {
@@ -874,12 +879,19 @@ func passiveTwoPass(rows []passiveRow, pol SlicePolicy, poolCap int) ([]passiveR
 	used := make(map[string]bool, len(rows)+1)
 	picked := make([]passiveRow, 0, len(rows))
 	counts := make(map[string]int, len(behavioral))
+	held := 0
+	for _, r := range rows {
+		if r.mem.Pinned && behavioral[r.mem.Category] {
+			held++
+			counts[r.mem.Category]++
+		}
+	}
 	for {
 		best := -1
 		var bestScore float64
 		for i, r := range rows {
 			cat := r.mem.Category
-			if used[r.mem.ID] || !behavioral[cat] {
+			if used[r.mem.ID] || r.mem.Pinned || !behavioral[cat] {
 				continue
 			}
 			if capN, ok := pol.CategoryCaps[cat]; ok && capN > 0 && counts[cat] >= capN {
@@ -893,7 +905,7 @@ func passiveTwoPass(rows []passiveRow, pol SlicePolicy, poolCap int) ([]passiveR
 				best, bestScore = i, s
 			}
 		}
-		if best == -1 || len(picked) >= pol.BehaviorFloor {
+		if best == -1 || held+len(picked) >= pol.BehaviorFloor {
 			break
 		}
 		used[rows[best].mem.ID] = true

@@ -198,6 +198,108 @@ func TestAnUnreadableLinksTableDoesNotEmptyThePassiveRead(t *testing.T) {
 	}
 }
 
+// TestPinnedRowsKeepRankOrderThroughBehavioralFloor: the behavioral floor
+// selects its rule-category rows from the unpinned population. If it also picks
+// pinned rows into weighted-score order, passiveArrange stable-partitions them
+// to the front in that scrambled order, so a lower-ranked rule-category pin
+// precedes higher-ranked pins and takes a slot when the cap cuts the tail.
+func TestPinnedRowsKeepRankOrderThroughBehavioralFloor(t *testing.T) {
+	rules := map[string]bool{"g00": true, "g02": true, "g04": true, "g06": true}
+	importances := map[string]float32{
+		"g00": 0.99, "g01": 0.98, "g02": 0.97, "g03": 0.96,
+		"g04": 0.90, "g05": 0.95, "g06": 0.89, "g07": 0.94,
+		"g08": 0.93, "g09": 0.92,
+	}
+	var extra []pinSlotRow
+	for i := 0; i < 10; i++ {
+		id := fmt.Sprintf("g%02d", i)
+		cat := "fact"
+		if rules[id] {
+			cat = "preference"
+		}
+		extra = append(extra, pinSlotRow{id: id, project: "_global", category: cat, importance: importances[id], pinned: true})
+	}
+	extra = append(extra,
+		pinSlotRow{id: "u00", project: "_global", category: "gotcha", importance: 0.50},
+		pinSlotRow{id: "u01", project: "_global", category: "convention", importance: 0.40},
+	)
+	st := pinSlotStore(t, 0, extra...)
+	pol := SlicePolicy{
+		Bucket: "_global", Order: OrderPinnedImportanceUpdated,
+		TwoPass: true, BehaviorFloor: 6,
+		BehaviorCategories: []string{"gotcha", "convention", "preference"},
+		OverFetch:          16, ItemCap: 8,
+		DemotionThreshold: 0.85, DropDemotedLosers: true,
+	}
+	set, err := st.Candidates(context.Background(), passiveRequest("proj", pol))
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	ids := passiveIDs(set)
+	// The pinned rows, in the bucket's rank order (importance descending).
+	wantPins := []string{"g00", "g01", "g02", "g03", "g05", "g07", "g08", "g09", "g04", "g06"}
+	if len(ids) < len(wantPins) {
+		t.Fatalf("rows = %v, want at least the %d pinned rows", ids, len(wantPins))
+	}
+	assertIDs(t, ids[:len(wantPins)], wantPins)
+	// The cap of 8 keeps the eight highest-ranked pins and cuts the two lowest.
+	head := ids[:pol.ItemCap]
+	for _, cut := range []string{"g04", "g06"} {
+		if containsStr(head, cut) {
+			t.Errorf("lower-ranked pin %s is in the capped head %v: the behavioral floor scrambled pinned rank order", cut, head)
+		}
+	}
+	for _, kept := range []string{"g08", "g09"} {
+		if !containsStr(head, kept) {
+			t.Errorf("higher-ranked pin %s is outside the capped head %v: the behavioral floor scrambled pinned rank order", kept, head)
+		}
+	}
+}
+
+// TestPinnedRuleRowsCountTowardBehavioralFloor: pinned rule rows satisfy the
+// floor but stay out of the weighted pick, so the remaining slots belong to the
+// highest-ranked unpinned rows (here facts) rather than being spent on low-ranked
+// unpinned rules on top of the pins.
+func TestPinnedRuleRowsCountTowardBehavioralFloor(t *testing.T) {
+	var extra []pinSlotRow
+	for i := 0; i < 6; i++ {
+		extra = append(extra, pinSlotRow{
+			id: fmt.Sprintf("p%02d", i), project: "_global",
+			category: "preference", importance: 0.90, pinned: true,
+		})
+	}
+	for i := 0; i < 5; i++ {
+		extra = append(extra, pinSlotRow{
+			id: fmt.Sprintf("c%02d", i), project: "_global",
+			category: "convention", importance: 0.20,
+		})
+	}
+	for i := 0; i < 3; i++ {
+		extra = append(extra, pinSlotRow{
+			id: fmt.Sprintf("f%02d", i), project: "_global",
+			category: "fact", importance: 1.0,
+		})
+	}
+	st := pinSlotStore(t, 0, extra...)
+	pol := SlicePolicy{
+		Bucket: "_global", Order: OrderPinnedImportanceUpdated,
+		TwoPass: true, BehaviorFloor: 6,
+		BehaviorCategories: []string{"gotcha", "convention", "preference"},
+		OverFetch:          16, ItemCap: 8,
+		DemotionThreshold: 0.85, DropDemotedLosers: true,
+	}
+	set, err := st.Candidates(context.Background(), passiveRequest("proj", pol))
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	ids := passiveIDs(set)
+	wantHead := []string{"p00", "p01", "p02", "p03", "p04", "p05", "f00", "f01"}
+	if len(ids) < len(wantHead) {
+		t.Fatalf("rows = %v, want at least the capped head %v", ids, wantHead)
+	}
+	assertIDs(t, ids[:pol.ItemCap], wantHead)
+}
+
 // TestTwoPinnedNearDuplicatesBothStayOnTheGlobalDropBucket: the `_global`
 // bucket REMOVES a near-duplicate loser, and nearDuplicatePenaltyRows flips the
 // verdict only when exactly one side is protected. With both rows pinned the
