@@ -3,10 +3,13 @@ package mcpinit
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wcatz/ghost/internal/memory"
 )
@@ -111,5 +114,70 @@ func TestSessionStartRoutedToGlobalCountsGlobalsBeyondWindow(t *testing.T) {
 	}
 	if strings.Contains(block, "**Memories") {
 		t.Fatalf("a session routed to _global rendered a project Memories section:\n%s", block)
+	}
+}
+
+// TestHistoricalSessionRoutedToGlobalReadsTheBucketOnce is the historical
+// counterpart of the routed-bucket fix: `ghost context --as-of` must not read
+// `_global` as both the project and the global bucket, which printed every
+// global row twice, and it must still disclose an unversioned row's unknown
+// gap from the one global read.
+func TestHistoricalSessionRoutedToGlobalReadsTheBucketOnce(t *testing.T) {
+	home := t.TempDir()
+	setHome(t, home)
+	xdgData := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("GHOST_ROUTING_DEFAULT_PROJECT", memory.GlobalProjectID)
+
+	ghostDir := filepath.Join(xdgData, "ghost")
+	if err := os.MkdirAll(ghostDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	db, err := memory.OpenDB(filepath.Join(ghostDir, "ghost.db"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	store := memory.NewStore(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		t.Fatalf("EnsureProject(_global): %v", err)
+	}
+	knownIDs := make([]string, 0, 2)
+	for _, content := range []string{
+		"always use nerdctl for local container work",
+		"always use podman for remote container work",
+	} {
+		id, _, _, err := store.UpsertWithProvenance(ctx, memory.GlobalProjectID, "preference",
+			content, "manual", 0.8, nil, memory.Provenance{})
+		if err != nil {
+			t.Fatalf("save known global row: %v", err)
+		}
+		knownIDs = append(knownIDs, id)
+	}
+	const legacyID = "glegacy01"
+	created := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC).Format(memory.StoredStampLayout)
+	if _, err := db.Exec(`
+		INSERT INTO memories (id, project_id, category, content, source, importance, created_at, updated_at)
+		VALUES (?, '_global', 'preference', 'a global row recorded before the history table', 'manual', 0.7, ?, ?)`,
+		legacyID, created, created); err != nil {
+		t.Fatalf("insert legacy global row: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	at := time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC)
+	block := RenderSessionContextAt(home, &at)
+	for _, id := range knownIDs {
+		if got := strings.Count(block, id); got != 1 {
+			t.Fatalf("global row %q appears %d times in the historical block, want once:\n%s", id, got, block)
+		}
+	}
+	if got := strings.Count(block, legacyID); got != 0 {
+		t.Fatalf("the unversioned row %q appears %d times, want 0 because its version is unknown:\n%s", legacyID, got, block)
+	}
+	if want := memory.AsOfUnknownNote(1); !strings.Contains(block, want) {
+		t.Fatalf("the historical routed block dropped the unknown-version note %q:\n%s", want, block)
 	}
 }

@@ -664,7 +664,7 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 	)
 	scope := config.LoadForHook().Injection.SessionScope
 
-	if projectID != "" {
+	if projectID != "" && projectID != memory.GlobalProjectID {
 		set, err := store.MemoriesAsOf(context.Background(), projectID, asOf)
 		switch {
 		case err != nil:
@@ -684,10 +684,11 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 
 		globalItems, w, globalsRankedOut = historicalSessionItems(gset.Live(), memory.GlobalProjectID, scope, globalsCap, asOf)
 		withheldAtT += w
-		if projectID == "" {
+		if projectID == "" || projectID == memory.GlobalProjectID {
 			// A project-scoped read already includes _global rows in its
 			// Unknown count; this separate global read is the only gap
-			// report when no project resolves.
+			// report when no project resolves or the session resolved to
+			// the global bucket itself.
 			gapNote = gset.UnknownNote()
 		}
 	}
