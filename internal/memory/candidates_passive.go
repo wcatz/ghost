@@ -648,9 +648,45 @@ func (s *Store) selectPassive(ctx context.Context, memories []Memory, pol SliceP
 	// the tail and lead the set the demotions run over, so they are never outside
 	named := s.passiveSupersededBy(ctx, eligible)
 	supersededBy := passivePinnedOnly(named, eligible)
-	chosen, rest, floor := passiveSelect(eligible, pol)
-	chosen, rest = passiveReserve(chosen, rest, supersededBy)
-	chosen, removed := s.passiveDemote(ctx, chosen, pol, now)
+	available := eligible
+	var chosen, rest []passiveRow
+	var floor map[string]bool
+	var removed []passiveLoser
+	var observed []string
+	observedSeen := make(map[string]bool)
+	for {
+		chosen, rest, floor = passiveSelect(available, pol)
+		chosen, rest = passiveReserve(chosen, rest, supersededBy)
+		var dropped []passiveLoser
+		chosen, dropped = s.passiveDemote(ctx, chosen, observed, pol, now)
+		removed = append(removed, dropped...)
+		for _, l := range dropped {
+			if !observedSeen[l.row.mem.ID] {
+				observedSeen[l.row.mem.ID] = true
+				observed = append(observed, l.row.mem.ID)
+			}
+		}
+		spent := false
+		drop := make(map[string]bool, len(dropped))
+		for _, l := range dropped {
+			drop[l.row.mem.ID] = true
+			if floor[l.row.mem.ID] {
+				spent = true
+			}
+		}
+		if !spent {
+			break
+		}
+		// A floor pick removed as a loser no longer fills its floor slot, so
+		// reselect from the rows the removal left behind.
+		next := make([]passiveRow, 0, len(available))
+		for _, r := range available {
+			if !drop[r.mem.ID] {
+				next = append(next, r)
+			}
+		}
+		available = next
+	}
 	chosen = passiveArrange(chosen, supersededBy)
 	rest = append(rest, withheld...)
 
@@ -925,10 +961,7 @@ func passiveTwoPass(rows []passiveRow, pol SlicePolicy, poolCap int) ([]passiveR
 	return picked, floorN
 }
 
-func (s *Store) passiveDemote(ctx context.Context, rows []passiveRow, pol SlicePolicy, now time.Time) ([]passiveRow, []passiveLoser) {
-	if len(rows) < 2 {
-		return rows, nil
-	}
+func (s *Store) passiveDemote(ctx context.Context, rows []passiveRow, observed []string, pol SlicePolicy, now time.Time) ([]passiveRow, []passiveLoser) {
 	ids := make([]string, len(rows))
 	// Pinned || RetentionExempt, so this must too or the two orderings disagree
 	supersedeProtected := make(map[string]bool, len(rows))
@@ -941,7 +974,19 @@ func (s *Store) passiveDemote(ctx context.Context, rows []passiveRow, pol SliceP
 		}
 		nearDupProtected[r.mem.ID] = r.mem.Pinned || exempt
 	}
-	if penalty, err := SupersedePenalties(ctx, s.queryDB(), ids, supersedeProtected); err != nil {
+	// Rows a previous pass removed are not selected, but their supersedes edges
+	// still sink their targets, so the lookup keeps their ids.
+	lookupIDs := make([]string, len(ids)+len(observed))
+	copy(lookupIDs, ids)
+	for _, id := range observed {
+		if !containsString(lookupIDs, id) {
+			lookupIDs = append(lookupIDs, id)
+		}
+	}
+	if len(lookupIDs) < 2 {
+		return rows, nil
+	}
+	if penalty, err := SupersedePenalties(ctx, s.queryDB(), lookupIDs, supersedeProtected); err != nil {
 		s.logger.Warn("candidates: passive supersede demotion lookup failed", "error", err)
 	} else if len(penalty) > 0 {
 		rows = StableDemote(rows, func(r passiveRow) string { return r.mem.ID }, penalty)
