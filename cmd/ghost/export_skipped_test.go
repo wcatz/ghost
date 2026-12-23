@@ -135,6 +135,17 @@ func TestAnExportThatLeftTokenShapedIDsOutWithholdsThemAndNamesWhereToFindThem(t
 	plantExportRow(t, db, `INSERT INTO decisions (id, project_id, title, decision, rationale, status, superseded_by, created_at, updated_at)
 	                        VALUES ('d-ref', 'p1', 'an old decision', 'd', 'r', 'superseded', ?, datetime('now'), datetime('now'))`,
 		token)
+	// Rows under that project carry its id in project_id, so a printed query
+	// selecting the column would return the withheld value.
+	plantExportRow(t, db, `INSERT INTO memories (id, project_id, category, content, source, tags, created_at, updated_at)
+	                        VALUES ('m-under', ?, 'fact', 'under the nameless project', 'mcp', '[]', datetime('now'), datetime('now'))`,
+		token)
+	plantExportRow(t, db, `INSERT INTO tasks (id, project_id, title, status, priority, created_at, updated_at)
+	                        VALUES ('t-under', ?, 'under it', 'pending', 2, datetime('now'), datetime('now'))`,
+		token)
+	plantExportRow(t, db, `INSERT INTO decisions (id, project_id, title, decision, rationale, status, created_at, updated_at)
+	                        VALUES ('d-under', ?, 'under it', 'd', 'r', 'active', datetime('now'), datetime('now'))`,
+		token)
 
 	path := filepath.Join(t.TempDir(), "artifact.jsonl")
 	var summary, warn strings.Builder
@@ -150,10 +161,10 @@ func TestAnExportThatLeftTokenShapedIDsOutWithholdsThemAndNamesWhereToFindThem(t
 	for _, want := range []string{
 		"withheld",
 		"GitHub personal access token",
-		"4 records left out",
+		"7 records left out",
 		"a record's id",
 		"created_at",
-		"SELECT rowid, project_id, created_at",
+		"SELECT rowid, created_at FROM memories",
 		// A memory and a project can be deleted on their own, a task or
 		// decision cannot.
 		"A memory and a project can be deleted on their own",

@@ -39,7 +39,7 @@ func TestTheExportReportWithholdsATokenShapedSkippedIDAndLinkDetail(t *testing.T
 	if strings.Contains(report, token) || strings.Contains(report, "ghp_") {
 		t.Errorf("the skipped report echoed the token-shaped value:\n%s", report)
 	}
-	for _, want := range []string{"withheld", "created_at", "SELECT rowid, project_id, created_at", "m-source"} {
+	for _, want := range []string{"withheld", "created_at", "SELECT rowid, created_at FROM memories", "m-source"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("the skipped report is missing %q:\n%s", want, report)
 		}
