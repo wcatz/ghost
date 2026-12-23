@@ -278,16 +278,17 @@ func writeCellReport(dir string, story Storyline, arm string, n int, res *Result
 func exitFailures(cells []cell, minQualified float64) []string {
 	var failed []string
 	for _, c := range cells {
-		if armInconclusive(cells, c.story.Key, c.arm, minQualified) {
-			continue
-		}
 		if c.reportErr != nil {
 			failed = append(failed, fmt.Sprintf("%s %s run %d: report not written: %v", c.story.Key, c.arm, c.run, c.reportErr))
 		}
-		switch {
-		case c.err != nil:
+		if c.err != nil {
 			failed = append(failed, fmt.Sprintf("%s %s run %d errored", c.story.Key, c.arm, c.run))
-		case c.arm == armWithGhost && c.res != nil && c.res.Disqualified == "" && !c.res.Passed():
+			continue
+		}
+		if armInconclusive(cells, c.story.Key, c.arm, minQualified) {
+			continue
+		}
+		if c.arm == armWithGhost && c.res != nil && c.res.Disqualified == "" && !c.res.Passed() {
 			failed = append(failed, fmt.Sprintf("%s run %d: %s", c.story.Key, c.run, strings.Join(c.res.FailedNames(), ", ")))
 		}
 	}
