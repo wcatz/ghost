@@ -56,6 +56,10 @@ type CandidateRequest struct {
 	// query with no policy is refused, not served as an empty set — that would read
 	// as an empty store.
 	Passive []SlicePolicy
+	// CountValidityExcluded makes a passive read count each bucket's rows outside
+	// their validity window even when the bucket returns rows, for a caller that
+	// must know none exist before it speaks for every candidate.
+	CountValidityExcluded bool
 }
 
 // Fetch is the retrieval depth. FTSTopK and VectorTopK are the per-leg depths
@@ -117,6 +121,9 @@ type CandidateSet struct {
 	Widened          bool
 	Unrecorded       int
 	ValidityExcluded int
+	// ValidityCensusCapped reports that a passive bucket's validity count stopped
+	// at PassiveEligibleCountCap rows read, so ValidityExcluded is a lower bound.
+	ValidityCensusCapped bool
 	// PinnedBeyond is, per project, how many eligible pinned rows the LIMIT kept
 	// out: only set when the whole window is pinned. It lets the assembler report
 	// how many pins a cap cut that it never saw. The window is the over-fetch,
