@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"maps"
 	"regexp"
@@ -467,18 +468,39 @@ func TestProjectContextCutSummaryOffersALowerLimitWhenAllRowsArePinned(t *testin
 	}
 }
 
-func createCapRows(t *testing.T, srv *Server, projectID string, n int, pin bool) {
+const capRowStamp = "2026-06-01 00:00:00"
+
+// capRowID is a fixed 32-hex id, the same length Create mints, so ordering by
+// id is stable on every run.
+func capRowID(projectID string, i int) string {
+	seed := uint64(i + 1)
+	if projectID == memory.GlobalProjectID {
+		seed += 1 << 32
+	}
+	return fmt.Sprintf("%032x", seed)
+}
+
+// createCapRows stamps every row with one fixed time. datetime('now') is
+// second-resolution, so rows created a few microseconds apart can otherwise
+// straddle a second boundary; distinct created_at stamps let the lexical
+// replacement pass mark older rows, which changes the answer's byte length.
+func createCapRows(t *testing.T, db *sql.DB, store *memory.Store, projectID string, n int, pin bool) {
 	t.Helper()
 	ctx := context.Background()
 	for i := range n {
-		id, err := srv.store.Create(ctx, projectID, memory.Memory{
+		id := capRowID(projectID, i)
+		if _, err := store.CreateWithID(ctx, projectID, id, memory.Memory{
 			Category: "fact", Content: fmt.Sprintf("%s row %d %s", projectID, i, strings.Repeat("x", 900)), Source: "mcp", Importance: 0.5,
-		})
-		if err != nil {
-			t.Fatalf("Create: %v", err)
+		}); err != nil {
+			t.Fatalf("CreateWithID: %v", err)
+		}
+		if _, err := db.ExecContext(ctx,
+			`UPDATE memories SET created_at = ?, updated_at = ? WHERE id = ?`,
+			capRowStamp, capRowStamp, id); err != nil {
+			t.Fatalf("stamp row %s: %v", id, err)
 		}
 		if pin {
-			if err := srv.store.TogglePin(ctx, id, true); err != nil {
+			if err := store.TogglePin(ctx, id, true); err != nil {
 				t.Fatalf("TogglePin: %v", err)
 			}
 		}
@@ -502,16 +524,17 @@ func TestProjectContextLowerLimitOfferMatchesWhatLimitOneReturns(t *testing.T) {
 		{name: "the summary is too large for any limit", project: 12, learned: 20800},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, session := newCapSession(t)
-			createCapRows(t, srv, "abc123", tc.project, tc.pin)
+			db, store, srv := newStoreWithDB(t)
+			session := connectedClient(t, srv)
+			createCapRows(t, db, store, "abc123", tc.project, tc.pin)
 			if tc.globals > 0 {
-				if err := srv.store.EnsureProject(context.Background(), memory.GlobalProjectID, memory.GlobalProjectID, memory.GlobalProjectID); err != nil {
+				if err := store.EnsureProject(context.Background(), memory.GlobalProjectID, memory.GlobalProjectID, memory.GlobalProjectID); err != nil {
 					t.Fatalf("EnsureProject: %v", err)
 				}
-				createCapRows(t, srv, memory.GlobalProjectID, tc.globals, false)
+				createCapRows(t, db, store, memory.GlobalProjectID, tc.globals, false)
 			}
 			learned := strings.Repeat("s", tc.learned)
-			if err := srv.store.UpdateLearnedContext(context.Background(), "abc123", learned, ""); err != nil {
+			if err := store.UpdateLearnedContext(context.Background(), "abc123", learned, ""); err != nil {
 				t.Fatalf("UpdateLearnedContext: %v", err)
 			}
 
@@ -535,16 +558,17 @@ func TestProjectContextLowerLimitOfferMatchesWhatLimitOneReturns(t *testing.T) {
 // Composing the limit 1 answer to decide on the offer is not a read the caller
 // made, so it leaves no retrieval record.
 func TestProjectContextLowerLimitCheckRecordsNothing(t *testing.T) {
-	srv, session := newCapSession(t)
-	createCapRows(t, srv, "abc123", 13, false)
-	if err := srv.store.UpdateLearnedContext(context.Background(), "abc123", strings.Repeat("s", 5060), ""); err != nil {
+	db, store, srv := newStoreWithDB(t)
+	session := connectedClient(t, srv)
+	createCapRows(t, db, store, "abc123", 13, false)
+	if err := store.UpdateLearnedContext(context.Background(), "abc123", strings.Repeat("s", 5060), ""); err != nil {
 		t.Fatalf("UpdateLearnedContext: %v", err)
 	}
 	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "test-project", "limit": 100}))
 	if !strings.Contains(out, projectLearnedLimitAdvice) {
 		t.Fatalf("the fixture did not reach the lower limit check: %s", tail(out, 600))
 	}
-	records, err := srv.store.(*memory.Store).RetrievalRecords(t.Context(), 10)
+	records, err := store.RetrievalRecords(t.Context(), 10)
 	if err != nil {
 		t.Fatalf("RetrievalRecords: %v", err)
 	}
