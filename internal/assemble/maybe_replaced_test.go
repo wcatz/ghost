@@ -168,6 +168,41 @@ func TestRunPassiveReplacementTakesOnlyAnUnreservedSlot(t *testing.T) {
 	}
 }
 
+// TestRunPassiveReplacementCannotDisplaceAPinnedRowsSuperseder: the superseder
+// of a pinned row holds a reserved slot, so a lexical replacement behind the
+// cap may not take it and leave that pin unmarked.
+func TestRunPassiveReplacementCannotDisplaceAPinnedRowsSuperseder(t *testing.T) {
+	mk := func(id, cat string, score float64) memory.Candidate {
+		c := candidate(id, "proj", cat, "a project memory "+id, score)
+		c.FetchedBy = "proj"
+		return c
+	}
+	sup := mk("sup", "fact", 0.9)
+	sup.SupersederReserved = true
+	pinT := mk("pinT", "convention", 0.8)
+	pinT.Pinned = true
+	pinT.SupersededBy = []string{"sup"}
+	pin1 := mk("pin1", "pattern", 0.7)
+	pin1.Pinned = true
+	old := mk("old", "gotcha", 0.6)
+	old.MaybeReplacedBy = []string{"new"}
+	fill := mk("fill", "decision", 0.5)
+	newer := mk("new", "architecture", 0.4)
+	req := passiveRequest()
+	req.Budget.Slices = []Slice{{Bucket: "proj", MaxItems: 4, ClampBytes: 200}}
+	res := run(t, &fakeRetriever{set: passiveSet(sup, pinT, pin1, old, fill, newer)}, req)
+	if got := itemIDs(res.Items); !eq(got, []string{"sup", "pinT", "pin1", "old"}) {
+		t.Errorf("answer %v, want [sup pinT pin1 old]: the pinned row's superseder keeps its slot", got)
+	}
+	pin := itemByID(t, res.Items, "pinT")
+	if len(pin.SupersededBy) != 1 || pin.SupersededBy[0] != "sup" {
+		t.Errorf("pinT SupersededBy = %v, want [sup]", pin.SupersededBy)
+	}
+	if !strings.Contains(pin.Line(), SupersededMarker) {
+		t.Errorf("pinT line does not carry %s: %q", SupersededMarker, pin.Line())
+	}
+}
+
 // TestRunPassiveReplacementLeavesADiversityAdmittedRowItsSlot: stage 7 brought
 // the gotcha into the window in place of a third fact; the replacement may not
 // take that slot back.

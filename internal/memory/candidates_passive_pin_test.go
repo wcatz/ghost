@@ -177,7 +177,43 @@ func TestTheReplacementOfASupersededPinnedRowGetsASlotToo(t *testing.T) {
 			if indexOf(ids, "the_pin") != indexOf(ids, "the_new")+1 {
 				t.Errorf("the superseded pin must sit directly behind its replacement: %v", head)
 			}
+			c, _ := pinCandidateByID(set, "the_new")
+			if !c.SupersederReserved {
+				t.Error("SupersederReserved = false, want true: the replacement of a pinned row is reserved a slot")
+			}
 		})
+	}
+}
+
+// TestAPersistentPinnedRowsReplacementIsNotReserved: a keep-forever pinned row
+// still names its superseder for the marker but does not reserve it a slot.
+func TestAPersistentPinnedRowsReplacementIsNotReserved(t *testing.T) {
+	st := pinSlotStore(t, 20,
+		pinSlotRow{id: "the_pin", project: "proj", category: "fact", importance: 0.1, pinned: true},
+		pinSlotRow{id: "the_new", project: "proj", category: "fact", importance: 0.05})
+	if _, err := st.db.Exec(`UPDATE memories SET retention = ? WHERE id = ?`, RetentionPersistent, "the_pin"); err != nil {
+		t.Fatalf("set persistent: %v", err)
+	}
+	if err := st.CreateLink(context.Background(), "the_new", "the_pin", "supersedes", 1, "manual"); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	set, err := st.Candidates(context.Background(), passiveRequest("proj", pinSessionPolicy()))
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	c, ok := pinCandidateByID(set, "the_new")
+	if !ok {
+		t.Fatal("the replacement is not in the set")
+	}
+	if c.SupersederReserved {
+		t.Error("SupersederReserved = true, want false for a persistent pinned row")
+	}
+	p, ok := pinCandidateByID(set, "the_pin")
+	if !ok {
+		t.Fatal("the pinned row is not in the set")
+	}
+	if len(p.SupersededBy) != 1 || p.SupersededBy[0] != "the_new" {
+		t.Errorf("SupersededBy = %v, want [the_new]: a keep-forever target is still named", p.SupersededBy)
 	}
 }
 
