@@ -162,38 +162,37 @@ func projectNotRegisteredAsOf(asked string, asOf time.Time) string {
 		memory.RefusalArg("project_id", asked), asOf.Format(time.RFC3339))
 }
 
-func (s *Server) projectContextGlobalRows(ctx context.Context, limit int, alreadyShown, carried []assemble.Item, carriedLine string) (rows []assemble.Item, line string) {
-	rows = carried
-	line = carriedLine
-	if globals, err := s.projectContextGlobals(ctx, limit); err == nil {
-		seen := make(map[string]bool, len(alreadyShown))
-		for _, it := range alreadyShown {
-			seen[it.ID] = true
-		}
-		inSecond := make(map[string]bool, len(globals.Items))
-		for _, g := range globals.Items {
-			inSecond[g.ID] = true
-		}
-		rows = make([]assemble.Item, 0, len(carried)+len(globals.Items))
-		rows = append(rows, carried...)
-		shownElsewhere := 0
-		for _, c := range carried {
-			if c.Pinned && !inSecond[c.ID] {
-				shownElsewhere++
-			}
-		}
-		for _, g := range globals.Items {
-			if !seen[g.ID] {
-				rows = append(rows, g)
-			}
-		}
-		cut := 0
-		if globals.Trace != nil {
-			cut = globals.Trace.PinnedCut[memory.GlobalProjectID] - shownElsewhere
-		}
-		line = projectContextPinnedLine(cut, "global ", len(rows))
+func (s *Server) projectContextGlobalRows(ctx context.Context, limit int, alreadyShown, carried []assemble.Item, carriedLine string) (rows []assemble.Item, line string, err error) {
+	globals, err := s.projectContextGlobals(ctx, limit)
+	if err != nil {
+		return nil, "", err
 	}
-	return rows, line
+	seen := make(map[string]bool, len(alreadyShown))
+	for _, it := range alreadyShown {
+		seen[it.ID] = true
+	}
+	inSecond := make(map[string]bool, len(globals.Items))
+	for _, g := range globals.Items {
+		inSecond[g.ID] = true
+	}
+	rows = make([]assemble.Item, 0, len(carried)+len(globals.Items))
+	rows = append(rows, carried...)
+	shownElsewhere := 0
+	for _, c := range carried {
+		if c.Pinned && !inSecond[c.ID] {
+			shownElsewhere++
+		}
+	}
+	for _, g := range globals.Items {
+		if !seen[g.ID] {
+			rows = append(rows, g)
+		}
+	}
+	cut := 0
+	if globals.Trace != nil {
+		cut = globals.Trace.PinnedCut[memory.GlobalProjectID] - shownElsewhere
+	}
+	return rows, projectContextPinnedLine(cut, "global ", len(rows)), nil
 }
 
 func projectContextEmptyNote(res assemble.Result) string {

@@ -1677,7 +1677,10 @@ func (s *Server) registerTools() {
 					Content: []mcp.Content{&mcp.TextContent{Text: projectNotRegisteredAsOf(asked, *asOf)}},
 				}, nil, nil
 			}
-			rows, globalLine := s.projectContextGlobalRows(ctx, args.Limit, nil, nil, "")
+			rows, globalLine, err := s.projectContextGlobalRows(ctx, args.Limit, nil, nil, "")
+			if err != nil {
+				return nil, nil, fmt.Errorf("get global memories: %w", err)
+			}
 			var text string
 			if parts := responseSection(0, globalSectionHeading, itemLines(rows), itemPins(rows), globalLine); len(parts) > 0 {
 				parts = append(parts, responsePart{text: "\n" + projectNotRegistered(recallProjectPrefaceName(asked))})
@@ -3491,7 +3494,10 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 		if projectID == "" {
 			limit = projectContextMemoriesCap
 		}
-		rows, line := s.projectContextGlobalRows(ctx, limit, memories.Items, globals, globalLine)
+		rows, line, err := s.projectContextGlobalRows(ctx, limit, memories.Items, globals, globalLine)
+		if err != nil {
+			return "", fmt.Errorf("get global memories: %w", err)
+		}
 		sectionNotes := foldedOwn + line
 		parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, itemLines(rows), itemPins(rows), sectionNotes)...)
 	}
