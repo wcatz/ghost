@@ -181,3 +181,51 @@ func TestHistoricalSessionRoutedToGlobalReadsTheBucketOnce(t *testing.T) {
 		t.Fatalf("the historical routed block dropped the unknown-version note %q:\n%s", want, block)
 	}
 }
+
+// TestHistoricalSessionRoutedToGlobalReportsAFailedRead: the global read is the
+// only history read a session routed to `_global` makes, so its failure has to
+// be said. A block with no rows and no failure line reads as "nothing was held
+// at that instant".
+func TestHistoricalSessionRoutedToGlobalReportsAFailedRead(t *testing.T) {
+	home := t.TempDir()
+	setHome(t, home)
+	xdgData := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("GHOST_ROUTING_DEFAULT_PROJECT", memory.GlobalProjectID)
+
+	ghostDir := filepath.Join(xdgData, "ghost")
+	if err := os.MkdirAll(ghostDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	db, err := memory.OpenDB(filepath.Join(ghostDir, "ghost.db"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	store := memory.NewStore(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		t.Fatalf("EnsureProject(_global): %v", err)
+	}
+	if _, _, _, err := store.UpsertWithProvenance(ctx, memory.GlobalProjectID, "preference",
+		"always use nerdctl for local container work", "manual", 0.8, nil, memory.Provenance{}); err != nil {
+		t.Fatalf("save global row: %v", err)
+	}
+	// A value the history scan cannot decode makes the whole read fail.
+	res, err := db.Exec(`UPDATE memory_history SET importance = 'not-a-number' WHERE project_id = '_global'`)
+	if err != nil {
+		t.Fatalf("corrupt history row: %v", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		t.Fatalf("corrupted %d history rows (err %v), want at least one", n, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	at := time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC)
+	block := RenderSessionContextAt(home, &at)
+	if want := "This store's recorded history could not be read"; !strings.Contains(block, want) {
+		t.Fatalf("the historical routed block does not report the failed read:\n%s", block)
+	}
+}
