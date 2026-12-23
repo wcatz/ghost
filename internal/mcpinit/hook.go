@@ -649,7 +649,7 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 	items, _ = assemble.FitItems(items, assemble.Budget{
 		MaxBytes:               sessionStartByteCap,
 		KeepPinned:             true,
-		FramingCeiling:         sessionHostLimit,
+		FramingCeiling:         SessionHostLimit,
 		ReserveByProject:       sessionGlobalReserve(),
 		ReservePinnedByProject: sessionGlobalPinnedReserve(),
 	}, func(rows []assemble.Item) int { return len(render(rows, tally)) }, allCutFraming, cut, nil, false)

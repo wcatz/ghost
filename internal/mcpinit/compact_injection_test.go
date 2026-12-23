@@ -66,8 +66,8 @@ func TestCompactSessionStartPutsTheHandoffAheadOfTheBlock(t *testing.T) {
 	if strings.Index(got, "Handoff from the session before compaction") > strings.Index(got, "## Ghost context") {
 		t.Errorf("the ranked block came before the handoff:\n%s", got)
 	}
-	if len(got) > sessionHostLimit {
-		t.Errorf("compact block of %d bytes exceeds the %d-byte host limit", len(got), sessionHostLimit)
+	if len(got) > SessionHostLimit {
+		t.Errorf("compact block of %d bytes exceeds the %d-byte host limit", len(got), SessionHostLimit)
 	}
 }
 
@@ -83,8 +83,8 @@ func TestCompactSessionStartBoundsALargeHandoffInsideTheHostLimit(t *testing.T) 
 	var out strings.Builder
 	runCompactSessionStart(sessionStartInput{SessionID: "s2", CWD: "p1", Source: "compact"}, hostevent.SourceClaudeCode, &out)
 	got := out.String()
-	if len(got) > sessionHostLimit {
-		t.Errorf("a large handoff produced %d bytes, over the %d-byte host limit", len(got), sessionHostLimit)
+	if len(got) > SessionHostLimit {
+		t.Errorf("a large handoff produced %d bytes, over the %d-byte host limit", len(got), SessionHostLimit)
 	}
 	if !strings.Contains(got, "a surviving memory") {
 		t.Errorf("the large handoff crowded out the ranked block:\n%s", got[:min(len(got), 500)])

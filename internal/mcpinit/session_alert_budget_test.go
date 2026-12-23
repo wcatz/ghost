@@ -130,9 +130,9 @@ func TestSessionStart_AlertAndBlockStayUnderTheHostLimit(t *testing.T) {
 
 	_, out := alertFirstLine(t, projectPath)
 
-	if len(out) > sessionHostLimit {
+	if len(out) > SessionHostLimit {
 		t.Errorf("the session-start output is %d bytes, over the host's %d-character limit: the alert is printed "+
-			"ahead of the block on the same stdout, so the two share the limit\n%s", len(out), sessionHostLimit, out)
+			"ahead of the block on the same stdout, so the two share the limit\n%s", len(out), SessionHostLimit, out)
 	}
 }
 
@@ -159,10 +159,10 @@ func TestSessionStart_AlertLineIsBounded(t *testing.T) {
 	if !strings.HasPrefix(firstLine, "**Ghost maintenance alert:**") {
 		t.Fatalf("the marker must still alert, got:\n%s", out)
 	}
-	if len(firstLine) > sessionHostLimit-sessionStartByteCap {
+	if len(firstLine) > SessionHostLimit-sessionStartByteCap {
 		t.Errorf("the alert line is %d bytes, over the %d-byte margin the block's cap leaves under the host's limit: "+
 			"the line is printed ahead of the block on the same stdout and the host's limit covers the two together\n%s",
-			len(firstLine), sessionHostLimit-sessionStartByteCap, firstLine)
+			len(firstLine), SessionHostLimit-sessionStartByteCap, firstLine)
 	}
 }
 

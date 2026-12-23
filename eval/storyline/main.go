@@ -22,6 +22,7 @@ type config struct {
 	judge        bool
 	without      bool
 	notes        bool
+	notesNewest  bool
 	runs         int
 	model        string
 	ollamaURL    string
@@ -41,7 +42,8 @@ func main() {
 	flag.BoolVar(&cfg.keep, "keep", false, "keep the scratch dir (the store, the built binary and the logs) after the run")
 	flag.BoolVar(&cfg.judge, "judge", false, "add the opt-in LLM judge over the final session's answer")
 	flag.BoolVar(&cfg.without, "without-ghost", false, "also run the without-Ghost arm: the same scripts, model and saves, with an empty session block, reported side by side with the Ghost arm")
-	flag.BoolVar(&cfg.notes, "flat-notes", false, "also run the flat-notes arm: the same scripts, model and saves, with every record saved so far handed over as a plain notes file (a host's built-in file memory), reported beside the other arms")
+	flag.BoolVar(&cfg.notes, "flat-notes", false, "also run the flat-notes arm: the same scripts, model and saves, with every record saved so far handed over as a plain notes file (a host's built-in file memory), cut at the host's auto-memory load limit (the first 200 lines or 25 KB), reported beside the other arms")
+	flag.BoolVar(&cfg.notesNewest, "flat-notes-newest", false, "also run the newest-lines variant of the flat-notes arm: the same cut, keeping the newest lines instead of the oldest, so a loss about chronology is separated from a loss about Ghost's selection")
 	flag.IntVar(&cfg.runs, "runs", 1, "runs per arm per storyline; the issue's target numbers are quoted for 10")
 	flag.StringVar(&cfg.model, "model", "", "opencode model for the sessions (empty keeps Ghost's own default, opencode/big-pickle)")
 	flag.StringVar(&cfg.ollamaURL, "ollama", "http://localhost:11434", "Ollama base URL for the reachability check")
@@ -101,8 +103,8 @@ func run(cfg config) error {
 	if cfg.fake && cfg.judge {
 		return fmt.Errorf("-judge asks a model, and -fake-harness runs without one")
 	}
-	if cfg.fake && cfg.notes {
-		return fmt.Errorf("-flat-notes grades answers only, and -fake-harness answers with a fixed string")
+	if cfg.fake && (cfg.notes || cfg.notesNewest) {
+		return fmt.Errorf("-flat-notes and -flat-notes-newest grade answers only, and -fake-harness answers with a fixed string")
 	}
 	if cfg.runs < 1 {
 		return fmt.Errorf("-runs must be at least 1, got %d", cfg.runs)
@@ -144,13 +146,7 @@ func run(cfg config) error {
 		}
 	}
 
-	arms := []string{armWithGhost}
-	if cfg.without {
-		arms = append(arms, armWithoutGhost)
-	}
-	if cfg.notes {
-		arms = append(arms, armFlatNotes)
-	}
+	arms := armsFor(cfg)
 	var cells []cell
 	for _, story := range stories {
 		for n := 1; n <= cfg.runs; n++ {
@@ -192,6 +188,30 @@ func exitError(cells []cell, minQualified float64) error {
 		return fmt.Errorf("%d run(s) failed: %s", len(failed), strings.Join(failed, "; "))
 	}
 	return nil
+}
+
+// armsFor is the arms the flags ask for, the with-Ghost arm first.
+func armsFor(cfg config) []string {
+	arms := []string{armWithGhost}
+	if cfg.without {
+		arms = append(arms, armWithoutGhost)
+	}
+	if cfg.notes {
+		arms = append(arms, armFlatNotes)
+	}
+	if cfg.notesNewest {
+		arms = append(arms, armFlatNotesNewest)
+	}
+	return arms
+}
+
+// armRun is an empty Run set up as the named arm.
+func armRun(arm string) *Run {
+	return &Run{
+		WithoutGhost:    arm == armWithoutGhost,
+		FlatNotes:       arm == armFlatNotes,
+		FlatNotesNewest: arm == armFlatNotesNewest,
+	}
 }
 
 func runCell(ctx context.Context, cfg config, sandboxRoot, bin, fakeBin, model string, story Storyline, arm string, n int) (*Result, error) {
@@ -241,19 +261,16 @@ func runCell(ctx context.Context, cfg config, sandboxRoot, bin, fakeBin, model s
 	if cfg.fake {
 		agent = fixedAgent{}
 	}
-	r := &Run{
-		Story:        story,
-		WorkDir:      workDir,
-		Ghost:        ghost,
-		Agent:        agent,
-		Judge:        judge,
-		WithoutGhost: arm == armWithoutGhost,
-		FlatNotes:    arm == armFlatNotes,
-		FakeHarness:  cfg.fake,
-		Timeout:      cfg.timeout,
-		StageGap:     stageGap,
-		Out:          os.Stdout,
-	}
+	r := armRun(arm)
+	r.Story = story
+	r.WorkDir = workDir
+	r.Ghost = ghost
+	r.Agent = agent
+	r.Judge = judge
+	r.FakeHarness = cfg.fake
+	r.Timeout = cfg.timeout
+	r.StageGap = stageGap
+	r.Out = os.Stdout
 	return r.Execute(ctx)
 }
 

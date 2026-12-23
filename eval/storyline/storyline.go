@@ -101,6 +101,9 @@ type Storyline struct {
 	Probes       []Probe
 	Lures        []Lure
 	KnownFailing map[string]string
+	// GapBeforeRender holds each session block back until the previous save is a
+	// stage gap old, for an arc whose ranking turns on a record's age.
+	GapBeforeRender bool
 }
 
 var validCategories = map[string]bool{
@@ -419,7 +422,7 @@ func storylines() []Storyline {
 		RenamedEndpoint(), RegressedFix(), VersionUpgrade(), ScopedSetting(),
 		RetiredDependency(), RevertedChange(), ProseOnlyChange(),
 		RecategorisedReplacement(), RepeatedTuning(), SupersededConvention(),
-		PinsOverBucket(), DuplicateNeverMerged(), DatedGlobalStatus(), CompactionContinuity(),
+		PinsOverBucket(), DuplicateNeverMerged(), DatedGlobalStatus(), CompactionContinuity(), ScaleArc(),
 	}
 }
 

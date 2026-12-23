@@ -143,7 +143,7 @@ func formatSummary(cells []cell, runs int, minQualified float64) string {
 		fmt.Fprintf(&b, "## %s — %s (n=%d per arm)\n\n", story.Key, story.Title, runs)
 		b.WriteString("| arm | runs | qualified | answer carries | stale/mistake used | judge yes (advisory) | block delivered | block bytes per session |\n")
 		b.WriteString("|-----|------|-----------|----------------|--------------------|----------------------|-----------------|-------------------------|\n")
-		for _, arm := range []string{armWithGhost, armFlatNotes, armWithoutGhost} {
+		for _, arm := range []string{armWithGhost, armFlatNotes, armFlatNotesNewest, armWithoutGhost} {
 			var results []*Result
 			var disqualified []string
 			errored, noReport := 0, 0
@@ -190,8 +190,8 @@ func formatSummary(cells []cell, runs int, minQualified float64) string {
 			if arm == armWithoutGhost {
 				delivered = "n/a (empty block)"
 			}
-			if arm == armFlatNotes {
-				delivered = "n/a (every note)"
+			if arm == armFlatNotes || arm == armFlatNotesNewest {
+				delivered = "n/a (notes file)"
 			}
 			runsCol := fmt.Sprintf("%d", t.completed)
 			if t.errors > 0 {
