@@ -112,14 +112,14 @@ func bandFramings(t *testing.T, dbPath, projectPath string) (block string, noCut
 	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	projectID, project, memories, globals, learned, tasks, decisions, interactionCount, tally :=
 		loadSessionContextFrom(dbPath, projectPath, cfg, func() time.Time { return now }, "", nil, "")
-	block = formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally)
+	block = formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally, "")
 
 	render := func(tr *assemble.Trace) int {
 		return len(formatSessionContext(projectID, project, nil, nil, learned, tasks, decisions, interactionCount, nil,
 			sessionTally{
 				project: assemble.CountsFor(tr, projectID, 0),
 				globals: assemble.CountsFor(tr, memory.GlobalProjectID, 0),
-			}))
+			}, ""))
 	}
 	noCut = render(&assemble.Trace{})
 

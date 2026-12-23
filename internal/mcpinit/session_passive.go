@@ -37,6 +37,7 @@ const (
 
 type sessionFrame struct {
 	project          string
+	cwd              string
 	learned          string
 	tasks            [][4]string
 	decisions        [][4]string
@@ -267,7 +268,7 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	budget.FramingCeiling = SessionHostLimit
 	budget.Measure = func(items []assemble.Item, trace *assemble.Trace) int {
 		mem, glob := sessionRowsFrom(items)
-		return len(formatSessionContext(projectID, frame.project, nil, mem, frame.learned, frame.tasks, frame.decisions, frame.interactionCount, glob, tallyFor(trace, len(mem), len(glob))))
+		return len(formatSessionContext(projectID, frame.project, nil, mem, frame.learned, frame.tasks, frame.decisions, frame.interactionCount, glob, tallyFor(trace, len(mem), len(glob)), frame.cwd))
 	}
 	res, err := assemble.Run(ctx, store, assemble.Request{
 		ProjectID: projectID,

@@ -148,7 +148,7 @@ func runSessionStart(data []byte, host hostevent.Source, stdout io.Writer) {
 		}
 	}
 
-	block := formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally)
+	block := formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally, cwd)
 	_, _ = fmt.Fprintln(stdout, block)
 
 	ids := make([]string, 0, len(memories)+len(globals))
@@ -201,7 +201,7 @@ func runCompactSessionStart(input sessionStartInput, host hostevent.Source, stdo
 
 	cfg := config.LoadForHook()
 	projectID, project, memories, globals, learned, tasks, decisions, interactionCount, tally := loadSessionContextForWithHandoff(cwd, cfg, input.SessionID, hostInstructionCover(host, cwd), handoff)
-	block := formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally)
+	block := formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally, cwd)
 	out := handoff + block
 	_, _ = fmt.Fprint(stdout, out)
 
@@ -279,7 +279,7 @@ func sessionMemoryToItem(m sessionMemory, asOf *time.Time) assemble.Item {
 	return it
 }
 
-func formatSessionContext(projectID, project string, asOf *time.Time, memories []sessionMemory, learned string, tasks [][4]string, decisions [][4]string, interactionCount int, globals []sessionMemory, tally sessionTally) string {
+func formatSessionContext(projectID, project string, asOf *time.Time, memories []sessionMemory, learned string, tasks [][4]string, decisions [][4]string, interactionCount int, globals []sessionMemory, tally sessionTally, cwd string) string {
 	var gsb strings.Builder
 	if len(globals) > 0 {
 
@@ -345,8 +345,17 @@ func formatSessionContext(projectID, project string, asOf *time.Time, memories [
 	var sb strings.Builder
 
 	name := assemble.Label(project)
+	projectArg := `"` + name + `"`
+	if placeholder, withheld := memory.TokenGuardPlaceholder("project", project); withheld {
+		name = placeholder
+		projectArg = sessionProjectArg(projectID, cwd)
+	}
 	fmt.Fprintf(&sb, "## Ghost context: %s\n", name)
-	fmt.Fprintf(&sb, "Use project_id: \"%s\" for all ghost_* tool calls.\n", name)
+	if projectArg == "" {
+		fmt.Fprintln(&sb, sessionProjectArgNone)
+	} else {
+		fmt.Fprintf(&sb, "Use project_id: %s for all ghost_* tool calls.\n", projectArg)
+	}
 	if asOf != nil {
 		fmt.Fprint(&sb, memory.AsOfSourceNote(*asOf))
 		fmt.Fprint(&sb, "\n")
@@ -416,6 +425,57 @@ func formatSessionContext(projectID, project string, asOf *time.Time, memories [
 	}
 	fmt.Fprintf(&sb, "\nSave to Ghost as it happens, not at the end: when the user corrects you or states a rule, when a bug's root cause is found, when a choice is made for a reason, when a tool or dependency behaves unexpectedly. One memory per fact — refine an earlier one with ghost_memory_update rather than saving it again. A memory is a rule, constraint, decision or reason the code does not state; not what the repository says, not the current task's progress, never a key or token value.")
 	return sb.String()
+}
+
+// sessionProjectArgNone replaces the project_id line when the stored name is
+// withheld and no other handle for the project can be printed: the line must
+// never offer the guard's placeholder as a project_id, because it resolves to no
+// project and a tool call using it creates a junk one instead.
+const sessionProjectArgNone = "No usable project_id is printed for this project: its stored name is withheld and no other handle for it can be printed. Call ghost_list_projects to choose one."
+
+// sessionProjectArg is what the project_id line prints when the stored project
+// name is withheld: a handle that a read resolves to this project. The stored id
+// comes first when the guard does not recognise it; otherwise the session
+// directory, which is what resolved to this project in the first place (home and
+// root are excluded because they may have resolved through the configured
+// default project instead). The directory is printed absolute and with its
+// symlinks resolved, because a save compares it with the stored path as a literal string,
+// and not at all when the token guard recognises it, or when the label renderer
+// would escape it, because the escaped spelling names no directory. "" means no handle is usable.
+//
+// A save can still miss the directory: from a checkout with a git remote, into a
+// project with no repository remote recorded, it is matched against the stored
+// path literally, so it reaches the project only when that path is the resolved
+// spelling (and, from a subdirectory, longer than 10 bytes).
+func sessionProjectArg(projectID, cwd string) string {
+	if projectID != "" {
+		if _, withheld := memory.TokenGuardPlaceholder("project", projectID); !withheld {
+			return assemble.Token(projectID)
+		}
+	}
+	if cwd == "" {
+		return ""
+	}
+	// A relative spelling reads as a bare project name to a save, and "." passes
+	// the home and root comparison, so both work on the absolute form.
+	if !filepath.IsAbs(cwd) {
+		abs, err := filepath.Abs(cwd)
+		if err != nil {
+			return ""
+		}
+		cwd = abs
+	}
+	if isHomeOrRoot(cwd) {
+		return ""
+	}
+	dir := cwd
+	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
+		dir = resolved
+	}
+	if _, withheld := memory.TokenGuardPlaceholder("project", dir); withheld || assemble.Label(dir) != dir {
+		return ""
+	}
+	return dir
 }
 
 const (
@@ -533,7 +593,7 @@ func renderSessionContext(cwd string, asOf *time.Time, host hostevent.Source) st
 	if projectID == "" && len(globals) == 0 && tally.globals.WithheldNote() == "" && tally.globals.ByteCut == 0 {
 		return alert
 	}
-	block := formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally)
+	block := formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally, cwd)
 	if alert == "" {
 		return block
 	}
@@ -549,7 +609,7 @@ func SessionBlockAt(dbPath, cwd string, cfg *config.Config, now time.Time) strin
 	if projectID == "" && len(globals) == 0 && tally.globals.WithheldNote() == "" && tally.globals.ByteCut == 0 {
 		return ""
 	}
-	return formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally)
+	return formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally, cwd)
 }
 
 func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
@@ -624,7 +684,7 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 
 	render := func(rows []assemble.Item, t sessionTally) string {
 		mem, glob := sessionRowsFrom(rows)
-		block := formatSessionContext(projectID, project, &asOf, mem, "", nil, nil, 0, glob, t)
+		block := formatSessionContext(projectID, project, &asOf, mem, "", nil, nil, 0, glob, t, cwd)
 		// Appended here so the fit measures them against the byte cap.
 		if readErr != "" {
 			block += "\n\n(" + readErr + ")"
@@ -875,7 +935,7 @@ func loadSessionContextFrom(dbPath, cwd string, cfg *config.Config, clock func()
 	record, closeRecord := sessionRecordSink(dbPath)
 	memories, globals, tally = loadSessionPassive(context.Background(), store, cfg, projectID, now, record, sessionID, sessionFrame{
 		covered: covered,
-		project: project, learned: learned, tasks: tasks, decisions: decisions, interactionCount: interactionCount,
+		project: project, cwd: cwd, learned: learned, tasks: tasks, decisions: decisions, interactionCount: interactionCount,
 		budgetReserve: handoffReserve(handoff),
 	})
 	closeRecord()

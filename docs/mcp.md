@@ -558,7 +558,19 @@ is for:
   let a project name holding one forge a line in the session-start block's own
   heading until the escape test was widened to the shared set; the write boundary
   that admits a project's id, name and path refuses those two characters for the
-  same reason.
+  same reason. A stored project name the token guard recognises is withheld behind
+  the guard's placeholder instead of printed as a label on the session-start
+  block's heading, while its `Use project_id:` line never carries the placeholder:
+  it names a handle that a read resolves to the project (the stored id, or the
+  directory the session runs in, made absolute and with its symlinks resolved,
+  when the id is withheld too), or says plainly that no usable project_id can be
+  printed. A save can miss that directory: from a checkout with a git remote,
+  into a project with no repository remote recorded, it is compared with the
+  stored path as a literal string, so it reaches the project only when that
+  path is the resolved spelling (and, from a subdirectory, longer than 10
+  bytes), and otherwise opens a second project. That directory is not printed
+  when it is home or the filesystem root,
+  is itself recognised by the token guard, or would require escaping.
 
 **3. As a single-line preview.** `ghost_resolve`, `ghost_resolve_mark` and
 `ghost_link_withdraw` name what they touched by the first line of a memory's
