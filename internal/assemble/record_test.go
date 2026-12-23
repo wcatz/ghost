@@ -230,6 +230,26 @@ func TestRunRecordsTheSurfaceAndAPassiveCallWithNoQuestion(t *testing.T) {
 	}
 }
 
+// TestAProjectlessPassiveCallRecordsTheGlobalBucketItRead: an unmatched session
+// start reads only the _global slice and carries no project, so the record names
+// the bucket the call actually read.
+func TestAProjectlessPassiveCallRecordsTheGlobalBucketItRead(t *testing.T) {
+	sink := &recordingSink{}
+	req := passiveRequest()
+	req.ProjectID = ""
+	req.Budget.Slices = []Slice{{
+		Bucket: memory.GlobalProjectID, MaxItems: 2, ClampBytes: 300,
+		OverFetch: 4, Order: memory.OrderPinnedImportanceUpdated,
+		DemotionThreshold: 0.85, DropDemotedLosers: true,
+	}}
+
+	rec := sink.lastOf(t, runRecorded(t, sink, req, globalCandidate("g1", 0.9)))
+
+	if rec.ProjectID != memory.GlobalProjectID {
+		t.Errorf("project_id = %q, want %q — the call read the global bucket", rec.ProjectID, memory.GlobalProjectID)
+	}
+}
+
 // TestNoRecordForAResultTheCallerTurnsIntoAnError: the case Run cannot see from
 // inside, and it is a surface's to declare.
 func TestNoRecordForAResultTheCallerTurnsIntoAnError(t *testing.T) {

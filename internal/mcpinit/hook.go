@@ -818,8 +818,9 @@ func loadSessionContextFrom(dbPath, cwd string, cfg *config.Config, clock func()
 	projectID, project = resolveSessionProject(context.Background(), store, cwd)
 
 	if projectID == "" {
-
-		_, globals, tally = loadSessionPassive(context.Background(), store, cfg, "", clock(), nil, "", sessionFrame{covered: covered, budgetReserve: handoffReserve(handoff)})
+		record, closeRecord := sessionRecordSink(dbPath)
+		_, globals, tally = loadSessionPassive(context.Background(), store, cfg, "", clock(), record, sessionID, sessionFrame{covered: covered, budgetReserve: handoffReserve(handoff)})
+		closeRecord()
 		return
 	}
 
