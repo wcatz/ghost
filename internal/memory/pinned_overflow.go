@@ -59,7 +59,7 @@ func (s *Store) pinnedOverflow(ctx context.Context, projectID string, now time.T
 	}
 	rows, err := s.queryDB().QueryContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE `+where, args...)
 	if err != nil {
-		return nil, fmt.Errorf("pinned overflow for %q: %w", projectID, err)
+		return nil, fmt.Errorf("pinned overflow for %s: %w", RefusalArg("project_id", projectID), err)
 	}
 	defer func() { _ = rows.Close() }()
 	pinnedAll, err := scanMemories(rows)
