@@ -140,23 +140,17 @@ func (s *Store) NearDuplicatePairsForProject(ctx context.Context, projectID stri
 	rows, err := s.queryDB().QueryContext(ctx, `
 		SELECT `+memoryColumns+`
 		FROM memories
-		WHERE project_id = ? AND resolved_at IS NULL
+		WHERE project_id = ? AND `+replaceableRowSQL+`
 		ORDER BY created_at
-	`, projectID)
+		LIMIT ?
+	`, projectID, maxNearDuplicateScanRows+1)
 	if err != nil {
 		return nil, false, fmt.Errorf("near duplicates: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	mems, err := scanMemories(rows)
+	live, err := scanMemories(rows)
 	if err != nil {
 		return nil, false, err
-	}
-	var live []Memory
-	for _, m := range mems {
-		if !IsConsolidatable(m) {
-			continue
-		}
-		live = append(live, m)
 	}
 	truncated := false
 	if len(live) > maxNearDuplicateScanRows {
