@@ -450,9 +450,8 @@ func assertDeletedLinesAreTheRemovedRows(t *testing.T, section string, removed [
 }
 
 // byte-identical inputs, no operation naming either of them, one emission
-// between them. The content IS in the result, so the pre-claim accounting called
-// both "passed through"; the store claims one row for the emission and deletes
-// the other, so one of them was a lie.
+// between them. The offline tier names both in its merge, so both sit under
+// Merges; the store claims one row for the emission and deletes the other.
 func TestReflectSummaryNamesTheRowAnIdenticalTwinReuses(t *testing.T) {
 	const text = "the relay rolls back to the previous firmware over the serial console"
 	out := storeRound(t, "twin", []seedRow{
@@ -469,12 +468,10 @@ func TestReflectSummaryNamesTheRowAnIdenticalTwinReuses(t *testing.T) {
 	if len(passed) != 2 {
 		t.Fatalf("the store kept %v, want the surviving twin and the unrelated row", passed)
 	}
-	assertAccountsFor(t, out.section, out.fixtures, deleted, nil, nil, passed)
-	assertDeletedLinesAreTheRemovedRows(t, out.section, deleted)
-	// The reason, because "deleted" and "deduplicated" are different outcomes
-	// and the row's text is still in the corpus either way.
-	if !strings.Contains(out.section, "an identical row is reused in its place") {
-		t.Errorf("the deleted row is not reported as a duplicate rather than a loss:\n%s", out.section)
+	merged := append(append([]string(nil), deleted...), passed[0])
+	assertAccountsFor(t, out.section, out.fixtures, merged, nil, nil, passed[1:])
+	if !strings.Contains(out.section, "Merges (2):") {
+		t.Errorf("the offline tier did not report both absorbed twins as one merge:\n%s", out.section)
 	}
 }
 
