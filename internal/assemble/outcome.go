@@ -3,6 +3,7 @@ package assemble
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -658,7 +659,143 @@ func (p *pipeline) filterCaveat(reason string) string {
 	return "\n\n" + caveat
 }
 
+// stranded is the position of the lowest row that names a replacement while the
+// block carries none that keeps it marked, or -1. It applies only when the category caps
+// changed the selection or held a note past a cap. A row stays where
+// shown, the rows of the block fitted without caps, holds it and not the note:
+// the caps are not what left it unmarked. An exempt row keeps its slot.
+func (p *pipeline) stranded(shown map[string]bool) int {
+	if p.uncapped == nil || len(p.rows) != len(p.items) {
+		return -1
+	}
+	present := map[string]bool{}
+	for _, c := range p.rows {
+		present[c.ID] = true
+	}
+	for i := len(p.rows) - 1; i >= 0; i-- {
+		c := p.rows[i]
+		if capExempt(c) || !unmarked(c, present) {
+			continue
+		}
+		if !shown[c.ID] || slices.ContainsFunc(markersOf(c), func(id string) bool { return shown[id] }) {
+			return i
+		}
+	}
+	return -1
+}
+
+// capsCost reports that the block fitted under category caps lacks a row that
+// without, the same block fitted without them, shows within its cap. A block
+// that meets a reserve better than without does costs nothing: the reserve is
+// what took the room.
+func (p *pipeline) capsCost(without *pipeline) bool {
+	budget := p.req.Budget
+	if meetsMore(p.items, without.items, budget.ReserveByProject, false) ||
+		meetsMore(p.items, without.items, budget.ReservePinnedByProject, true) {
+		return false
+	}
+	carried := map[string]bool{}
+	for _, c := range p.rows {
+		carried[c.ID] = true
+	}
+
+	// Exempt rows fill their cap first, but only the ones that block shows.
+	type bucketCategory struct{ bucket, category string }
+	count := map[bucketCategory]int{}
+	for i, c := range without.rows {
+		if capExempt(c) {
+			count[bucketCategory{without.capBucket(i), c.Category}]++
+		}
+	}
+	for i, c := range without.rows {
+		bucket := without.capBucket(i)
+		capN, capped := nonBehaviorCategoryCap(without.sliceFor(bucket), c.Category)
+		overCap := false
+		if capped && !capExempt(c) {
+			key := bucketCategory{bucket, c.Category}
+			overCap = count[key] >= capN
+			count[key]++
+		}
+		if !overCap && !carried[c.ID] {
+			return true
+		}
+	}
+	return false
+}
+
+// meetsMore reports that a holds more of some project's reserve than b does.
+func meetsMore(a, b []Item, reserve map[string]int, pinnedOnly bool) bool {
+	inA, inB := reserveCounts(a, reserve, pinnedOnly), reserveCounts(b, reserve, pinnedOnly)
+	for project, n := range reserve {
+		if min(inA[project], n) > min(inB[project], n) {
+			return true
+		}
+	}
+	return false
+}
+
+// unnamedBeyondCap is the position of the lowest held note that is past its
+// category cap and that no remaining row names any more, or -1.
+func (p *pipeline) unnamedBeyondCap() int {
+	if len(p.held) == 0 || len(p.rows) != len(p.items) {
+		return -1
+	}
+	carried := map[string]bool{}
+	for _, c := range p.rows {
+		carried[c.ID] = true
+	}
+	unnamed := unnamedHeld(p.rows, carried, p.held)
+	for i := len(p.rows) - 1; i >= 0; i-- {
+		if !unnamed[p.rows[i].ID] {
+			continue
+		}
+		bucket, category := p.capBucket(i), p.rows[i].Category
+		capN, capped := nonBehaviorCategoryCap(p.sliceFor(bucket), category)
+		if !capped {
+			continue
+		}
+		n := 0
+		for j, c := range p.rows {
+			if c.Category == category && p.capBucket(j) == bucket {
+				n++
+			}
+		}
+		if n > capN {
+			return i
+		}
+	}
+	return -1
+}
+
+// fitResponse fits the block to the response budget. Where category caps changed
+// what the block carries, it fits the block without them first, and answers with
+// that one if the caps would cost a row it shows.
 func (p *pipeline) fitResponse(base Result) (Result, error) {
+	without := p.uncapped
+	if without == nil {
+		return p.fitBytes(base, nil)
+	}
+	plainBase := base
+	plainBase.Items, plainBase.Trace, plainBase.Notes = without.items, without.trace, without.notes()
+	plain, plainErr := without.fitBytes(plainBase, nil)
+	// An error means that block cannot be built, so it shows no row.
+	shown := map[string]bool{}
+	if plainErr == nil {
+		for _, it := range without.items {
+			shown[it.ID] = true
+		}
+	}
+	res, err := p.fitBytes(base, shown)
+	if plainErr == nil && (err != nil || p.capsCost(without)) {
+		*p = *without
+		return plain, nil
+	}
+	return res, err
+}
+
+// fitBytes is the byte fit of one block. shown is the rows of the block fitted
+// without category caps, and is nil where this is that block or there is none.
+func (p *pipeline) fitBytes(base Result, shown map[string]bool) (Result, error) {
 	p.trace.Floors.VectorApplied = p.trace.Floors.VectorArmOn && p.vectorLegInPlay()
 
 	in := len(p.items)
@@ -690,7 +827,7 @@ func (p *pipeline) fitResponse(base Result) (Result, error) {
 		return measured
 	}
 
-	cut := func(items []Item, at int) []Item {
+	remove := func(at int) {
 		lowest := p.items[at]
 		p.items = append(p.items[:at:at], p.items[at+1:]...)
 		if len(p.rows) > at {
@@ -704,6 +841,26 @@ func (p *pipeline) fitResponse(base Result) (Result, error) {
 			p.trace.addPinnedCut(lowest.ProjectID, 1)
 		}
 		dropped = append(dropped, lowest.ID)
+	}
+
+	// settle removes, one at a time, the rows the last removal left stranded and
+	// the held notes it left unnamed.
+	settle := func() {
+		for {
+			at := p.stranded(shown)
+			if at < 0 {
+				at = p.unnamedBeyondCap()
+			}
+			if at < 0 {
+				return
+			}
+			remove(at)
+		}
+	}
+
+	cut := func(items []Item, at int) []Item {
+		remove(at)
+		settle()
 		return p.items
 	}
 
@@ -719,6 +876,10 @@ func (p *pipeline) fitResponse(base Result) (Result, error) {
 			return false
 		}
 	}
+
+	// A row can be stranded before any byte cut: the slice bounds already cut its
+	// note, and the block without caps drops the row only in its own fit.
+	settle()
 
 	kept, outcome := FitItems(p.items, p.req.Budget, measure, p.allCutFraming, cut, giveWay, p.req.Budget.Measure == nil)
 	p.items = kept

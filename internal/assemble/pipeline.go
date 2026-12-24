@@ -2,6 +2,8 @@ package assemble
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -41,6 +43,13 @@ type pipeline struct {
 	movedAhead        map[string]string
 	noteCut           int
 	firstKept         bool
+	// uncapped is the pipeline as it would stand with no category caps, set only
+	// when the caps changed which rows the budget stage carries or held a note
+	// past a cap.
+	uncapped *pipeline
+	// held is the ids the budget stage let past a category cap because a
+	// carried row names them.
+	held map[string]bool
 }
 
 type stage struct {
@@ -908,33 +917,27 @@ func runBudget(p *pipeline) {
 	}
 
 	if len(p.req.Budget.Slices) > 0 {
-		count := map[string]int{}
-		bytes := map[string]int{}
-		keepRow := make([]bool, len(rows))
-		for i, it := range items {
-			bucket := p.capBucket(i)
-			s := p.sliceFor(bucket)
-			if s == nil {
-				keepRow[i] = true
-				continue
-			}
-			overItems := s.MaxItems > 0 && count[bucket] >= s.MaxItems
-			overBytes := s.MaxBytes > 0 && bytes[bucket]+it.Bytes > s.MaxBytes
-			if overItems || overBytes {
-				if overBytes {
-					p.droppedByBound[boundSliceBytes]++
-				} else {
-					p.droppedByBound[boundSliceItems]++
-				}
-				continue
-			}
-			keepRow[i] = true
-			count[bucket]++
-			bytes[bucket] += it.Bytes
+		keepRow, differs, moved, overItemRows, overByteRows := p.sliceBudget(rows, items)
+		if differs {
+			p.uncapped = p.withoutCaps(rows, items)
 		}
+		p.droppedByBound[boundSliceItems] += overItemRows
+		p.droppedByBound[boundSliceBytes] += overByteRows
 		rows, items, dropped = trim(rows, items, keepRow, dropped, p, reasonSliceBudget)
+		if moved {
+			// A row the caps let in may have ranked past the item bound when
+			// the pairs were first placed, so place them again.
+			p.rows, p.items = rows, items
+			p.arrangeReplacements()
+			rows, items = p.rows, p.items
+		}
 	}
+	p.boundTotal(in, rows, items, dropped)
+}
 
+// boundTotal cuts the rows past the total item bound and records the budget
+// stage, which in rows entered.
+func (p *pipeline) boundTotal(in int, rows []memory.Candidate, items []Item, dropped []string) {
 	if p.req.Budget.MaxItems > 0 && len(rows) > p.req.Budget.MaxItems {
 		p.droppedByBound[boundTotalItems] += len(rows) - p.req.Budget.MaxItems
 		keepRow := make([]bool, len(rows))
@@ -952,8 +955,357 @@ func runBudget(p *pipeline) {
 	p.trace.record(stageBudget, in, len(rows), dropped, notes...)
 }
 
+// sliceBudget picks the rows each slice carries and counts the rows it cuts for
+// items and for bytes. moved reports that the category caps changed the
+// selection, and differs that they changed it or held a note past a cap, so the
+// block without them is needed for comparison.
+//
+// A category cap never leaves a carried row without a newer note to mark it
+// replaced, by a live supersede link (SupersededBy) or, for a row with none, by
+// the lexical guess (MaybeReplacedBy): where no such note is carried, one is
+// held past the cap. A link may cross categories and the older row may be of any
+// kind. Which rows are carried is only known after a walk, so the walk repeats
+// until there is nothing left to hold. held only grows, so it ends.
+//
+// A hold lasts only while a carried row needs the note to stay marked, directly
+// or through other held notes. A later walk can push that row past the item or byte bound;
+// the rows that caused the hold are then banned and the walk starts again. A
+// capExempt row is never banned, so its note is released instead: it is not
+// held again and the cap applies to it.
+//
+// Exempting a replacement from the cap does not give it an item or byte slot, and
+// a cap also lets in rows that ranked past those bounds. So a row is banned when
+// it would be carried without a note to mark it and either the bounds alone would
+// not have carried the row, or they would have carried such a note. banned
+// and released only grow, and each new set of them starts held over, so the walk
+// ends.
+func (p *pipeline) sliceBudget(rows []memory.Candidate, items []Item) (keepRow []bool, differs, moved bool, overItemRows, overByteRows int) {
+	uncapped, _, _ := p.sliceWalk(rows, items, nil, nil, false)
+	base := p.carriedIDs(rows, uncapped)
+	banned, released := map[string]bool{}, map[string]bool{}
+	for {
+		held, causes := map[string]bool{}, map[string][]memory.Candidate{}
+		for {
+			keepRow, overItemRows, overByteRows = p.sliceWalk(rows, items, held, banned, true)
+			if !holdReplacements(rows, keepRow, held, released, causes) {
+				break
+			}
+		}
+		if p.dropUnnamedHolds(rows, keepRow, held, causes, banned, released) {
+			continue
+		}
+		if !p.banStranded(rows, keepRow, base, banned) {
+			p.held = p.heldPastCap(rows, keepRow, held)
+			break
+		}
+	}
+	// A held note can leave the capped block during the byte fit, so holds need
+	// the comparison even where the selection is the same.
+	moved = !slices.Equal(keepRow, uncapped)
+	return keepRow, moved || len(p.held) > 0, moved, overItemRows, overByteRows
+}
+
+// heldPastCap is the held notes the caps actually let through: carried, not
+// capExempt, and in a category its bucket carries more rows of than the cap. A
+// hold on any other note changed nothing, so it must not start the comparison
+// with the block without caps.
+func (p *pipeline) heldPastCap(rows []memory.Candidate, keepRow []bool, held map[string]bool) map[string]bool {
+	type bucketCategory struct{ bucket, category string }
+	count := map[bucketCategory]int{}
+	for i, c := range rows {
+		if keepRow[i] {
+			count[bucketCategory{p.capBucket(i), c.Category}]++
+		}
+	}
+	out := map[string]bool{}
+	for i, c := range rows {
+		if !keepRow[i] || !held[c.ID] || capExempt(c) {
+			continue
+		}
+		bucket := p.capBucket(i)
+		capN, capped := nonBehaviorCategoryCap(p.sliceFor(bucket), c.Category)
+		if capped && count[bucketCategory{bucket, c.Category}] > capN {
+			out[c.ID] = true
+		}
+	}
+	return out
+}
+
+// withoutCaps is the budget stage as it runs with no category caps, on a copy of
+// p that owns everything the stage and the fit write to.
+func (p *pipeline) withoutCaps(rows []memory.Candidate, items []Item) *pipeline {
+	q := *p
+	t := *p.trace
+	t.Decisions = slices.Clone(t.Decisions)
+	t.Stages = slices.Clone(t.Stages)
+	for i := range t.Stages {
+		t.Stages[i].DroppedIDs = slices.Clone(t.Stages[i].DroppedIDs)
+		t.Stages[i].Notes = slices.Clone(t.Stages[i].Notes)
+	}
+	t.PinnedCut = maps.Clone(t.PinnedCut)
+	q.trace = &t
+	q.held = nil
+	q.dropped = maps.Clone(p.dropped)
+	q.droppedBy = maps.Clone(p.droppedBy)
+	q.deferred = maps.Clone(p.deferred)
+	q.droppedByBound = maps.Clone(p.droppedByBound)
+	keepRow, overItemRows, overByteRows := q.sliceWalk(rows, items, nil, nil, false)
+	q.droppedByBound[boundSliceItems] += overItemRows
+	q.droppedByBound[boundSliceBytes] += overByteRows
+	keptRows, keptItems, dropped := trim(rows, items, keepRow, nil, &q, reasonSliceBudget)
+	q.boundTotal(len(rows), keptRows, keptItems, dropped)
+	return &q
+}
+
+// carriedIDs is the ids of the walk's rows that the total item bound keeps too.
+func (p *pipeline) carriedIDs(rows []memory.Candidate, keepRow []bool) map[string]bool {
+	out := map[string]bool{}
+	for i, c := range rows {
+		if keepRow[i] && (p.req.Budget.MaxItems <= 0 || len(out) < p.req.Budget.MaxItems) {
+			out[c.ID] = true
+		}
+	}
+	return out
+}
+
+// capExempt reports the rows a category cap never removes: pinned rows and the
+// replacements of pinned rows that are not keep-forever.
+func capExempt(c memory.Candidate) bool { return c.Pinned || c.SupersederReserved }
+
+// markersOf is the replacements of c, any one of which keeps it marked: its live
+// superseders, or, where it has none, the lexical guesses.
+func markersOf(c memory.Candidate) []string {
+	if len(c.SupersededBy) > 0 {
+		return c.SupersededBy
+	}
+	return c.MaybeReplacedBy
+}
+
+// unmarked reports that c names a replacement and present carries none that
+// keeps it marked.
+func unmarked(c memory.Candidate, present map[string]bool) bool {
+	ids := markersOf(c)
+	return len(ids) > 0 && !slices.ContainsFunc(ids, func(id string) bool { return present[id] })
+}
+
+// fewestMarkers puts the rows with the fewest choices of replacement first, so a
+// row with one choice picks before a row that could share it.
+func fewestMarkers(rows []memory.Candidate) {
+	slices.SortStableFunc(rows, func(a, b memory.Candidate) int { return len(markersOf(a)) - len(markersOf(b)) })
+}
+
+// banStranded adds to banned every row the walk would carry without a note to
+// mark it, where the walk without category caps would not have shown it that way.
+// A capExempt row keeps its slot, and so does a row in a bucket with no slice,
+// which the walk carries whether or not it is banned.
+func (p *pipeline) banStranded(rows []memory.Candidate, keepRow []bool, base, banned map[string]bool) bool {
+	carried := p.carriedIDs(rows, keepRow)
+	grew := false
+	for i, c := range rows {
+		if !carried[c.ID] || p.sliceFor(p.capBucket(i)) == nil || capExempt(c) || !unmarked(c, carried) {
+			continue
+		}
+		if !base[c.ID] || slices.ContainsFunc(markersOf(c), func(id string) bool { return base[id] }) {
+			banned[c.ID] = true
+			grew = true
+		}
+	}
+	return grew
+}
+
+// sliceWalk is one rank-order pass over the slice bounds. With caps set, pinned
+// rows and replacements of pinned rows that are not keep-forever are exempt from
+// the category cap and counted toward it first; held rows are exempt and not
+// counted, so they take no slot from the row they replaced or from any other.
+// banned rows are cut as over the item bound.
+func (p *pipeline) sliceWalk(rows []memory.Candidate, items []Item, held, banned map[string]bool, caps bool) (keepRow []bool, overItemRows, overByteRows int) {
+	type bucketCategory struct{ bucket, category string }
+	categoryCounts := map[bucketCategory]int{}
+	for i, c := range rows {
+		bucket := p.capBucket(i)
+		if _, capped := nonBehaviorCategoryCap(p.sliceFor(bucket), c.Category); capped && capExempt(c) {
+			categoryCounts[bucketCategory{bucket, c.Category}]++
+		}
+	}
+	count := map[string]int{}
+	bytes := map[string]int{}
+	keepRow = make([]bool, len(rows))
+	for i, it := range items {
+		bucket := p.capBucket(i)
+		s := p.sliceFor(bucket)
+		if s == nil {
+			keepRow[i] = true
+			continue
+		}
+		capN, capped := nonBehaviorCategoryCap(s, rows[i].Category)
+		key := bucketCategory{bucket, rows[i].Category}
+		capped = capped && caps
+		exempt := capExempt(rows[i]) || held[rows[i].ID]
+		overCategory := capped && !exempt && categoryCounts[key] >= capN
+		overItems := banned[rows[i].ID] || (s.MaxItems > 0 && count[bucket] >= s.MaxItems)
+		overBytes := s.MaxBytes > 0 && bytes[bucket]+it.Bytes > s.MaxBytes
+		if overItems || overBytes || overCategory {
+			if overBytes {
+				overByteRows++
+			} else {
+				overItemRows++
+			}
+			continue
+		}
+		keepRow[i] = true
+		count[bucket]++
+		bytes[bucket] += it.Bytes
+		if capped && !exempt {
+			categoryCounts[key]++
+		}
+	}
+	return keepRow, overItemRows, overByteRows
+}
+
+// unnamedHeld is the carried notes that are past a cap only by a hold and that
+// no carried row needs, directly or through other held notes, to stay marked. A
+// row with a replacement carried without a hold needs none; any other row needs
+// the best ranked of its held ones.
+func unnamedHeld(rows []memory.Candidate, carried, held map[string]bool) map[string]bool {
+	onHold := func(c memory.Candidate) bool { return held[c.ID] && !capExempt(c) }
+	byID := map[string]memory.Candidate{}
+	rank := map[string]int{}
+	var queue []memory.Candidate
+	for i, c := range rows {
+		if !carried[c.ID] {
+			continue
+		}
+		byID[c.ID], rank[c.ID] = c, i
+		if !onHold(c) {
+			queue = append(queue, c)
+		}
+	}
+	fewestMarkers(queue)
+	named := map[string]bool{}
+	for ; len(queue) > 0; queue = queue[1:] {
+		pick, marked := "", false
+		for _, id := range markersOf(queue[0]) {
+			c, ok := byID[id]
+			switch {
+			case !ok:
+			case !onHold(c) || named[id]:
+				marked = true
+			case pick == "" || rank[id] < rank[pick]:
+				pick = id
+			}
+		}
+		if !marked && pick != "" {
+			named[pick] = true
+			queue = append(queue, byID[pick])
+		}
+	}
+	out := map[string]bool{}
+	for id, c := range byID {
+		if onHold(c) && !named[id] {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// dropUnnamedHolds undoes the holds no carried row accounts for and reports
+// whether there were any. It bans the rows that caused them; where a cause is
+// capExempt or is still carried, or nothing is left to ban, it releases the note.
+func (p *pipeline) dropUnnamedHolds(rows []memory.Candidate, keepRow []bool, held map[string]bool, causes map[string][]memory.Candidate, banned, released map[string]bool) bool {
+	carried := p.carriedIDs(rows, keepRow)
+	unnamed := unnamedHeld(rows, carried, held)
+	for i, c := range rows {
+		if _, capped := nonBehaviorCategoryCap(p.sliceFor(p.capBucket(i)), c.Category); !capped {
+			delete(unnamed, c.ID)
+		}
+	}
+	grew := false
+	for id := range unnamed {
+		for _, cause := range causes[id] {
+			switch {
+			case capExempt(cause), carried[cause.ID] && !held[cause.ID]:
+				released[id] = true
+				grew = true
+			case !held[cause.ID] && !banned[cause.ID]:
+				banned[cause.ID] = true
+				grew = true
+			}
+		}
+	}
+	if !grew {
+		maps.Copy(released, unnamed)
+	}
+	return len(unnamed) > 0
+}
+
+// holdReplacements gives every kept row that no kept replacement marks one held
+// note, the best ranked that is not held or released yet, records the rows each
+// note was held for, and reports whether it added any. A held note the next walk
+// still cuts leaves its row to the next best; one it keeps has its own
+// replacement held in turn.
+func holdReplacements(rows []memory.Candidate, keepRow []bool, held, released map[string]bool, causes map[string][]memory.Candidate) bool {
+	kept := map[string]bool{}
+	rank := map[string]int{}
+	for i, c := range rows {
+		rank[c.ID] = i
+		if keepRow[i] {
+			kept[c.ID] = true
+		}
+	}
+	var lacking []memory.Candidate
+	for i, c := range rows {
+		if keepRow[i] && unmarked(c, kept) {
+			lacking = append(lacking, c)
+		}
+	}
+	fewestMarkers(lacking)
+	added := map[string]bool{}
+	for _, c := range lacking {
+		ids := markersOf(c)
+		if j := slices.IndexFunc(ids, func(id string) bool { return added[id] }); j >= 0 {
+			causes[ids[j]] = append(causes[ids[j]], c)
+			continue
+		}
+		pick := ""
+		for _, id := range ids {
+			if at, ok := rank[id]; ok && !held[id] && !released[id] && (pick == "" || at < rank[pick]) {
+				pick = id
+			}
+		}
+		if pick != "" {
+			held[pick], added[pick] = true, true
+			causes[pick] = append(causes[pick], c)
+		}
+	}
+	return len(added) > 0
+}
+
+// nonBehaviorCategoryCap returns the positive slice cap for a category outside
+// BehaviorCategories. A behavioral category's cap bounds the retriever's floor
+// pass instead, where the behavioral categories are known; a non-behavioral cap
+// bounds how many rows of that category the bucket carries.
+func nonBehaviorCategoryCap(s *Slice, category string) (int, bool) {
+	if s == nil {
+		return 0, false
+	}
+	capN, ok := s.CategoryCaps[category]
+	if !ok || capN <= 0 {
+		return 0, false
+	}
+	for _, behavioral := range s.BehaviorCategories {
+		if behavioral == category {
+			return 0, false
+		}
+	}
+	return capN, true
+}
+
 func runRender(p *pipeline) {
 	p.trace.record(stageRender, len(p.rows), len(p.items), nil)
+	// The block without caps may be the answer, so its trace records this too.
+	if q := p.uncapped; q != nil {
+		q.trace.record(stageRender, len(q.rows), len(q.items), nil)
+	}
 }
 
 func trim(rows []memory.Candidate, items []Item, keepRow []bool, dropped []string, p *pipeline, reason string) ([]memory.Candidate, []Item, []string) {

@@ -1137,7 +1137,9 @@ func containsPassiveRow(rows []passiveRow, id string) bool {
 // floor, then backfills the pool from the window in rank order. Pinned rows
 // are already reserved ahead of ranking, so they stay out of the pick (keeping
 // their window order rather than being lifted ahead of higher-ranked pins) but
-// still count toward the floor and category caps they satisfy.
+// still count toward the floor and category caps they satisfy. Caps on
+// non-behavioral categories are enforced on membership by the assembler after
+// its predicate drops, so rows a predicate removes can be backfilled.
 func passiveTwoPass(rows []passiveRow, pol SlicePolicy, poolCap int) ([]passiveRow, int) {
 	behavioral := make(map[string]bool, len(pol.BehaviorCategories))
 	for _, c := range pol.BehaviorCategories {
