@@ -553,15 +553,30 @@ func runPreCompact(p hostevent.Payload, stderr io.Writer) {
 // boundedHandoff keeps a stored handoff from claiming the whole host limit.
 // It cuts at the last whole line so a render built from «...» data blocks never
 // ends mid-delimiter: an unclosed « would swallow part of the ranked block.
+// A non-empty result always ends with a newline, including when a stored
+// handoff arrived without one, so the ranked block starts on its own line
+// inside the same byte cap.
 func boundedHandoff(handoff string, max int) string {
+	if handoff == "" || max <= 0 {
+		return ""
+	}
 	if len(handoff) <= max {
-		return handoff
+		if strings.HasSuffix(handoff, "\n") {
+			return handoff
+		}
+		if len(handoff) < max {
+			return handoff + "\n"
+		}
+		return memory.TruncateUTF8(handoff, max-1) + "\n"
 	}
 	cut := memory.TruncateUTF8(handoff, max)
-	if i := strings.LastIndex(cut, "\n"); i > 0 {
-		return cut[:i]
+	if strings.HasSuffix(cut, "\n") {
+		return cut
 	}
-	return cut
+	if i := strings.LastIndex(cut, "\n"); i >= 0 {
+		return cut[:i+1]
+	}
+	return memory.TruncateUTF8(cut, max-1) + "\n"
 }
 
 // latestHandoffFor reads the handoff a compacting session should be given, if

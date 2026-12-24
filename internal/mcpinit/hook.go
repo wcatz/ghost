@@ -908,11 +908,16 @@ func loadSessionContextForWithHandoff(cwd string, cfg *config.Config, sessionID 
 }
 
 // handoffReserve is the byte budget a compact session-start sets aside for its
-// handoff and the separator before it. An empty handoff is the ordinary
-// session-start path and reserves nothing, so that path keeps the full cap.
+// handoff and the separator before it. A handoff that already ends in a newline
+// carries that separator itself, so the reserve matches the bytes it emits.
+// An empty handoff is the ordinary session-start path and reserves nothing, so
+// that path keeps the full cap.
 func handoffReserve(h string) int {
 	if h == "" {
 		return 0
+	}
+	if strings.HasSuffix(h, "\n") {
+		return len(h)
 	}
 	return len(h) + 1
 }
