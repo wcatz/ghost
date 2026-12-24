@@ -223,7 +223,9 @@ type LinkingConfig struct {
 // (pure DecayRankingSQL selection, the historical behavior). category_caps
 // bounds how many pass-1 reserved slots a single behavioral category may take,
 // so a gotcha-heavy corpus cannot fill every guaranteed slot with gotchas
-// (a 46% gotcha share would otherwise dominate the floor).
+// (a 46% gotcha share would otherwise dominate the floor); at session start a
+// cap on a non-rule category limits how many of its rows the project section
+// carries.
 type InjectionConfig struct {
 	BehaviorFloor      int                `koanf:"behavior_floor"`
 	BehaviorCategories []string           `koanf:"behavior_categories"`
