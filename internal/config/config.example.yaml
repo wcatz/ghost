@@ -225,10 +225,13 @@
 #                                  # e.g. {gotcha: 1.2} (default all 1.0)
 #                                  # (env: GHOST_INJECTION_CATEGORY_WEIGHTS,
 #                                  #  comma-separated: "gotcha=1.2")
-#   category_caps:                 # max pass-1 reserved slots per category
-#     gotcha: 4                    # default: gotcha may take at most half the
-#                                  # floor so a gotcha-heavy corpus cannot fill
-#                                  # every guaranteed slot with gotchas
+#   category_caps:                 # max pass-1 reserved slots per category; at
+#     gotcha: 4                    # session start a cap on a non-rule category
+#                                  # limits how many of its rows the project
+#                                  # section carries (default: gotcha may take
+#                                  # at most half the floor so a gotcha-heavy
+#                                  # corpus cannot fill every guaranteed slot
+#                                  # with gotchas)
 #                                  # (env: GHOST_INJECTION_CATEGORY_CAPS,
 #                                  #  comma-separated: "gotcha=4")
 #   session_scope:                 # the scope the injected block is selected
