@@ -51,6 +51,69 @@ func TestStoreLogsRenderAStoredProjectIDThroughTheTokenGuard(t *testing.T) {
 	}
 }
 
+func TestStoreLogsRenderSnapshotIDThroughTheTokenGuard(t *testing.T) {
+	tokenID := "gh" + "p_" + strings.Repeat("a", 36)
+	const projectWithheld = "<project_id withheld: it holds a GitHub personal access token>"
+	const snapshotWithheld = "<snapshot_id withheld: it holds a GitHub personal access token>"
+	run := func(t *testing.T, projectID string) string {
+		t.Helper()
+		var logged bytes.Buffer
+		db, err := OpenDB(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		s := NewStore(db, slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		ctx := context.Background()
+		if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES (?, ?, ?)`, projectID, "/nonexistent/"+projectID, "logproject"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT OR IGNORE INTO ghost_state (project_id) VALUES (?)`, projectID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Create(ctx, projectID, Memory{
+			Category: "fact", Content: "before replace", Source: "mcp", Importance: 0.5,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, _, err := s.ReplaceNonManual(ctx, projectID, []Memory{
+			{Category: "fact", Content: "after replace", Importance: 0.5},
+		}, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.RestoreSnapshot(ctx, projectID); err != nil {
+			t.Fatal(err)
+		}
+		return logged.String()
+	}
+
+	line := run(t, tokenID)
+	for _, msg := range []string{"memories snapshotted before replace", "memories restored from snapshot"} {
+		if !strings.Contains(line, msg) {
+			t.Errorf("log is missing %q: %s", msg, line)
+		}
+	}
+	if strings.Contains(line, tokenID) {
+		t.Errorf("log repeats the token-shaped project id: %s", line)
+	}
+	if !strings.Contains(line, projectWithheld) {
+		t.Errorf("log does not withhold the project id: %s", line)
+	}
+	if n := strings.Count(line, snapshotWithheld); n != 2 {
+		t.Errorf("log withholds %d snapshot ids, want 2: %s", n, line)
+	}
+
+	ordinary := run(t, "proj-ordinary")
+	for _, msg := range []string{"memories snapshotted before replace", "memories restored from snapshot"} {
+		if !strings.Contains(ordinary, msg) || !strings.Contains(ordinary, "proj-ordinary") {
+			t.Errorf("ordinary run log is missing %q or the project id: %s", msg, ordinary)
+		}
+	}
+	if strings.Contains(ordinary, snapshotWithheld) {
+		t.Errorf("ordinary run withheld its snapshot id: %s", ordinary)
+	}
+}
+
 func TestStoreMergeLogsRenderStoredProjectIDsThroughTheTokenGuard(t *testing.T) {
 	tokenOld := "gh" + "p_" + strings.Repeat("a", 36)
 	tokenNew := "gh" + "p_" + strings.Repeat("b", 36)
