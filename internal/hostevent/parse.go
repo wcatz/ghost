@@ -40,6 +40,7 @@ func Parse(data []byte, eventArg, sourceArg string) (Payload, error) {
 		return Payload{}, fmt.Errorf("parse payload: %w", err)
 	}
 	applyGooseAliases(&p, data, wantSource)
+	applyAntigravityAliases(&p, data, wantSource, eventArg)
 
 	if p.Contract == nil {
 		p.Contract = &Envelope{
@@ -103,4 +104,54 @@ func applyGooseAliases(p *Payload, data []byte, source Source) {
 	if p.CWD == "" {
 		p.CWD = native.WorkingDir
 	}
+}
+
+type antigravityNativeFields struct {
+	HookEventName      string   `json:"hookEventName"`
+	ConversationID     string   `json:"conversationId"`
+	RootConversationID string   `json:"rootConversationId"`
+	TranscriptPath     string   `json:"transcriptPath"`
+	WorkspacePaths     []string `json:"workspacePaths"`
+	ContinuationActive bool     `json:"continuationActive"`
+	LastUserInput      string   `json:"lastUserInput"`
+}
+
+// applyAntigravityAliases fills the normalized fields from Antigravity's
+// camelCase hook payload. A snake_case field already present wins. A payload
+// that names no event at all takes the argv event: Antigravity's Stop payload
+// may carry only the conversation and its stop state, and an absent name cannot
+// disagree with the wiring the way a different name does.
+func applyAntigravityAliases(p *Payload, data []byte, source Source, eventArg string) {
+	if source != SourceAntigravity {
+		return
+	}
+	var native antigravityNativeFields
+	if err := json.Unmarshal(data, &native); err != nil {
+		return
+	}
+	if p.HookEventName == "" {
+		p.HookEventName = native.HookEventName
+	}
+	if p.HookEventName == "" {
+		p.HookEventName = eventArg
+	}
+	if p.SessionID == "" {
+		p.SessionID = native.ConversationID
+	}
+	if p.TranscriptPath == "" {
+		p.TranscriptPath = native.TranscriptPath
+	}
+	p.WorkspacePaths = native.WorkspacePaths
+	p.AgentCWD = p.CWD
+	if p.CWD == "" {
+		for _, w := range native.WorkspacePaths {
+			if w != "" {
+				p.CWD = w
+				break
+			}
+		}
+	}
+	p.IsSubagent = native.RootConversationID != "" && native.RootConversationID != p.SessionID
+	p.ContinuationActive = native.ContinuationActive
+	p.LastUserInput = native.LastUserInput
 }

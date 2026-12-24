@@ -1,5 +1,5 @@
-// Package mcpinit configures MCP clients (Claude Code, opencode, codex, goose)
-// to use Ghost as their memory system.
+// Package mcpinit configures MCP clients (Claude Code, opencode, codex, goose,
+// Antigravity) to use Ghost as their memory system.
 package mcpinit
 
 import (

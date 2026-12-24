@@ -1,6 +1,7 @@
 package mcpinit
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -23,8 +24,21 @@ import (
 	"github.com/wcatz/ghost/internal/memory"
 )
 
-// RunHostEvent is the contract-v1 entrypoint for every host lifecycle event:
+// RunHostEvent is the contract-v1 entrypoint for every host lifecycle event.
+// Antigravity parses a hook's stdout as protobuf JSON, so for that source the
+// whole run is buffered and replaced by one JSON object (antigravityReply),
+// including the fail-open paths that print nothing for other hosts.
 func RunHostEvent(eventArg, sourceArg string, stdin io.Reader, stdout io.Writer, stderr io.Writer) {
+	if hostevent.Source(sourceArg) == hostevent.SourceAntigravity {
+		var buf bytes.Buffer
+		runHostEvent(eventArg, sourceArg, stdin, &buf, stderr)
+		_, _ = stdout.Write(antigravityReply(hostevent.NormalizeEvent(eventArg), buf.String()))
+		return
+	}
+	runHostEvent(eventArg, sourceArg, stdin, stdout, stderr)
+}
+
+func runHostEvent(eventArg, sourceArg string, stdin io.Reader, stdout io.Writer, stderr io.Writer) {
 	data, err := hostevent.ReadPayload(stdin)
 	if err != nil {
 		logFailOpen(stderr, "read stdin", err)
@@ -35,6 +49,15 @@ func RunHostEvent(eventArg, sourceArg string, stdin io.Reader, stdout io.Writer,
 		logFailOpen(stderr, "validate contract", err)
 		return
 	}
+	// A subagent shares its root conversation's session: it gets no context of
+	// its own and does not end the session. The workspace lookup that picks an
+	// Antigravity session's project opens the store, so it runs only in the two
+	// branches that use a project (session start, and a stop that ends a turn),
+	// never for the PreInvocation, PreToolUse and PostToolUse events that fire
+	// on every model call and tool step and that Antigravity does nothing for.
+	if payload.HostSource() == hostevent.SourceAntigravity && payload.IsSubagent {
+		return
+	}
 
 	switch payload.Event() {
 	case hostevent.EventSessionStart:
@@ -43,6 +66,10 @@ func RunHostEvent(eventArg, sourceArg string, stdin io.Reader, stdout io.Writer,
 		}
 		if RunningAsPlugin() {
 			finalizePlugin(stderr)
+		}
+		if payload.HostSource() == hostevent.SourceAntigravity {
+			runSessionStartInput(antigravitySessionStartInput(payload), payload.HostSource(), stdout)
+			return
 		}
 		runSessionStart(payload.Raw, payload.HostSource(), stdout)
 	case hostevent.EventMessageSubmit, hostevent.EventEdit:
@@ -79,6 +106,17 @@ func runStop(p hostevent.Payload, stdout io.Writer, stderr io.Writer, nudge bool
 
 	if nudge && p.StopHookActive {
 		return
+	}
+	// Antigravity's continuationActive marks a Stop that follows a Stop hook's
+	// decision "continue" in the same turn; the turn's first Stop already ran
+	// the lifecycle. Its other Stops (one per turn, whatever background task
+	// is still running) reach the spawn, whose pid and cooldown checks absorb
+	// the repeats.
+	if p.TurnContinues() {
+		return
+	}
+	if p.HostSource() == hostevent.SourceAntigravity {
+		p.CWD = antigravityProjectDirFunc(p.CWD, p.WorkspacePaths)
 	}
 
 	source := string(p.HostSource())

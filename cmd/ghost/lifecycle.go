@@ -1473,7 +1473,8 @@ Flags:
                    to a compact preview. Display only: the result and the write
                    are identical either way.
   --source string CLI harness for the auto tier: claude-code, opencode, codex,
-                   or goose. Defaults to the calling harness (detected from
+                   goose, or antigravity (which runs through claude).
+                   Defaults to the calling harness (detected from
                    the environment and process ancestry); an undetectable
                    caller is an error. Ignored by explicit --tier cli/opencode/sqlite,
                    though an unknown value is refused under any tier.
@@ -2645,7 +2646,8 @@ Flags:
   --threshold float   Min cosine similarity for a candidate pair, in (0, 1]
                       (default 0.80). Anything else is refused.
   --source string     CLI harness to classify through: claude-code, opencode,
-                      codex, or goose. Defaults to the calling harness
+                      codex, goose, or antigravity (which runs through
+                      claude). Defaults to the calling harness
                       (detected from the environment and process ancestry); an
                       undetectable caller is an error.
   --project string    Project name; an alternative to the positional form that
@@ -4667,7 +4669,8 @@ Flags:
                   follows whitespace, so "<id>   # note" annotates and
                   "<id>#note" is one id. For a list too long to type on one line.
   --source string CLI harness to classify through: claude-code, opencode,
-                  codex, or goose. Defaults to the calling harness (detected
+                  codex, goose, or antigravity (which runs through claude).
+                  Defaults to the calling harness (detected
                   from the environment and process ancestry); an undetectable
                   caller is an error.
   --project string Project name; an alternative to the positional form that

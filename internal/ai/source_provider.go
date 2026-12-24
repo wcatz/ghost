@@ -25,7 +25,7 @@ func NewSourceProviderForSourceWithModel(source, model string, cfgBinaries ...st
 	return newSourceProvider(source, model, cfgBinaries...)
 }
 
-var knownSources = []string{"claude-code", "opencode", "codex", "goose"}
+var knownSources = []string{"claude-code", "opencode", "codex", "goose", "antigravity"}
 
 // KnownSources returns the source tokens NewSourceProviderForSource resolves.
 func KnownSources() []string { return slices.Clone(knownSources) }
@@ -56,6 +56,12 @@ func newSourceProvider(source, model string, cfgBinaries ...string) *SourceProvi
 		return resolveCLI(codexBin, "codex", "codex", model)
 	case "goose":
 		return resolveCLI(gooseBin, "goose", "goose", model)
+	case "antigravity":
+		// Antigravity has no non-interactive one-shot mode Ghost can drive, so
+		// its maintenance passes run through the claude CLI (cli.claude_binary
+		// when set). Without that binary the provider is unavailable and callers
+		// take their usual no-backend path.
+		return resolveCLI(claudeBin, "claude", "cli", model)
 	default:
 		return &SourceProvider{backend: nil, name: "none"}
 	}
@@ -109,6 +115,12 @@ var clientSourceNames = []struct{ name, source string }{
 // SourceForClientName maps an MCP client name to a source token.
 func SourceForClientName(clientName string) string {
 	lower := strings.ToLower(clientName)
+	// Antigravity first: "google-antigravity" and the like must not fall to a
+	// later substring. "agy" is matched as a name prefix only, because as a bare
+	// substring it would claim unrelated client names.
+	if strings.Contains(lower, "antigravity") || strings.HasPrefix(lower, "agy") {
+		return "antigravity"
+	}
 	for _, c := range clientSourceNames {
 		if strings.Contains(lower, c.name) {
 			return c.source

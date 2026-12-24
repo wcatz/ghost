@@ -9,7 +9,7 @@ Ghost is intentionally:
 - **Multi-process and local-first:** one SQLite database that any number of Ghost processes may open concurrently; SQLite is the synchronization layer. See [Concurrency contract](#concurrency-contract).
 - **Pull-based during normal MCP use:** the server exposes tools and resources; it does not inject an LLM call into ordinary memory reads.
 - **CGO-free:** `modernc.org/sqlite` supplies SQLite and FTS5 without a C toolchain.
-- **Host-aware:** lifecycle events are normalized into a small contract shared by Claude Code, opencode, Codex, and Goose.
+- **Host-aware:** lifecycle events are normalized into a small contract shared by Claude Code, opencode, Codex, Goose, and Antigravity.
 - **Source-aware for maintenance:** reflect, resolve, and supersede route through the calling session's CLI harness rather than silently selecting another harness or billing path.
 
 ## Runtime modes

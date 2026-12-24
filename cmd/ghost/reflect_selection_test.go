@@ -22,7 +22,7 @@ import (
 
 const (
 	reflectTierAllowed   = "allowed: auto, cli, opencode, sqlite"
-	reflectSourceAllowed = "allowed: claude-code, opencode, codex, goose"
+	reflectSourceAllowed = "allowed: claude-code, opencode, codex, goose, antigravity"
 )
 
 func TestValidateReflectSelectionRefusesAnUnknownValue(t *testing.T) {
