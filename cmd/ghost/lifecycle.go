@@ -1578,6 +1578,45 @@ func runReflect() {
 		return
 	}
 
+	// Decide whether the project has any consolidatable input before selecting
+	// or refusing a backend. A project whose live rows are all frozen needs no
+	// model, so an unavailable CLI must not fail the run before the no-op is
+	// reached. The count is read before loading rows so an over-bound project
+	// is still refused from the count alone.
+	consolidatableCount, err := store.CountConsolidatableMemories(ctx, projectID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: count consolidatable memories: %v\n", err)
+		os.Exit(1)
+	}
+	if consolidatableCount == 0 {
+		existingMemories, err := store.GetAll(ctx, projectID, -1)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: get memories: %v\n", err)
+			os.Exit(1)
+		}
+		live := consolidatable(existingMemories)
+		if len(live) == 0 {
+			resolvedCount := 0
+			for _, m := range existingMemories {
+				if m.ResolvedAt != nil {
+					resolvedCount++
+				}
+			}
+			if !apply {
+				fmt.Println("DRY RUN (use --apply to save results)")
+				fmt.Println()
+			}
+			fmt.Println(reflectProjectHeader(projectName, projectID))
+			if resolvedCount > 0 {
+				fmt.Printf("Memories:     %d existing (%d resolved, excluded from consolidation)\n", len(existingMemories), resolvedCount)
+			} else {
+				fmt.Printf("Memories:     %d existing\n", len(existingMemories))
+			}
+			fmt.Printf("No consolidatable memories for project %s; skipping consolidation (no LLM call).\n", reflectProjectLabel(projectName))
+			return
+		}
+	}
+
 	// An explicit --source always wins; otherwise the auto tier needs the
 	// calling harness so consolidation runs through the session's own
 	// configured billing path. This runs after --restore, which is a pure DB
@@ -1711,16 +1750,11 @@ func runReflect() {
 		fmt.Fprintf(os.Stderr, "error: get timestamp: %v\n", err)
 		os.Exit(1)
 	}
-	// Check the consolidation bound from the count alone first, without
-	// loading row content: an over-bound project is skipped (or refused)
-	// here, and materialising every row's full content only to discard it is
-	// the cost the bound exists to make cheap. Rows are loaded only for a
-	// project that is within the bound.
-	consolidatableCount, err := store.CountConsolidatableMemories(ctx, projectID)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: count consolidatable memories: %v\n", err)
-		os.Exit(1)
-	}
+	// Check the consolidation bound from the count read before backend
+	// selection, without loading row content: an over-bound project is
+	// skipped (or refused) here, and materialising every row's full content
+	// only to discard it is the cost the bound exists to make cheap. Rows are
+	// loaded only for a project that is within the bound.
 	if line, refuse := consolidationBound(projectName, consolidatableCount, skipUnchanged, apply); line != "" {
 		if refuse {
 			fmt.Fprint(os.Stderr, line)

@@ -123,6 +123,88 @@ func TestReflectWithNoConsolidatableMemoriesSkipsTheHarness(t *testing.T) {
 	}
 }
 
+func TestReflectFrozenProjectNoOpsWithoutAnAvailableBackend(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the ghost binary")
+	}
+	bin := buildGhostForBoundTest(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"require-llm auto", []string{"--source", "claude-code", "--apply", "--require-llm"}},
+		{"explicit cli", []string{"--tier", "cli", "--apply"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataHome := isolatedLifecycleEnv(t)
+			home := filepath.Dir(dataHome)
+			const project = "frozenunavailable"
+			seedFrozenOnlyProject(t, dataHome, project)
+
+			cmd := exec.Command(bin, append([]string{"reflect", project}, tc.args...)...)
+			cmd.Env = frozenReflectEnv(home, dataHome, filepath.Join(home, "no-such-claude"))
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			cmd.Stderr = &out
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("reflect over a frozen-only project refused an unavailable backend: %v\n%s", err, out.String())
+			}
+			got := out.String()
+			if !strings.Contains(got, "No consolidatable memories") {
+				t.Errorf("the run did not report the no-op:\n%s", got)
+			}
+			if strings.Contains(got, "not available") || strings.Contains(got, "consolidation failed") {
+				t.Errorf("the no-op reported an unavailable backend:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestReflectWithInputStillRefusesAnUnavailableBackend(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the ghost binary")
+	}
+	bin := buildGhostForBoundTest(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"require-llm auto", []string{"--source", "claude-code", "--apply", "--require-llm"}},
+		{"explicit cli", []string{"--tier", "cli", "--apply"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataHome := isolatedLifecycleEnv(t)
+			home := filepath.Dir(dataHome)
+			const project = "hasinput"
+			seedConsolidatableRows(t, filepath.Join(dataHome, "ghost", "ghost.db"), project, 1)
+
+			cmd := exec.Command(bin, append([]string{"reflect", project}, tc.args...)...)
+			cmd.Env = frozenReflectEnv(home, dataHome, filepath.Join(home, "no-such-claude"))
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			cmd.Stderr = &out
+			err := cmd.Run()
+			if err == nil {
+				t.Fatalf("reflect with consolidatable input ran without an available backend:\n%s", out.String())
+			}
+			ee, ok := err.(*exec.ExitError)
+			if !ok {
+				t.Fatalf("run reflect: %v", err)
+			}
+			if ee.ExitCode() != 1 {
+				t.Errorf("exit = %d, want 1; output:\n%s", ee.ExitCode(), out.String())
+			}
+			got := out.String()
+			if tc.name == "require-llm auto" && !strings.Contains(got, "not available") {
+				t.Errorf("the refusal does not report the unavailable backend:\n%s", got)
+			}
+			if tc.name == "explicit cli" && !strings.Contains(got, "requires the") {
+				t.Errorf("the refusal does not report the missing cli binary:\n%s", got)
+			}
+		})
+	}
+}
+
 func TestLifecycleReflectWithNoConsolidatableMemoriesIsANoOp(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the ghost binary")
