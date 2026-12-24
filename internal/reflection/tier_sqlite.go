@@ -30,6 +30,7 @@ func (s *SQLiteConsolidator) Consolidate(_ context.Context, input ReflectionInpu
 	}
 
 	var result []ReflectMemory
+	var merges []Merge
 
 	for _, cluster := range duplicateClusters(mems) {
 		best := mems[cluster[0]]
@@ -60,11 +61,19 @@ func (s *SQLiteConsolidator) Consolidate(_ context.Context, input ReflectionInpu
 			Tags:       best.Tags,
 			Scope:      inferGlobalScope(best.Category, best.Content),
 		})
+		if len(cluster) > 1 {
+			ids := make([]string, len(cluster))
+			for i, idx := range cluster {
+				ids[i] = mems[idx].ID
+			}
+			merges = append(merges, Merge{IDs: ids, Text: best.Content})
+		}
 	}
 
 	return ReflectionResult{
 		LearnedContext: input.CurrentContext,
 		Memories:       result,
+		Merges:         merges,
 	}, nil
 }
 
