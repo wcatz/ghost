@@ -2344,19 +2344,15 @@ type applyView struct {
 	crossProjectFrom    int
 	crossProjectDropped EmissionDrops
 	promotions          []pendingPromotion
+	returnToProject     []pendingPromotion
+	returnedMemories    []Memory
 	promoted            int
-	failedPromotions    []failedPromotion
 	promotionDropped    EmissionDrops
 }
 
 type pendingPromotion struct {
 	m     Memory
 	scope map[string]string
-}
-
-type failedPromotion struct {
-	pendingPromotion
-	err error
 }
 
 func withApplyView(ctx context.Context, view *applyView) context.Context {
@@ -4475,6 +4471,41 @@ func reuseAbsorbsConsumed(id string, m Memory, consumed map[string]bool) bool {
 	return false
 }
 
+// insertReflectionSuccessorTx writes a project reflection row that is the
+// consolidation successor of folded.ReplacesIDs, inheriting their claims, tier,
+// scope and evidence by the replace's own rule.
+func insertReflectionSuccessorTx(ctx context.Context, tx *sql.Tx, projectID string, m, folded Memory, scope map[string]string, keptLive map[string]bool) (string, error) {
+	claims, err := inheritedClaims(ctx, tx, projectID, m, keptLive)
+	if err != nil {
+		return "", err
+	}
+	tier, err := foldedRetention(ctx, tx, projectID, m, folded)
+	if err != nil {
+		return "", err
+	}
+	tags, _ := json.Marshal(m.Tags)
+	var newID string
+	if err := tx.QueryRowContext(ctx, `
+		INSERT INTO memories (project_id, category, content, source, importance, tags, scope,
+		                      valid_from, valid_until, verified_at,
+		                      confidence, agent, session_id, source_ref,
+		                      retention, expires_at)
+		VALUES (?, ?, ?, 'reflection', ?, ?, ?,
+		        ?, ?, ?, ?, ?, ?, ?,
+		        ?, ?)
+		RETURNING id
+	`, projectID, m.Category, m.Content, m.Importance, string(tags), scopeJSON(scope),
+		nullIfEmptyPtr(claims.validFrom), nullIfEmptyPtr(claims.validUntil), nullIfEmptyPtr(claims.verifiedAt),
+		claims.confidence, nullIfEmpty(claims.agent), nullIfEmpty(claims.sessionID),
+		nullIfEmpty(claims.sourceRef), tier, sessionExpiry(tier, time.Now())).Scan(&newID); err != nil {
+		return "", fmt.Errorf("insert memory: %w", err)
+	}
+	if err := carryEvidenceTx(ctx, tx, newID, folded.ReplacesIDs); err != nil {
+		return "", err
+	}
+	return newID, nil
+}
+
 func (s *Store) replaceableCandidatesTx(ctx context.Context, tx *sql.Tx, projectID string) ([]replaceCandidate, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, content, category, importance, tags, scope, updated_at FROM memories
@@ -4869,32 +4900,8 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			}
 			continue
 		}
-		claims, err := inheritedClaims(ctx, tx, projectID, m, keptLive)
+		newID, err := insertReflectionSuccessorTx(ctx, tx, projectID, m, folded, emittedScope[i], keptLive)
 		if err != nil {
-			return nil, EmissionDrops{}, 0, nil, err
-		}
-		tier, err := foldedRetention(ctx, tx, projectID, m, folded)
-		if err != nil {
-			return nil, EmissionDrops{}, 0, nil, err
-		}
-		scope := emittedScope[i]
-		var newID string
-		if err = tx.QueryRowContext(ctx, `
-			INSERT INTO memories (project_id, category, content, source, importance, tags, scope,
-			                      valid_from, valid_until, verified_at,
-			                      confidence, agent, session_id, source_ref,
-			                      retention, expires_at)
-			VALUES (?, ?, ?, 'reflection', ?, ?, ?,
-			        ?, ?, ?, ?, ?, ?, ?,
-			        ?, ?)
-			RETURNING id
-		`, projectID, m.Category, m.Content, m.Importance, string(tags), scopeJSON(scope),
-			nullIfEmptyPtr(claims.validFrom), nullIfEmptyPtr(claims.validUntil), nullIfEmptyPtr(claims.verifiedAt),
-			claims.confidence, nullIfEmpty(claims.agent), nullIfEmpty(claims.sessionID),
-			nullIfEmpty(claims.sourceRef), tier, sessionExpiry(tier, time.Now())).Scan(&newID); err != nil {
-			return nil, EmissionDrops{}, 0, nil, fmt.Errorf("insert memory: %w", err)
-		}
-		if err := carryEvidenceTx(ctx, tx, newID, folded.ReplacesIDs); err != nil {
 			return nil, EmissionDrops{}, 0, nil, err
 		}
 		inserted = append(inserted, newID)
@@ -4902,6 +4909,85 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		for _, replaced := range folded.ReplacesIDs {
 			successorOf[replaced] = newID
 		}
+	}
+
+	writeReturned := func(m Memory, scope map[string]string) error {
+		stored, rest, reuseRow := takeReusableRow(reusable[m.Content], m)
+		if reuseRow {
+			reusable[m.Content] = rest
+			id := stored.id
+			for i, did := range deleteIDs {
+				if did == id {
+					deleteIDs = append(deleteIDs[:i], deleteIDs[i+1:]...)
+					break
+				}
+			}
+			delete(consumed, id)
+			keptLive[id] = true
+			folded := m
+			folded.ReplacesIDs = sourcesNotKeptLive(m.ReplacesIDs, keptLive)
+			reusedIDs = append(reusedIDs, id)
+			tags, _ := json.Marshal(m.Tags)
+			verbatim := reuseChangesNothing(stored, m)
+			switch {
+			case verbatim:
+			case reusePreservesAge(stored, m):
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE memories
+					SET category = ?, content = ?, importance = ?, tags = ?,
+					    scope = COALESCE(?, scope),
+					    updated_at = datetime('now')
+					WHERE id = ?
+				`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(scope), id); err != nil {
+					return fmt.Errorf("update retained memory: %w", err)
+				}
+				reflected = append(reflected, id)
+			default:
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE memories
+					SET category = ?, content = ?, importance = ?, source = 'reflection', tags = ?,
+					    scope = COALESCE(?, scope),
+					    created_at = datetime('now'), updated_at = datetime('now')
+					WHERE id = ?
+				`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(scope), id); err != nil {
+					return fmt.Errorf("update reused memory: %w", err)
+				}
+				reflected = append(reflected, id)
+			}
+			if err := raiseReusedRetentionTx(ctx, tx, projectID, id, folded); err != nil {
+				return err
+			}
+			stamped, err := absorbSourcesTx(ctx, tx, projectID, id, m, folded, keptLive, consumed)
+			if err != nil {
+				return err
+			}
+			if stamped && verbatim {
+				reflected = append(reflected, id)
+			}
+			reused++
+			for _, replaced := range folded.ReplacesIDs {
+				if _, taken := successorOf[replaced]; !taken {
+					successorOf[replaced] = id
+				}
+			}
+		} else {
+			folded := m
+			folded.ReplacesIDs = sourcesNotKeptLive(m.ReplacesIDs, keptLive)
+			newID, err := insertReflectionSuccessorTx(ctx, tx, projectID, m, folded, scope, keptLive)
+			if err != nil {
+				return err
+			}
+			inserted = append(inserted, newID)
+			fresh++
+			for _, replaced := range folded.ReplacesIDs {
+				if _, taken := successorOf[replaced]; !taken {
+					successorOf[replaced] = newID
+				}
+			}
+		}
+		appliedByCategory[m.Category]++
+		view.returnedMemories = append(view.returnedMemories, m)
+		return nil
 	}
 
 	if shared {
@@ -4939,7 +5025,9 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 				continue
 			}
 			if promoteErr != nil {
-				view.failedPromotions = append(view.failedPromotions, failedPromotion{pendingPromotion: p, err: promoteErr})
+				if err := writeReturned(p.m, p.scope); err != nil {
+					return nil, EmissionDrops{}, 0, nil, fmt.Errorf("global promotion failed: %v; return candidate to project: %w", promoteErr, err)
+				}
 				continue
 			}
 			view.promoted++
@@ -4950,6 +5038,11 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 				if _, taken := successorOf[replaced]; !taken {
 					successorOf[replaced] = id
 				}
+			}
+		}
+		for _, p := range view.returnToProject {
+			if err := writeReturned(p.m, p.scope); err != nil {
+				return nil, EmissionDrops{}, 0, nil, fmt.Errorf("return candidate to project: %w", err)
 			}
 		}
 		deleted = len(deleteIDs)
