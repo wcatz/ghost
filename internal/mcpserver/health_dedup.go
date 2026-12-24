@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/wcatz/ghost/internal/assemble"
 	"github.com/wcatz/ghost/internal/memory"
 )
 
@@ -28,7 +27,7 @@ func (s *Server) writeNearDuplicateBlock(ctx context.Context, sb *strings.Builde
 	for _, p := range projects {
 		pairs, capped, err := store.NearDuplicatePairsForProject(ctx, p.ID)
 		if err != nil {
-			fmt.Fprintf(sb, "**Near duplicates:** could not be read for project %s: %v\n", assemble.Label(p.Name), err)
+			fmt.Fprintf(sb, "**Near duplicates:** could not be read for project %s: %v\n", healthProjectLabel(p.Name), err)
 			return
 		}
 		if capped {
@@ -65,7 +64,7 @@ func (s *Server) writeNearDuplicateBlock(ctx context.Context, sb *strings.Builde
 		for _, pr := range sample {
 			parts = append(parts, fmt.Sprintf("%s and %s", memory.RefusalArg("memory_id", pr[0]), memory.RefusalArg("memory_id", pr[1])))
 		}
-		line := fmt.Sprintf("  - %s (%s): %d pair(s): %s", assemble.Label(st.name), assemble.Token(st.id), len(st.pairs), strings.Join(parts, ", "))
+		line := fmt.Sprintf("  - %s (%s): %d pair(s): %s", healthProjectLabel(st.name), healthProjectID(st.id), len(st.pairs), strings.Join(parts, ", "))
 		if more > 0 {
 			line += fmt.Sprintf(" ... and %d more", more)
 		}
