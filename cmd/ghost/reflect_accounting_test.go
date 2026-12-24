@@ -427,11 +427,10 @@ func TestReflectSummaryNamesTheRowAnIdenticalTwinReuses(t *testing.T) {
 	}
 }
 
-// The LLM path can still delete one of two byte-identical inputs when the
-// response keeps the other: the single emission matches the older stored row,
-// so the store reuses that one and removes its twin. The removed row is still
-// reported as a duplicate rather than as a loss.
-func TestReflectSummaryKeepsTheDeletedDuplicateReasonOnTheKeptTwinPath(t *testing.T) {
+// The LLM path resolves a keep to the row it restates by id: the keep keeps the
+// newer twin and the dropped older twin is removed, listed once under Dropped,
+// while the kept row is reported under Kept verbatim.
+func TestReflectSummaryKeepClaimsTheRowItRestates(t *testing.T) {
 	const text = "the relay rolls back to the previous firmware over the serial console"
 	older := accountingID(31)
 	newer := accountingID(32)
@@ -444,18 +443,15 @@ func TestReflectSummaryKeepsTheDeletedDuplicateReasonOnTheKeptTwinPath(t *testin
 	t.Logf("section:\n%s", out.section)
 
 	deleted, passed := out.splitBySurvival()
-	if len(deleted) != 1 || deleted[0] != newer {
-		t.Fatalf("the store removed %v, want the newer twin %s while reusing %s", deleted, newer, older)
+	if len(deleted) != 1 || deleted[0] != older {
+		t.Fatalf("the store removed %v, want the dropped older twin %s while keeping the named row %s", deleted, older, newer)
 	}
-	if len(passed) != 1 || passed[0] != older {
-		t.Fatalf("the store kept %v, want only the reused twin %s", passed, older)
+	if len(passed) != 1 || passed[0] != newer {
+		t.Fatalf("the store kept %v, want only the kept twin %s", passed, newer)
 	}
-	// The response named the older row in its drop record, so the report lists it
-	// under Dropped; the removed newer twin is the Deleted line.
-	lineIDs := append(append([]string(nil), deleted...), passed...)
-	assertAccountsFor(t, out.section, out.fixtures, lineIDs, nil, nil, nil)
-	if !strings.Contains(out.section, newer+"  an identical row is reused in its place") {
-		t.Errorf("the removed twin is not reported as a duplicate rather than a loss:\n%s", out.section)
+	assertAccountsFor(t, out.section, out.fixtures, []string{older}, nil, []string{newer}, nil)
+	if !strings.Contains(out.section, "Kept verbatim: 1") || !strings.Contains(out.section, "Deleted (0):") {
+		t.Errorf("the kept twin is not reported as kept without a duplicate deletion:\n%s", out.section)
 	}
 }
 

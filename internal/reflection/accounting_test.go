@@ -8,6 +8,28 @@ import (
 	"github.com/wcatz/ghost/internal/memory"
 )
 
+// TestClaimedRowsClaimsRestatedRowsBeforeTextReuse pins the accounting mirror of
+// the store's reuse order: a kept emission claims the row it restates by id
+// before text-keyed reuse runs for the rest, so the two agree on which candidate
+// ids survive and which are reported deleted.
+func TestClaimedRowsClaimsRestatedRowsBeforeTextReuse(t *testing.T) {
+	input := []memory.Memory{
+		{ID: "a1", Category: "fact", Content: "same text", CreatedAt: "2026-01-01 00:00:00"},
+		{ID: "a2", Category: "fact", Content: "same text", CreatedAt: "2026-01-02 00:00:00"},
+		{ID: "a3", Category: "preference", Content: "same text", CreatedAt: "2026-01-03 00:00:00"},
+		{ID: "a4", Category: "fact", Content: "same text", CreatedAt: "2026-01-04 00:00:00"},
+	}
+	emitted := []emission{
+		{content: "same text", category: "fact"},
+		{content: "same text", category: "fact", restates: "a4"},
+	}
+	claimed := claimedRows(input, emitted)
+	if !claimed[memIDKey("a1")] || !claimed[memIDKey("a4")] ||
+		claimed[memIDKey("a2")] || claimed[memIDKey("a3")] {
+		t.Errorf("claimedRows = %v, want a1 and a4 claimed and a2, a3 left for deletion", claimed)
+	}
+}
+
 // decisionLinks is n distinct decision links joined the way a consolidation
 // successor stores them, starting at from so two rows can carry disjoint sets.
 func decisionLinks(from, n int) string {

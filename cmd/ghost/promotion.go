@@ -144,6 +144,7 @@ func reflectMemoriesToMemory(projectID string, mems []reflection.ReflectMemory, 
 			Source:      "reflection",
 			Tags:        m.Tags,
 			ReplacesIDs: replaces,
+			RestatesID:  m.RestatesID,
 		}
 	}
 	return rows
