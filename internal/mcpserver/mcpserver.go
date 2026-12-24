@@ -3598,7 +3598,7 @@ func (s *Server) projectContextMemories(ctx context.Context, projectID string, l
 		ProjectID: projectID,
 		Query:     "",
 		Budget:    projectContextBudget(projectID, limit),
-	}, nil)
+	})
 }
 
 func (s *Server) projectContextGlobals(ctx context.Context, limit int) (assemble.Result, error) {
@@ -3606,7 +3606,7 @@ func (s *Server) projectContextGlobals(ctx context.Context, limit int) (assemble
 		ProjectID: memory.GlobalProjectID,
 		Query:     "",
 		Budget:    projectContextGlobalBudget(limit),
-	}, nil)
+	})
 }
 
 func parseProjectIDFromURI(rawURI string) (string, error) {

@@ -67,9 +67,10 @@ func TestAHostThatNamesNoSessionLeavesTheRecordUnscoped(t *testing.T) {
 	}
 }
 
-// TestProjectContextRecordsTheHostsSessionID: all four project-context surfaces reach
-// the assembler through assembleProjectContext, so the process-level id is set there and
-// covers the tool, both resources and the prompt alike.
+// TestProjectContextRecordsTheHostsSessionID: every project-context surface builds
+// its record request through projectContextRecordRequest, which sets the process-level
+// id, and calls assemble.RecordResult after the response cap; that covers the tool,
+// both resources and the recall_project surface alike.
 func TestProjectContextRecordsTheHostsSessionID(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "host-session-2")
 	root := t.TempDir()

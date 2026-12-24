@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wcatz/ghost/internal/assemble"
 	"github.com/wcatz/ghost/internal/memory"
 )
 
@@ -431,7 +432,7 @@ func TestTheGlobalMemoriesResourceRecordsItsRead(t *testing.T) {
 	got := records[0]
 	if got.Source != "project_context" {
 		t.Errorf("source = %q, want project_context — this surface reaches the assembler through "+
-			"assembleProjectContext, and the audit splits its denominators by this column", got.Source)
+			"assembleProjectContextTo and writes its record after the render cap, and the audit splits its denominators by this column", got.Source)
 	}
 	if got.ProjectID != memory.GlobalProjectID {
 		t.Errorf("project_id = %q, want %q — it read the cross-project bucket, so that is what the row is a statement about",
@@ -626,7 +627,7 @@ func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 			pid := fmt.Sprintf("projrow%02d", i)
 			if _, err := st.CreateWithIDFromCorpus(ctx, "vproj", pid, memory.Memory{
 				Category: "fact", Content: fmt.Sprintf("project row %02d %s", i, strings.Repeat("p", 7900)),
-				Source: "mcp", Importance: 0.5,
+				Source: "mcp", Importance: 0.6,
 			}); err != nil {
 				t.Fatalf("seed project row %s: %v", pid, err)
 			}
@@ -644,9 +645,10 @@ func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 	}
 
 	cases := []struct {
-		name    string
-		records int
-		render  func(t *testing.T, srv *Server, session *mcp.ClientSession) string
+		name          string
+		records       int
+		wantEmptyRead bool
+		render        func(t *testing.T, srv *Server, session *mcp.ClientSession) string
 	}{
 		{
 			name: "project context tool", records: 1,
@@ -661,7 +663,7 @@ func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 			},
 		},
 		{
-			name: "project context resource", records: 2,
+			name: "project context resource", records: 2, wantEmptyRead: true,
 			render: func(t *testing.T, srv *Server, _ *mcp.ClientSession) string {
 				text, err := srv.buildProjectContext(context.Background(), "vproj", "", searchResponseMaxBytes)
 				if err != nil {
@@ -715,9 +717,12 @@ func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 
 			keptAnywhere := map[string]bool{}
 			responseFitDropped := 0
+			emptyRecords := 0
 			for i, rec := range records {
+				keptCount := 0
 				for _, v := range rec.Verdicts {
 					if v.Kept {
+						keptCount++
 						keptAnywhere[v.ID] = true
 						if _, ok := rendered[v.ID]; !ok {
 							t.Errorf("record %d keeps %s, but the answer does not render it", i, v.ID)
@@ -731,6 +736,14 @@ func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 						}
 					}
 				}
+				if keptCount == 0 {
+					emptyRecords++
+					if rec.Outcome == string(assemble.OutcomeAnswerable) || rec.Outcome != string(assemble.OutcomeEmpty) ||
+						rec.Reason != assemble.ReasonAllOverBudget {
+						t.Errorf("record %d has no kept verdict; outcome/reason = (%q, %q), want (%q, %q)",
+							i, rec.Outcome, rec.Reason, assemble.OutcomeEmpty, assemble.ReasonAllOverBudget)
+					}
+				}
 			}
 			for id := range rendered {
 				if !keptAnywhere[id] {
@@ -739,6 +752,9 @@ func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 			}
 			if responseFitDropped == 0 {
 				t.Error("no row cut by the render-level response cap was recorded as dropped at response_fit")
+			}
+			if tc.wantEmptyRead && emptyRecords == 0 {
+				t.Errorf("no read had all its rows removed by the render cap; records: %+v", records)
 			}
 		})
 	}

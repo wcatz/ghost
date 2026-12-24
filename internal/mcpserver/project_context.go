@@ -84,10 +84,10 @@ func (s *Server) recordAsOfProjectContext(ctx context.Context, projectID string,
 	}, res)
 }
 
-func assembleProjectContext(ctx context.Context, s *Server, req assemble.Request) (assemble.Result, error) {
-	return assembleProjectContextTo(ctx, s, req, s.recordSink())
-}
-
+// projectContextRecordRequest builds the record request for a project-context
+// read. Each rendering surface must call assemble.RecordResult with it after
+// applying the response cap; the assembler step writes no record, so a new
+// surface that forgets the call records nothing.
 func projectContextRecordRequest(s *Server, projectID string) assemble.Request {
 	return assemble.Request{
 		ProjectID: projectID,
@@ -100,7 +100,8 @@ func projectContextRecordRequest(s *Server, projectID string) assemble.Request {
 
 // narrowProjectContextResult records the rows a render-level response cap
 // removed as dropped at the response-fit stage, keeping only the rows the
-// caller received.
+// caller received. A read whose every row the cap removed reports the
+// assembler's empty outcome rather than an answer.
 func narrowProjectContextResult(res assemble.Result, cutIDs map[string]bool) assemble.Result {
 	if len(cutIDs) == 0 || len(res.Items) == 0 {
 		return res
@@ -118,6 +119,10 @@ func narrowProjectContextResult(res assemble.Result, cutIDs map[string]bool) ass
 		return res
 	}
 	res.Items = kept
+	if len(kept) == 0 {
+		res.Outcome = assemble.OutcomeEmpty
+		res.Reason = assemble.ReasonAllOverBudget
+	}
 	if res.Trace != nil {
 		for _, it := range dropped {
 			res.Trace.Decisions = append(res.Trace.Decisions, assemble.Decision{
@@ -128,9 +133,11 @@ func narrowProjectContextResult(res assemble.Result, cutIDs map[string]bool) ass
 	return res
 }
 
-// assembleProjectContextTo is assembleProjectContext writing its retrieval
-// record to record; nil writes none.
-func assembleProjectContextTo(ctx context.Context, s *Server, req assemble.Request, record assemble.RecordSink) (assemble.Result, error) {
+// assembleProjectContextTo runs the assembler for a project-context read and
+// writes no retrieval record: each rendering surface records through
+// projectContextRecordRequest and assemble.RecordResult after applying its
+// render-level response cap.
+func assembleProjectContextTo(ctx context.Context, s *Server, req assemble.Request) (assemble.Result, error) {
 	candidates, ok := s.store.(assembleCapableStore)
 	if !ok {
 		return assemble.Result{}, fmt.Errorf("this store does not support candidate retrieval, so the project context " +
@@ -140,12 +147,6 @@ func assembleProjectContextTo(ctx context.Context, s *Server, req assemble.Reque
 	req.Condition = assemble.CondHybrid
 	if req.Now.IsZero() {
 		req.Now = s.now()
-	}
-
-	req.Record = record
-	req.Logger = s.logger
-	if req.SessionID == "" {
-		req.SessionID = s.hostSessionID
 	}
 	return assemble.Run(ctx, candidates, req)
 }
@@ -332,13 +333,13 @@ func (s *Server) projectContextOwnRowsNote(ctx context.Context, projectID string
 // projectContextParts composes the memory sections and the learned context of
 // the block at limit. summaryAt indexes a learned summary large enough to be
 // cut, and is -1 when there is none.
-func (s *Server) projectContextParts(ctx context.Context, projectID string, limit int, learned string, record assemble.RecordSink) (parts []responsePart, memories assemble.Result, summaryAt int, err error) {
+func (s *Server) projectContextParts(ctx context.Context, projectID string, limit int, learned string) (parts []responsePart, memories assemble.Result, summaryAt int, err error) {
 	summaryAt = -1
 	if projectID != "" {
 		memories, err = assembleProjectContextTo(ctx, s, assemble.Request{
 			ProjectID: projectID,
 			Budget:    projectContextBudget(projectID, limit),
-		}, record)
+		})
 		if err != nil {
 			return nil, memories, summaryAt, err
 		}
@@ -393,7 +394,7 @@ func (s *Server) projectContextBlock(ctx context.Context, projectID, asked strin
 	}()
 	var summaryAt int
 	var parts []responsePart
-	parts, memories, summaryAt, err = s.projectContextParts(ctx, projectID, limit, learned, nil)
+	parts, memories, summaryAt, err = s.projectContextParts(ctx, projectID, limit, learned)
 	if err != nil {
 		return "", err
 	}
@@ -427,7 +428,7 @@ func (s *Server) projectContextBlock(ctx context.Context, projectID, asked strin
 	// was cut. Whether limit 1 would bring it back is measured on that answer:
 	// its one row and the lines that only appear there.
 	if summaryAt >= 0 && cut == 1 && limit > 1 && !strings.Contains(text, parts[summaryAt].text) {
-		lower, lowerMemories, lowerAt, err := s.projectContextParts(ctx, projectID, 1, learned, nil)
+		lower, lowerMemories, lowerAt, err := s.projectContextParts(ctx, projectID, 1, learned)
 		if err != nil {
 			s.logger.Warn("cannot compose the limit 1 answer; no lower limit is offered", "error", err)
 			return text, nil
