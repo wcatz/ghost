@@ -75,7 +75,9 @@ func sessionRuleBehaviorCategories() []string {
 //
 // sessionProjectFloor honours injection.behavior_floor: 0 turns the bias off,
 // any other value is raised to the rule reserve and held under the slice cap.
-// injection.category_caps still limits each category inside that floor pass.
+// injection.category_caps entries for the three rule categories are not applied
+// at session start, so no configured cap limits that floor pass; caps on other
+// categories bound membership in the assembler's budget stage.
 func sessionProjectFloor(cfgFloor int) int {
 	if cfgFloor <= 0 {
 		return 0
@@ -85,8 +87,8 @@ func sessionProjectFloor(cfgFloor int) int {
 
 // sessionCategoryCaps keeps injection.category_caps for every category except
 // the standing-rule ones. The reserve exists so rules are not crowded out, and
-// the default cap of 4 on gotcha would cut it; the caps still bound a
-// configured non-rule behavior category such as decision.
+// the default cap of 4 on gotcha would cut it; the kept caps bound how many rows
+// a configured non-rule category such as decision or fact contributes.
 func sessionCategoryCaps(caps map[string]int) map[string]int {
 	if len(caps) == 0 {
 		return nil

@@ -5006,7 +5006,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 	s.pruneSnapshotsTx(ctx, tx, projectID)
 
 	if s.logger != nil {
-		s.logger.Info("memories snapshotted before replace", "project_id", RefusalArg("project_id", projectID), "snapshot_id", snapshotID)
+		s.logger.Info("memories snapshotted before replace", "project_id", RefusalArg("project_id", projectID), "snapshot_id", RefusalArg("snapshot_id", snapshotID))
 	}
 	if ownTx {
 		if err := tx.Commit(); err != nil {
@@ -5349,7 +5349,7 @@ func (s *Store) RestoreSnapshot(ctx context.Context, projectID string) (RestoreR
 	}
 
 	n := int(removedN + updatedN + insertedN)
-	s.logger.Info("memories restored from snapshot", "project_id", RefusalArg("project_id", projectID), "snapshot_id", snapshotID,
+	s.logger.Info("memories restored from snapshot", "project_id", RefusalArg("project_id", projectID), "snapshot_id", RefusalArg("snapshot_id", snapshotID),
 		"removed", removedN, "updated", updatedN, "reinserted", insertedN, "count", n,
 		"uncaptured_retention", uncapturedRetention)
 	return RestoreResult{Restored: n, UncapturedRetention: uncapturedRetention}, nil

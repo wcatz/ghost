@@ -641,6 +641,12 @@ func historyUnreadableSentence(err error) string {
 	return "This store's recorded history could not be read, so nothing below is a reading of that instant: " + err.Error()
 }
 
+// globalHistoryUnreadableSentence is what a historical block says when the
+// global history read failed but the project-scoped read succeeded.
+func globalHistoryUnreadableSentence(err error) string {
+	return "The global memories' recorded history could not be read, so the Global section is absent: " + err.Error()
+}
+
 func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 
 	dataDir, err := config.DataDir()
@@ -689,10 +695,15 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 	switch {
 	case err != nil:
 		slog.Debug("historical session context: global read failed", "error", err)
-		// A session routed to the global bucket makes no other history read, so
-		// this failure is the only thing that can explain the empty block.
-		if projectID == memory.GlobalProjectID {
-			readErr = historyUnreadableSentence(err)
+		// Record the global failure unless the project read already recorded one;
+		// this covers a successful project read, a session routed to the global
+		// bucket, and no project.
+		if readErr == "" {
+			if projectID != "" && projectID != memory.GlobalProjectID {
+				readErr = globalHistoryUnreadableSentence(err)
+			} else {
+				readErr = historyUnreadableSentence(err)
+			}
 		}
 	default:
 		var w int
@@ -707,7 +718,7 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 			gapNote = gset.UnknownNote()
 		}
 	}
-	if projectID == "" && len(globalItems) == 0 && withheldAtT == 0 && gapNote == "" {
+	if projectID == "" && len(globalItems) == 0 && withheldAtT == 0 && gapNote == "" && readErr == "" {
 		return ""
 	}
 
