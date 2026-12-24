@@ -917,9 +917,9 @@ func runBudget(p *pipeline) {
 	}
 
 	if len(p.req.Budget.Slices) > 0 {
-		keepRow, uncappedKeep, moved, overItemRows, overByteRows := p.sliceBudget(rows, items)
-		if uncappedKeep != nil {
-			p.uncapped = p.withoutCaps(rows, items, uncappedKeep)
+		keepRow, differs, moved, overItemRows, overByteRows := p.sliceBudget(rows, items)
+		if differs {
+			p.uncapped = p.withoutCaps(rows, items)
 		}
 		p.droppedByBound[boundSliceItems] += overItemRows
 		p.droppedByBound[boundSliceBytes] += overByteRows
@@ -932,7 +932,12 @@ func runBudget(p *pipeline) {
 			rows, items = p.rows, p.items
 		}
 	}
+	p.boundTotal(in, rows, items, dropped)
+}
 
+// boundTotal cuts the rows past the total item bound and records the budget
+// stage, which in rows entered.
+func (p *pipeline) boundTotal(in int, rows []memory.Candidate, items []Item, dropped []string) {
 	if p.req.Budget.MaxItems > 0 && len(rows) > p.req.Budget.MaxItems {
 		p.droppedByBound[boundTotalItems] += len(rows) - p.req.Budget.MaxItems
 		keepRow := make([]bool, len(rows))
@@ -951,9 +956,9 @@ func runBudget(p *pipeline) {
 }
 
 // sliceBudget picks the rows each slice carries and counts the rows it cuts for
-// items and for bytes. uncappedKeep is the rows carried with no category caps,
-// or nil when the caps change nothing and hold no note; moved reports that the
-// caps changed the selection.
+// items and for bytes. moved reports that the category caps changed the
+// selection, and differs that they changed it or held a note past a cap, so the
+// block without them is needed for comparison.
 //
 // A category cap never leaves a carried row without a newer note to mark it
 // replaced, by a live supersede link (SupersededBy) or, for a row with none, by
@@ -974,7 +979,7 @@ func runBudget(p *pipeline) {
 // not have carried the row, or they would have carried such a note. banned
 // and released only grow, and each new set of them starts held over, so the walk
 // ends.
-func (p *pipeline) sliceBudget(rows []memory.Candidate, items []Item) (keepRow, uncappedKeep []bool, moved bool, overItemRows, overByteRows int) {
+func (p *pipeline) sliceBudget(rows []memory.Candidate, items []Item) (keepRow []bool, differs, moved bool, overItemRows, overByteRows int) {
 	uncapped, _, _ := p.sliceWalk(rows, items, nil, nil, false)
 	base := p.carriedIDs(rows, uncapped)
 	banned, released := map[string]bool{}, map[string]bool{}
@@ -997,13 +1002,7 @@ func (p *pipeline) sliceBudget(rows []memory.Candidate, items []Item) (keepRow, 
 	// A held note can leave the capped block during the byte fit, so holds need
 	// the comparison even where the selection is the same.
 	moved = !slices.Equal(keepRow, uncapped)
-	if moved || len(p.held) > 0 {
-		uncappedKeep = make([]bool, len(rows))
-		for i, c := range rows {
-			uncappedKeep[i] = base[c.ID]
-		}
-	}
-	return keepRow, uncappedKeep, moved, overItemRows, overByteRows
+	return keepRow, moved || len(p.held) > 0, moved, overItemRows, overByteRows
 }
 
 // heldPastCap is the held notes the caps actually let through: carried, not
@@ -1032,10 +1031,9 @@ func (p *pipeline) heldPastCap(rows []memory.Candidate, keepRow []bool, held map
 	return out
 }
 
-// withoutCaps copies p and trims the copy to the rows carried with no category
-// caps, so the response fit can ask what that block would show. The copy owns
-// everything the trim and the fit write to.
-func (p *pipeline) withoutCaps(rows []memory.Candidate, items []Item, keepRow []bool) *pipeline {
+// withoutCaps is the budget stage as it runs with no category caps, on a copy of
+// p that owns everything the stage and the fit write to.
+func (p *pipeline) withoutCaps(rows []memory.Candidate, items []Item) *pipeline {
 	q := *p
 	t := *p.trace
 	t.Decisions = slices.Clone(t.Decisions)
@@ -1050,19 +1048,12 @@ func (p *pipeline) withoutCaps(rows []memory.Candidate, items []Item, keepRow []
 	q.dropped = maps.Clone(p.dropped)
 	q.droppedBy = maps.Clone(p.droppedBy)
 	q.deferred = maps.Clone(p.deferred)
-	// The fit reads the bound counts, so the copy takes those of its own walk.
 	q.droppedByBound = maps.Clone(p.droppedByBound)
-	walked, overItemRows, overByteRows := p.sliceWalk(rows, items, nil, nil, false)
+	keepRow, overItemRows, overByteRows := q.sliceWalk(rows, items, nil, nil, false)
 	q.droppedByBound[boundSliceItems] += overItemRows
 	q.droppedByBound[boundSliceBytes] += overByteRows
-	total := 0
-	for i := range rows {
-		if walked[i] && !keepRow[i] {
-			total++
-		}
-	}
-	q.droppedByBound[boundTotalItems] += total
-	q.rows, q.items, _ = trim(rows, items, keepRow, nil, &q, reasonSliceBudget)
+	keptRows, keptItems, dropped := trim(rows, items, keepRow, nil, &q, reasonSliceBudget)
+	q.boundTotal(len(rows), keptRows, keptItems, dropped)
 	return &q
 }
 

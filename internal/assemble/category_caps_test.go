@@ -1,6 +1,7 @@
 package assemble
 
 import (
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"testing"
@@ -869,5 +870,189 @@ func TestRunCategoryCapHoldsOnlyTheReplacementNeeded(t *testing.T) {
 				t.Errorf("items = %v, want %v in any order", got, want)
 			}
 		})
+	}
+}
+
+// A byte cut that would take a row through a chain of replacements is answered
+// with the block fitted without caps: the cap costs no row that block shows.
+func TestRunCategoryCapByteFitCascadeKeepsRowsShownWithoutCaps(t *testing.T) {
+	for name, maybe := range map[string]bool{"superseded": false, "maybe_replaced": true} {
+		t.Run(name, func(t *testing.T) {
+			rows := []memory.Candidate{
+				candidate("f0", "proj", "fact", "database configuration pooling", 0.95),
+				candidate("f1", "proj", "fact", "database configuration retry", 0.9),
+				candidate("g3", "proj", "gotcha", "database configuration vacuum", 0.85),
+				candidate("f4", "proj", "fact", "database configuration timeout", 0.8),
+			}
+			for i, ids := range map[int][]string{0: {"f1", "g3"}, 2: {"f4"}} {
+				if maybe {
+					rows[i].MaybeReplacedBy = ids
+				} else {
+					rows[i].SupersededBy = ids
+				}
+			}
+			for _, caps := range []map[string]int{nil, {"fact": 1}} {
+				req := categoryCapPassiveRequest()
+				req.Budget.Slices[0].MaxItems = 7
+				req.Budget.Slices[0].CategoryCaps = caps
+				req.Budget.MaxBytes = 2
+				req.Budget.Measure = func(items []Item, _ *Trace) int { return len(items) }
+
+				res := run(t, &fakeRetriever{set: passiveSet(slices.Clone(rows)...)}, req)
+				got := itemIDs(res.Items)
+				slices.Sort(got)
+				if !eq(got, []string{"f0", "f1"}) {
+					t.Errorf("caps %v: items = %v, want f0 and f1", caps, got)
+				}
+			}
+		})
+	}
+}
+
+// A cap never empties a block of the rule the block without caps shows.
+func TestRunCategoryCapByteFitKeepsTopRule(t *testing.T) {
+	weights := map[string]int{"r0": 2, "r2": 3}
+	rows := []memory.Candidate{
+		candidate("r0", "proj", "gotcha", "database configuration pooling", 0.95),
+		candidate("r1", "proj", "fact", "database configuration retry", 0.9),
+		candidate("r2", "proj", "fact", "database configuration vacuum", 0.85),
+		candidate("r3", "proj", "decision", "database configuration timeout", 0.8),
+	}
+	rows[2].SupersederReserved = true
+	rows[2].MaybeReplacedBy = []string{"r0"}
+
+	req := categoryCapPassiveRequest()
+	req.Budget.Slices[0].MaxItems = 2
+	req.Budget.MaxBytes = 2
+	req.Budget.Measure = func(items []Item, _ *Trace) int {
+		n := 0
+		for _, it := range items {
+			n += max(1, weights[it.ID])
+		}
+		return n
+	}
+
+	res := run(t, &fakeRetriever{set: passiveSet(rows...)}, req)
+	if got := itemIDs(res.Items); !eq(got, []string{"r0"}) {
+		t.Errorf("items = %v, want [r0]", got)
+	}
+}
+
+// Exempt rows that the byte fit then cuts do not leave the cap used up.
+func TestRunCategoryCapUnshownExemptRowsCostNoRow(t *testing.T) {
+	weights := map[string]int{"r1": 2, "r2": 2}
+	rows := []memory.Candidate{
+		candidate("r0", "proj", "fact", "database configuration pooling", 0.95),
+		candidate("r1", "proj", "fact", "database configuration retry", 0.9),
+		candidate("r2", "proj", "fact", "database configuration vacuum", 0.85),
+	}
+	rows[1].Pinned = true
+	rows[2].SupersederReserved = true
+
+	req := categoryCapPassiveRequest()
+	req.Budget.MaxBytes = 1
+	req.Budget.Measure = func(items []Item, _ *Trace) int {
+		n := 0
+		for _, it := range items {
+			n += max(1, weights[it.ID])
+		}
+		return n
+	}
+
+	res := run(t, &fakeRetriever{set: passiveSet(rows...)}, req)
+	if got := itemIDs(res.Items); !eq(got, []string{"r0"}) {
+		t.Errorf("items = %v, want [r0]", got)
+	}
+	budgetStages := 0
+	for _, s := range res.Trace.Stages {
+		if s.Stage == stageBudget {
+			budgetStages++
+		}
+	}
+	if budgetStages != 1 {
+		t.Errorf("trace has %d budget stages, want 1", budgetStages)
+	}
+}
+
+// Over small random row sets with no reserve, every row the block without caps
+// shows within its cap is in the capped block too.
+func TestRunCategoryCapNeverCostsARowShownWithoutCaps(t *testing.T) {
+	categories := []string{"fact", "fact", "gotcha", "decision", "pattern"}
+	for seed := range uint64(20000) {
+		rng := rand.New(rand.NewPCG(seed, 1))
+		rows := make([]memory.Candidate, 2+rng.IntN(6))
+		weights := map[string]int{}
+		for i := range rows {
+			id := "r" + strconv.Itoa(i)
+			rows[i] = candidate(id, "proj", categories[rng.IntN(len(categories))], "database configuration "+id, 0.95-float64(i)*0.05)
+			rows[i].Pinned = rng.IntN(8) == 0
+			rows[i].SupersederReserved = rng.IntN(8) == 0
+			if rng.IntN(3) == 0 {
+				rows[i].Retention = memory.RetentionPersistent
+			}
+			weights[id] = 1 + rng.IntN(5)/3*(1+rng.IntN(2))
+		}
+		for i := range rows {
+			if rng.IntN(5) > 1 {
+				continue
+			}
+			var ids []string
+			for range 1 + rng.IntN(2) {
+				if j := rng.IntN(len(rows)); j != i {
+					ids = append(ids, rows[j].ID)
+				}
+			}
+			if rng.IntN(2) == 0 {
+				rows[i].SupersededBy = ids
+			} else {
+				rows[i].MaybeReplacedBy = ids
+			}
+		}
+		caps := map[string]int{"fact": 1 + rng.IntN(2), "decision": 1}
+		maxItems, total, maxBytes := 1+rng.IntN(7), rng.IntN(8), rng.IntN(7)
+		keepPinned := rng.IntN(2) == 0
+
+		fit := func(caps map[string]int) []Item {
+			req := categoryCapPassiveRequest()
+			req.Budget.Slices[0].MaxItems = maxItems
+			req.Budget.Slices[0].CategoryCaps = caps
+			req.Budget.MaxItems = total
+			req.Budget.MaxBytes = maxBytes
+			req.Budget.KeepPinned = keepPinned
+			req.Budget.Measure = func(items []Item, _ *Trace) int {
+				n := 0
+				for _, it := range items {
+					n += weights[it.ID]
+				}
+				return n
+			}
+			return run(t, &fakeRetriever{set: passiveSet(slices.Clone(rows)...)}, req).Items
+		}
+		plain, capped := fit(nil), fit(caps)
+
+		byID := map[string]memory.Candidate{}
+		for _, c := range rows {
+			byID[c.ID] = c
+		}
+		count := map[string]int{}
+		for _, it := range plain {
+			if c := byID[it.ID]; capExempt(c) {
+				count[c.Category]++
+			}
+		}
+		for _, it := range plain {
+			c := byID[it.ID]
+			overCap := false
+			if n := caps[c.Category]; n > 0 && !capExempt(c) {
+				overCap = count[c.Category] >= n
+				count[c.Category]++
+			}
+			if !overCap && !slices.Contains(itemIDs(capped), c.ID) {
+				t.Fatalf("seed %d: caps %v lost %s: without %v, with %v", seed, caps, c.ID, itemIDs(plain), itemIDs(capped))
+			}
+		}
+		if len(plain) > 0 && len(capped) == 0 {
+			t.Fatalf("seed %d: the capped block is empty, without caps %v", seed, itemIDs(plain))
+		}
 	}
 }
