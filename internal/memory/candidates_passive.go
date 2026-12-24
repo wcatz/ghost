@@ -1242,18 +1242,25 @@ func (s *Store) passiveDemote(rows []passiveRow, observed []string, prior passiv
 		s.mu.RUnlock()
 	}
 	pairs := links.nearDuplicates(ids, nearDupProtected, threshold)
-	// A protected row is never REMOVED as a near-duplicate.
+	// A protected row is never a near-duplicate loser: not removed from a drop
+	// bucket, and not demoted in a reorder-only one. nearDuplicateVerdict
+	// already flips a pair with one protected side, so this also drops a pair
+	// whose two sides are protected, leaving both in rank order.
 	if pol.DropDemotedLosers {
 		pairs = append(pairs, links.restatingDropped(ids, prior, threshold)...)
-		contradicted := links.contradicting(append(prior.ids(), ids...))
-		removable := make([]demotionPairs, 0, len(pairs))
-		for _, pr := range pairs {
-			if !nearDupProtected[pr.loser] && !contradicted[pr.loser] {
-				removable = append(removable, pr)
-			}
-		}
-		pairs = removable
 	}
+	contradicted := map[string]bool{}
+	if pol.DropDemotedLosers {
+		contradicted = links.contradicting(append(prior.ids(), ids...))
+	}
+	removable := make([]demotionPairs, 0, len(pairs))
+	for _, pr := range pairs {
+		if nearDupProtected[pr.loser] || (pol.DropDemotedLosers && contradicted[pr.loser]) {
+			continue
+		}
+		removable = append(removable, pr)
+	}
+	pairs = removable
 	if len(pairs) > 0 {
 		mems := make([]Memory, len(rows), len(rows)+len(prior.rows))
 		for i, r := range rows {

@@ -326,6 +326,14 @@ func recordReflectSkipMarker(cwd string, stderr io.Writer) {
 	if projectID == "" || projectID == memory.GlobalProjectID {
 		return
 	}
+	if !safeProjectIDComponent(projectID) {
+		slog.Warn("lifecycle spawn: refusing a project id that is not a safe filename component",
+			"project_id", memory.RefusalArg("project id", projectID))
+		if err := WriteLifecycleFailure(projectID, []string{"reflect"}, UnsafeProjectIDError); err != nil && stderr != nil {
+			_, _ = fmt.Fprintf(stderr, "ghost hook: cannot record the lifecycle failure marker: %s\n", withoutPath(err))
+		}
+		return
+	}
 	if err := WriteLifecycleFailure(projectID, []string{"reflect"}, NoLLMBackendError); err != nil && stderr != nil {
 		_, _ = fmt.Fprintf(stderr, "ghost hook: cannot record the reflect-skip marker: %s\n", withoutPath(err))
 	}

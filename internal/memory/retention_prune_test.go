@@ -373,6 +373,64 @@ func TestPruneSparesARowThatStoppedMatchingMidRun(t *testing.T) {
 	}
 }
 
+// TestPruneReportsARowThatBecameEligibleAfterTheScan covers the opposite
+// window from TestPruneSparesARowThatStoppedMatchingMidRun: a row can start
+// matching the prune after the preview scan and before its batch runs. The
+// batch selects it from the same predicate under the write lock and removes it,
+// so the applied report carries its id in RemovedIDs even though the preview's
+// Candidates never listed it.
+func TestPruneReportsARowThatBecameEligibleAfterTheScan(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	const unpinned = pruneBatchSize + 1 // two batches
+	now := time.Now().UTC()
+	aged := stampAt(now, -30*24*time.Hour)
+	for i := 0; i < unpinned; i++ {
+		seedPruneRow(t, s, fmt.Sprintf("an expired session note %d", i), RetentionSession, aged, aged)
+	}
+	wasPinned := seedPruneRow(t, s, "the expired session row pinned during the scan", RetentionSession,
+		aged, aged)
+	if _, err := s.db.ExecContext(ctx, `UPDATE memories SET pinned = 1 WHERE id = ?`, wasPinned); err != nil {
+		t.Fatalf("pin %s: %v", wasPinned, err)
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE TEMP TRIGGER prune_unpin_mid_run AFTER INSERT ON memory_history
+		WHEN NEW.phase = 'delete'
+		BEGIN
+			UPDATE memories SET pinned = 0 WHERE id = '`+wasPinned+`';
+		END`); err != nil {
+		t.Fatalf("install the mid-run unpin trigger: %v", err)
+	}
+
+	report, err := s.PruneSessionMemories(ctx, PruneOptions{Apply: true})
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if len(report.Candidates) != unpinned {
+		t.Errorf("the preview selected %d candidate(s), want %d: the pinned row must not be in the scan", len(report.Candidates), unpinned)
+	}
+	for _, c := range report.Candidates {
+		if c.ID == wasPinned {
+			t.Errorf("the pinned row %s was in Candidates before the unpin", wasPinned)
+		}
+	}
+	if report.Removed != unpinned+1 || len(report.RemovedIDs) != unpinned+1 {
+		t.Fatalf("the apply removed %d row(s) (%d ids), want %d of each", report.Removed, len(report.RemovedIDs), unpinned+1)
+	}
+	found := false
+	for _, id := range report.RemovedIDs {
+		if id == wasPinned {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("RemovedIDs %v omits the row %s that became eligible after the scan and was removed", report.RemovedIDs, wasPinned)
+	}
+	if got := liveCount(t, s, testProject); got != 0 {
+		t.Errorf("the project holds %d row(s) after the apply, want 0", got)
+	}
+}
+
 func installPruneSpareTrigger(t *testing.T, s *Store, whenAndBody string) {
 	t.Helper()
 	if _, err := s.db.ExecContext(context.Background(), `CREATE TEMP TRIGGER prune_spare_mid_run AFTER INSERT ON memory_history `+whenAndBody); err != nil {
