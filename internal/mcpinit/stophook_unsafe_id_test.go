@@ -149,3 +149,74 @@ func TestSpawnLifecycle_UnsafeProjectIDLeavesDurableFailure(t *testing.T) {
 		t.Errorf("the alert points at CLI binaries for an id no run can use:\n%s", alert)
 	}
 }
+
+// TestSpawnLifecycle_ReflectOnlyNoLLMUnsafeProjectIDRecordsUnsafeMarker pins the
+// no-LLM early return of the reflect-only stop-hook path: it resolves the
+// project before it can record a skip marker, so an unsafe project id must be
+// refused there with the same durable cause as the ordinary spawn path. Without
+// that guard the marker records "no CLI LLM backend available" and the next
+// session-start alert offers a retry that cannot work for an id no lifecycle
+// file can be keyed on.
+func TestSpawnLifecycle_ReflectOnlyNoLLMUnsafeProjectIDRecordsUnsafeMarker(t *testing.T) {
+	dataHome := isolatedHome(t)
+	writeGhostConfigFile(t, "reflection:\n  auto_reflect: true\n")
+	t.Setenv("PATH", t.TempDir())
+	for _, k := range []string{"GHOST_CLI_CLAUDE_BINARY", "GHOST_CLI_OPENCODE_BINARY", "GHOST_CLI_CODEX_BINARY", "GHOST_CLI_GOOSE_BINARY"} {
+		t.Setenv(k, filepath.Join(t.TempDir(), "missing-"+strings.ToLower(k)))
+	}
+
+	dir := filepath.Join(t.TempDir(), "proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	canonical, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	const id = "bad/id"
+	seedProject(t, dataHome, id, canonical, "Bad Project")
+	if safeProjectIDComponent(id) {
+		t.Fatalf("test setup: %q must be unsafe for a path", id)
+	}
+
+	spawnLifecycleIfConfigured(canonical, "codex", io.Discard)
+
+	b, err := os.ReadFile(filepath.Join(dataHome, "ghost", projectMarkerFile(id)))
+	if err != nil {
+		t.Fatalf("the refusal left no durable failure marker: %v", err)
+	}
+	var m struct {
+		Project      string   `json:"project"`
+		PhasesFailed []string `json:"phases_failed"`
+		Error        string   `json:"error"`
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("unmarshal marker %q: %v", b, err)
+	}
+	if m.Project != id {
+		t.Errorf("marker project = %q, want %q", m.Project, id)
+	}
+	if len(m.PhasesFailed) != 1 || m.PhasesFailed[0] != "reflect" {
+		t.Errorf("marker phases_failed = %v, want [reflect]", m.PhasesFailed)
+	}
+	if m.Error != UnsafeProjectIDError {
+		t.Errorf("marker error = %q, want %q", m.Error, UnsafeProjectIDError)
+	}
+	if _, err := os.Stat(filepath.Join(dataHome, "ghost", "lifecycle.log")); !os.IsNotExist(err) {
+		t.Errorf("no lifecycle process may spawn from the refused guard, lifecycle.log stat err = %v", err)
+	}
+
+	alert := lifecycleFailureAlert(id, "Bad Project")
+	if !strings.Contains(alert, "cannot be maintained unattended") {
+		t.Errorf("the session-start alert does not say the project cannot be maintained:\n%s", alert)
+	}
+	if !strings.Contains(alert, "Rename the project id") {
+		t.Errorf("the alert does not name the repair:\n%s", alert)
+	}
+	if strings.Contains(alert, "ghost lifecycle --project") {
+		t.Errorf("the alert offers a retry that cannot help the unsafe id:\n%s", alert)
+	}
+	if strings.Contains(alert, "cli.*_binary") {
+		t.Errorf("the alert points at CLI binaries for an id no run can use:\n%s", alert)
+	}
+}
