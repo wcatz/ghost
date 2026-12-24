@@ -210,10 +210,10 @@ func (s *Store) passiveBucket(ctx context.Context, req CandidateRequest, pol Sli
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if !passiveWindowNeedsRefill(len(window), selected, losers, pol) {
+	if !passiveWindowNeedsRefill(len(window), selected, losers, pol, req.Now) {
 		return selected, losers, window, nil
 	}
-	return s.refillPassiveWindow(ctx, req, pol, cols, losers)
+	return s.refillPassiveWindow(ctx, req, pol, cols, losers, all)
 }
 
 // passiveReplacementsFor is passiveReplacementsOfPinned with a failed read
@@ -235,7 +235,7 @@ func (s *Store) passiveReplacementsFor(ctx context.Context, req CandidateRequest
 // further down the read, except a superseder of a pinned window row, which joins
 // the round and is judged with it. A duplicate ranked below the last kept row is
 // otherwise not reported.
-func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, losers []DroppedLoser) ([]Candidate, []DroppedLoser, []Memory, error) {
+func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, losers []DroppedLoser, initial []Memory) ([]Candidate, []DroppedLoser, []Memory, error) {
 	widePol := pol
 	widePol.OverFetch = pol.OverFetch + maxPassiveRefillExtra
 	wide, err := s.passiveWindow(ctx, req, widePol, cols)
@@ -245,23 +245,41 @@ func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, p
 	superseders := s.passiveReplacementsFor(ctx, req, pol, cols, wide, nil)
 
 	prior := passiveDropped{lostTo: map[string][]string{}, order: make(map[string]int, len(wide))}
-	known := make(map[string]Memory, len(wide)+len(superseders))
-	all := append(make([]Memory, 0, len(wide)+len(superseders)), wide...)
+	known := make(map[string]Memory, len(wide)+len(superseders)+len(initial))
+	all := make([]Memory, 0, len(wide)+len(superseders)+len(initial))
 	for i, m := range wide {
 		prior.order[m.ID] = i
 		known[m.ID] = m
+		all = append(all, m)
+	}
+	seed := func(m Memory) {
+		if m.ID == "" {
+			return
+		}
+		if _, ok := known[m.ID]; ok {
+			return
+		}
+		known[m.ID] = m
+		all = append(all, m)
+	}
+	for _, m := range initial {
+		seed(m)
 	}
 	for _, m := range superseders {
-		if _, ok := known[m.ID]; !ok {
-			known[m.ID] = m
-			all = append(all, m)
-		}
+		seed(m)
 	}
 	links := s.loadPassiveLinks(ctx, all)
 
 	record := func(l DroppedLoser) {
 		if _, ok := prior.lostTo[l.ID]; !ok {
-			prior.rows = append(prior.rows, known[l.ID])
+			m, ok := known[l.ID]
+			if !ok {
+				m = l.Memory
+				known[l.ID] = m
+			}
+			if m.ID != "" {
+				prior.rows = append(prior.rows, m)
+			}
 		}
 		prior.lostTo[l.ID] = l.LostTo
 	}
@@ -321,30 +339,36 @@ func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, p
 // dropped a row, and either fewer rows are left than the section cap, or a
 // behavioral row was among the dropped and fewer behavioral rows are left than
 // the floor.
-func passiveWindowNeedsRefill(windowLen int, rows []Candidate, losers []DroppedLoser, pol SlicePolicy) bool {
+func passiveWindowNeedsRefill(windowLen int, rows []Candidate, losers []DroppedLoser, pol SlicePolicy, now time.Time) bool {
 	if windowLen < pol.OverFetch || len(losers) == 0 {
-		return false
-	}
-	if pol.ItemCap > 0 && len(rows) < pol.ItemCap {
-		return true
-	}
-	if !pol.TwoPass || pol.BehaviorFloor <= 0 {
 		return false
 	}
 	behavioral := make(map[string]bool, len(pol.BehaviorCategories))
 	for _, c := range pol.BehaviorCategories {
 		behavioral[c] = true
 	}
+	eligible := 0
+	behavioralRows := 0
+	for _, r := range rows {
+		state, _ := ValidityState(r.ValidFrom, r.ValidUntil, r.VerifiedAt, now)
+		if ValidityWithheld(state) {
+			continue
+		}
+		eligible++
+		if behavioral[r.Category] {
+			behavioralRows++
+		}
+	}
+	if pol.ItemCap > 0 && eligible < pol.ItemCap {
+		return true
+	}
+	if !pol.TwoPass || pol.BehaviorFloor <= 0 {
+		return false
+	}
 	if !slices.ContainsFunc(losers, func(l DroppedLoser) bool { return behavioral[l.Category] }) {
 		return false
 	}
-	n := 0
-	for _, r := range rows {
-		if behavioral[r.Category] {
-			n++
-		}
-	}
-	return n < pol.BehaviorFloor
+	return behavioralRows < pol.BehaviorFloor
 }
 
 // passiveKeyScanVisited counts rows read by the threshold scan so a test can
@@ -645,10 +669,9 @@ func (s *Store) passiveReplacementsOfPinned(ctx context.Context, req CandidateRe
 	if len(pinnedIDs) == 0 {
 		return nil, nil
 	}
-	where, args := passivePopulationSQL(pol, req, cols)
 	// The unary plus keeps the project term off its index, so the id list below
 	// drives the read; on the index it walks every row of the bucket.
-	where = strings.ReplaceAll(where, "project_id = ", "+project_id = ")
+	where, args := passivePopulationSQLWithProjectTerm(pol, req, cols, "+project_id")
 	if cols.HasValidity {
 		stamp := req.Now.UTC().Format(stampLayoutForSQL)
 		where += " AND " + validityMatchesSQL()
@@ -671,9 +694,13 @@ func (s *Store) passiveReplacementsOfPinned(ctx context.Context, req CandidateRe
 // counting what validity removed. One function keeps the two statements over the
 // same population, or the probe would report exclusions the fetch never saw.
 func passivePopulationSQL(pol SlicePolicy, req CandidateRequest, cols passiveColumns) (string, []any) {
-	projectClause := "project_id = ?"
+	return passivePopulationSQLWithProjectTerm(pol, req, cols, "project_id")
+}
+
+func passivePopulationSQLWithProjectTerm(pol SlicePolicy, req CandidateRequest, cols passiveColumns, projectTerm string) (string, []any) {
+	projectClause := projectTerm + " = ?"
 	if pol.IncludeGlobal {
-		projectClause = "(" + projectClause + " OR project_id = '" + GlobalProjectID + "')"
+		projectClause = "(" + projectClause + " OR " + projectTerm + " = '" + GlobalProjectID + "')"
 	}
 	where := projectClause + " AND resolved_at IS NULL"
 	if cols.HasScope && len(req.Scope) > 0 {
