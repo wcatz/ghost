@@ -1684,16 +1684,22 @@ func (s *Server) registerTools() {
 					Content: []mcp.Content{&mcp.TextContent{Text: projectNotRegisteredAsOf(asked, *asOf)}},
 				}, nil, nil
 			}
-			rows, globalLine, err := s.projectContextGlobalRows(ctx, args.Limit, nil, nil, "")
+			rows, globalLine, globalRead, err := s.projectContextGlobalRows(ctx, args.Limit, nil, nil, "")
 			if err != nil {
 				return nil, nil, fmt.Errorf("get global memories: %w", err)
 			}
 			var text string
-			if parts := responseSection(0, globalSectionHeading, itemLines(rows), itemPins(rows), globalLine); len(parts) > 0 {
+			var cutIDs map[string]bool
+			if parts := responseItemSection(0, globalSectionHeading, rows, globalLine); len(parts) > 0 {
 				parts = append(parts, responsePart{text: "\n" + projectNotRegistered(recallProjectPrefaceName(asked))})
-				text, _ = capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
+				var cutSet []bool
+				text, _, cutSet = capResponsePartsTracked(parts, s.searchResponseCap(), projectContextCutAdvice)
+				cutIDs = cutResponseItemIDs(parts, cutSet)
 			} else {
 				text = projectNotRegistered(recallProjectPrefaceName(asked))
+			}
+			if globalRead.Trace != nil {
+				assemble.RecordResult(ctx, projectContextRecordRequest(s, memory.GlobalProjectID), narrowProjectContextResult(globalRead, cutIDs))
 			}
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{&mcp.TextContent{Text: text}},
@@ -3246,13 +3252,16 @@ func (s *Server) registerResources() {
 			return nil, fmt.Errorf("get global memories: %w", err)
 		}
 		text := "No global memories saved yet. Use ghost_save_global to add cross-project knowledge."
+		var cutIDs map[string]bool
 		if len(res.Items) > 0 {
 			pinnedLine := ""
 			if res.Trace != nil {
 				pinnedLine = projectContextPinnedLine(res.Trace.PinnedCut[memory.GlobalProjectID], "global ", len(res.Items))
 			}
-			parts := responseSection(0, "## Ghost Global Memories", itemLines(res.Items), itemPins(res.Items), pinnedLine)
-			text, _ = capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
+			parts := responseItemSection(0, "## Ghost Global Memories", res.Items, pinnedLine)
+			var cutSet []bool
+			text, _, cutSet = capResponsePartsTracked(parts, s.searchResponseCap(), projectContextCutAdvice)
+			cutIDs = cutResponseItemIDs(parts, cutSet)
 		} else if note := projectContextEmptyNote(res); note != "" {
 			text = note
 		} else {
@@ -3263,6 +3272,9 @@ func (s *Server) registerResources() {
 			if n > 0 {
 				text = crossProjectEmptyText
 			}
+		}
+		if res.Trace != nil {
+			assemble.RecordResult(ctx, projectContextRecordRequest(s, memory.GlobalProjectID), narrowProjectContextResult(res, cutIDs))
 		}
 		return &mcp.ReadResourceResult{
 			Contents: []*mcp.ResourceContents{{
@@ -3465,7 +3477,7 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 	askedName := asked
 	var parts []responsePart
 
-	var memories assemble.Result
+	var memories, globalRead assemble.Result
 	var own, globals []assemble.Item
 	var foldedOwn, globalLine string
 	if projectID != "" {
@@ -3477,7 +3489,7 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 		own, globals = projectContextSplit(memories.Items)
 		var ownLine string
 		ownLine, foldedOwn, globalLine = projectContextPinnedLines(memories, projectID, own, globals)
-		parts = append(parts, responseSection(responsePartsLen(parts), memorySectionHeading, itemLines(own), itemPins(own), ownLine)...)
+		parts = append(parts, responseItemSection(responsePartsLen(parts), memorySectionHeading, own, ownLine)...)
 	}
 
 	if projectID != "" {
@@ -3520,18 +3532,19 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 	}
 
 	if projectID == memory.GlobalProjectID {
-		parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, itemLines(globals), itemPins(globals), foldedOwn+globalLine)...)
+		parts = append(parts, responseItemSection(responsePartsLen(parts), globalSectionHeading, globals, foldedOwn+globalLine)...)
 	} else {
 		limit := projectContextGlobalsCap
 		if projectID == "" {
 			limit = projectContextMemoriesCap
 		}
-		rows, line, err := s.projectContextGlobalRows(ctx, limit, memories.Items, globals, globalLine)
+		rows, line, res, err := s.projectContextGlobalRows(ctx, limit, memories.Items, globals, globalLine)
 		if err != nil {
 			return "", fmt.Errorf("get global memories: %w", err)
 		}
+		globalRead = res
 		sectionNotes := foldedOwn + line
-		parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, itemLines(rows), itemPins(rows), sectionNotes)...)
+		parts = append(parts, responseItemSection(responsePartsLen(parts), globalSectionHeading, rows, sectionNotes)...)
 	}
 
 	ownNoted := false
@@ -3569,24 +3582,31 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 			parts = append(parts, responsePart{text: "\n\n" + note})
 		}
 	}
-	text, _ := capResponseParts(parts, budget, projectContextCutAdvice)
+	text, _, cutSet := capResponsePartsTracked(parts, budget, projectContextCutAdvice)
+	cutIDs := cutResponseItemIDs(parts, cutSet)
+	if memories.Trace != nil {
+		assemble.RecordResult(ctx, projectContextRecordRequest(s, projectID), narrowProjectContextResult(memories, cutIDs))
+	}
+	if globalRead.Trace != nil {
+		assemble.RecordResult(ctx, projectContextRecordRequest(s, memory.GlobalProjectID), narrowProjectContextResult(globalRead, cutIDs))
+	}
 	return text, nil
 }
 
 func (s *Server) projectContextMemories(ctx context.Context, projectID string, limit int) (assemble.Result, error) {
-	return assembleProjectContext(ctx, s, assemble.Request{
+	return assembleProjectContextTo(ctx, s, assemble.Request{
 		ProjectID: projectID,
 		Query:     "",
 		Budget:    projectContextBudget(projectID, limit),
-	})
+	}, nil)
 }
 
 func (s *Server) projectContextGlobals(ctx context.Context, limit int) (assemble.Result, error) {
-	return assembleProjectContext(ctx, s, assemble.Request{
+	return assembleProjectContextTo(ctx, s, assemble.Request{
 		ProjectID: memory.GlobalProjectID,
 		Query:     "",
 		Budget:    projectContextGlobalBudget(limit),
-	})
+	}, nil)
 }
 
 func parseProjectIDFromURI(rawURI string) (string, error) {
