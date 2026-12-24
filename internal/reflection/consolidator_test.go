@@ -143,6 +143,35 @@ func TestSQLiteConsolidator_MergesDuplicates(t *testing.T) {
 	}
 }
 
+func TestSQLiteConsolidator_RecordsMergeSources(t *testing.T) {
+	sc := NewSQLiteConsolidator()
+	const (
+		shortID  = "CAFE0000000000000000000000000001"
+		longID   = "CAFE0000000000000000000000000002"
+		singleID = "CAFE0000000000000000000000000003"
+	)
+	input := ReflectionInput{ExistingMemories: []memory.Memory{
+		{ID: shortID, Category: "fact", Content: "Ghost uses SQLite for storage with FTS5", Importance: 0.7},
+		{ID: longID, Category: "fact", Content: "Ghost uses SQLite for persistent storage with FTS5 search", Importance: 0.8},
+		{ID: singleID, Category: "pattern", Content: "completely different memory about patterns", Importance: 0.6},
+	}}
+
+	result, err := sc.Consolidate(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result.Merges) != 1 {
+		t.Fatalf("got %d merges, want 1: %+v", len(result.Merges), result.Merges)
+	}
+	merge := result.Merges[0]
+	if strings.Join(merge.IDs, ",") != shortID+","+longID {
+		t.Errorf("merge ids = %v, want [%s %s]", merge.IDs, shortID, longID)
+	}
+	if merge.Text != "Ghost uses SQLite for persistent storage with FTS5 search" {
+		t.Errorf("merge text = %q, want the surviving output's content", merge.Text)
+	}
+}
+
 func TestSQLiteConsolidator_EmptyInput(t *testing.T) {
 	sc := NewSQLiteConsolidator()
 	result, err := sc.Consolidate(context.Background(), ReflectionInput{CurrentContext: "ctx"})
