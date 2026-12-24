@@ -93,8 +93,8 @@ func TestGhostHealthNearDuplicatesWithholdTokenShapedProjectValues(t *testing.T)
 	if strings.Count(near, "withheld") != 2 {
 		t.Errorf("ghost_health near duplicates did not withhold both token-shaped values:\n%s", out)
 	}
-	if !strings.Contains(near, "tok-name-verify") || !strings.Contains(near, "(nameproj):") {
-		t.Errorf("ghost_health near duplicates lost an ordinary project value or changed its short-id form:\n%s", out)
+	if !strings.Contains(near, "tok-name-verify") || !strings.Contains(near, "(nameproj-verify):") {
+		t.Errorf("ghost_health near duplicates lost an ordinary project value or changed its id form:\n%s", out)
 	}
 }
 
@@ -122,6 +122,9 @@ func TestGhostHealthNearDuplicateReadErrorWithholdsTokenShapedProjectName(t *tes
 	}
 	if !strings.Contains(out, "withheld") {
 		t.Errorf("ghost_health near-duplicate read error did not withhold the token-shaped project name:\n%s", out)
+	}
+	if !strings.Contains(out, "(nameproj-readerr)") {
+		t.Errorf("ghost_health near-duplicate read error lost the ordinary project id:\n%s", out)
 	}
 }
 

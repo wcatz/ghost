@@ -293,6 +293,13 @@ func healthProjectID(id string) string {
 	return shortID(id)
 }
 
+func healthProjectIDFull(id string) string {
+	if placeholder, withheld := memory.TokenGuardPlaceholder("project", id); withheld {
+		return placeholder
+	}
+	return assemble.Token(id)
+}
+
 func globalConsolidatable(mems []memory.Memory) []memory.Memory {
 	out := make([]memory.Memory, 0, len(mems))
 	for _, m := range mems {
