@@ -220,3 +220,69 @@ func TestSpawnLifecycle_ReflectOnlyNoLLMUnsafeProjectIDRecordsUnsafeMarker(t *te
 		t.Errorf("the alert points at CLI binaries for an id no run can use:\n%s", alert)
 	}
 }
+
+// TestSpawnLifecycle_ReflectOnlyNoLLMTokenShapedUnsafeIDWithholdsMarkerProject
+// pins the no-LLM reflect-only path against a resolved project id that carries
+// a token-shaped segment. The warning is redacted, but the marker must not
+// record the raw resolved id in its project field; the stored marker and the
+// alert must never carry the token-shaped value, and the marker must still be
+// found for the project.
+func TestSpawnLifecycle_ReflectOnlyNoLLMTokenShapedUnsafeIDWithholdsMarkerProject(t *testing.T) {
+	dataHome := isolatedHome(t)
+	writeGhostConfigFile(t, "reflection:\n  auto_reflect: true\n")
+	t.Setenv("PATH", t.TempDir())
+	for _, k := range []string{"GHOST_CLI_CLAUDE_BINARY", "GHOST_CLI_OPENCODE_BINARY", "GHOST_CLI_CODEX_BINARY", "GHOST_CLI_GOOSE_BINARY"} {
+		t.Setenv(k, filepath.Join(t.TempDir(), "missing-"+strings.ToLower(k)))
+	}
+
+	dir := filepath.Join(t.TempDir(), "proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	canonical, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	tokenSegment := "ghp_" + strings.Repeat("a", 36)
+	id := "org/" + tokenSegment + "/repo"
+	seedProject(t, dataHome, id, canonical, "Unsafe Project")
+	if safeProjectIDComponent(id) {
+		t.Fatalf("test setup: %q must be unsafe for a path", id)
+	}
+
+	spawnLifecycleIfConfigured(canonical, "codex", io.Discard)
+
+	markerPath := filepath.Join(dataHome, "ghost", projectMarkerFile(id))
+	b, err := os.ReadFile(markerPath)
+	if err != nil {
+		t.Fatalf("the refusal left no durable failure marker: %v", err)
+	}
+	if strings.Contains(string(b), tokenSegment) {
+		t.Errorf("the marker persists the token-shaped segment: %s", b)
+	}
+	var m struct {
+		Project      string   `json:"project"`
+		PhasesFailed []string `json:"phases_failed"`
+		Error        string   `json:"error"`
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("unmarshal marker %q: %v", b, err)
+	}
+	if !strings.Contains(m.Project, "withheld") {
+		t.Errorf("marker project = %q, want a withheld placeholder", m.Project)
+	}
+	if m.Error != UnsafeProjectIDError {
+		t.Errorf("marker error = %q, want %q", m.Error, UnsafeProjectIDError)
+	}
+
+	alert := lifecycleFailureAlert(id, "Unsafe Project")
+	if !strings.HasPrefix(alert, "**Ghost maintenance alert:**") {
+		t.Fatalf("the alert no longer finds the marker for the project: %q", alert)
+	}
+	if strings.Contains(alert, tokenSegment) {
+		t.Errorf("the alert repeats the token-shaped segment: %s", alert)
+	}
+	if !strings.Contains(alert, "cannot be maintained unattended") {
+		t.Errorf("the alert does not say the project cannot be maintained:\n%s", alert)
+	}
+}

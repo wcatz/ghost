@@ -133,3 +133,46 @@ func TestAWithheldMarkerSelfCleans(t *testing.T) {
 		t.Errorf("the self-clean left the expired withheld marker on disk: %v", err)
 	}
 }
+
+// TestAResolvedTokenShapedProjectIDNeverReachesTheMarker: a project id that is
+// already in the store resolves back to itself, so the marker's project field
+// used to keep the raw token-shaped id. Every marker keeps the withheld
+// placeholder instead, and the alert still finds and matches that marker for
+// the project.
+func TestAResolvedTokenShapedProjectIDNeverReachesTheMarker(t *testing.T) {
+	dataHome := isolatedHome(t)
+	id := "org/" + markerTokenA + "/repo"
+	seedProject(t, dataHome, id, "/tmp/proj-token", "Proj Token")
+	dataDir := filepath.Join(dataHome, "ghost")
+
+	if err := WriteLifecycleFailure(id, []string{"reflect"}, "reflect failed"); err != nil {
+		t.Fatalf("record the failure: %v", err)
+	}
+
+	path := filepath.Join(dataDir, projectMarkerFile(id))
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read marker: %v", err)
+	}
+	if strings.Contains(string(b), markerTokenA) {
+		t.Errorf("the marker stores the token-shaped id: %s", b)
+	}
+	m := readMarkerAtPath(path)
+	if m == nil {
+		t.Fatalf("no readable marker at %s", path)
+	}
+	if !strings.Contains(m.Project, "withheld") {
+		t.Errorf("project field = %q, want the withheld placeholder", m.Project)
+	}
+
+	alert := lifecycleFailureAlert(id, "Proj Token")
+	if !strings.HasPrefix(alert, "**Ghost maintenance alert:**") {
+		t.Fatalf("the alert no longer finds the marker for the project: %q", alert)
+	}
+	if strings.Contains(alert, markerTokenA) {
+		t.Errorf("the alert repeats the token-shaped id: %s", alert)
+	}
+	if !strings.Contains(alert, "withheld") {
+		t.Errorf("the alert does not name the withheld placeholder: %s", alert)
+	}
+}

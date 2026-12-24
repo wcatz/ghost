@@ -92,6 +92,8 @@ func WriteLifecycleFailure(project string, phasesFailed []string, firstErr strin
 	if resolved == "" {
 		resolved = project
 		recorded = markerProjectField(project)
+	} else {
+		recorded = markerProjectField(resolved)
 	}
 	if resolved == "" {
 		return fmt.Errorf("cannot record lifecycle failure without a project")
@@ -640,7 +642,12 @@ func lifecycleFailureAlert(projectID, projectName string) string {
 
 func markerAlertProject(m *lifecycleFailureMarker, projectID, projectName string) (string, bool) {
 	if m.Project != "" && projectID != "" && m.Project != projectID && m.Project != projectName {
-		return "", false
+		if !strings.HasPrefix(m.Project, "<project withheld:") {
+			return "", false
+		}
+		// The project field was redacted; the filename candidate already
+		// scoped this marker to the requested project.
+		return m.Project, true
 	}
 	p := m.Project
 	if p == "" {
