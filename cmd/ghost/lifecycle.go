@@ -1787,6 +1787,15 @@ func runReflect() {
 	} else {
 		fmt.Printf("Memories:     %d existing\n", len(existingMemories))
 	}
+	// A project whose live rows are all frozen (pinned, persistent, manual,
+	// builtin or resolved) has nothing to consolidate. Calling the harness
+	// with an empty id list cannot succeed — the reader refuses an empty ops
+	// array — so the run is a successful no-op that spawns no harness and
+	// leaves no failure marker.
+	if len(live) == 0 {
+		fmt.Printf("No consolidatable memories for project %s; skipping consolidation (no LLM call).\n", reflectProjectLabel(projectName))
+		return
+	}
 	fmt.Println("Running consolidation...")
 
 	// Recent git activity and a language hint ground the prompt and give the

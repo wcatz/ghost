@@ -1,0 +1,161 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/wcatz/ghost/internal/mcpinit"
+	"github.com/wcatz/ghost/internal/memory"
+)
+
+// emptyOpsReflectHarness is a CLI harness whose reflection answer carries no
+// operations. Before the frozen-corpus skip, a project with zero consolidatable
+// rows reached this harness with an empty id list, the reader refused the
+// empty ops array, the repair turn asked again, and the phase failed.
+func emptyOpsReflectHarness(t *testing.T, calls string) string {
+	t.Helper()
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"--help\" ]; then\n" +
+		"  printf '%s\\n' '--safe-mode' '--restricted' '--strict-mcp-config' '--disable-slash-commands' '--tools' '--disallowedTools' '--setting-sources'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"echo x >> " + calls + "\n" +
+		"printf '%s' '{\"learned_context\":\"nothing\",\"ops\":[]}'\n"
+	path := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake harness: %v", err)
+	}
+	return path
+}
+
+// seedFrozenOnlyProject fills the project with one row of every kind reflect
+// must leave alone, so the consolidatable set is empty.
+func seedFrozenOnlyProject(t *testing.T, dataHome, project string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dataHome, "ghost"), 0o700); err != nil {
+		t.Fatalf("mkdir data dir: %v", err)
+	}
+	db, err := memory.OpenDB(filepath.Join(dataHome, "ghost", "ghost.db"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	defer db.Close() //nolint:errcheck
+	store := memory.NewStore(db, nil)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, project, "/tmp/"+project, project); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	for _, m := range []memory.Memory{
+		{Category: "fact", Content: "the user wrote this by hand", Source: "manual", Importance: 0.5},
+		{Category: "fact", Content: "the shipped rule", Source: "builtin", Importance: 0.5},
+		{Category: "fact", Content: "keep this pinned note", Source: "mcp", Importance: 0.5},
+		{Category: "fact", Content: "keep this durable note", Source: "mcp", Importance: 0.5, Retention: memory.RetentionPersistent},
+		{Category: "fact", Content: "a resolved note", Source: "mcp", Importance: 0.5},
+	} {
+		id, err := store.Create(ctx, project, m)
+		if err != nil {
+			t.Fatalf("seed frozen row %q: %v", m.Content, err)
+		}
+		if m.Content == "keep this pinned note" {
+			if err := store.TogglePin(ctx, id, true); err != nil {
+				t.Fatalf("pin row: %v", err)
+			}
+		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE memories SET resolved_at = datetime('now') WHERE content = 'a resolved note'`); err != nil {
+		t.Fatalf("resolve row: %v", err)
+	}
+}
+
+func frozenReflectEnv(home, dataHome, harness string) []string {
+	env := []string{
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
+		"XDG_DATA_HOME=" + dataHome,
+		"PATH=" + filepath.Join(home, "empty-path"),
+		"TMPDIR=" + filepath.Join(home, "tmp"),
+		"GHOST_OLLAMA_URL=http://127.0.0.1:1",
+		"GHOST_CLI_CLAUDE_BINARY=" + harness,
+		"GHOST_CLI_OPENCODE_BINARY=" + filepath.Join(home, "no-such-opencode"),
+		"GHOST_CLI_CODEX_BINARY=" + filepath.Join(home, "no-such-codex"),
+		"GHOST_CLI_GOOSE_BINARY=" + filepath.Join(home, "no-such-goose"),
+	}
+	if v, ok := os.LookupEnv("GHOST_DEV_FORBID_DATA_DIR"); ok {
+		env = append(env, "GHOST_DEV_FORBID_DATA_DIR="+v)
+	}
+	return env
+}
+
+func TestReflectWithNoConsolidatableMemoriesSkipsTheHarness(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the ghost binary")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake harness requires a POSIX shell")
+	}
+	bin := buildGhostForBoundTest(t)
+	dataHome := isolatedLifecycleEnv(t)
+	home := filepath.Dir(dataHome)
+	const project = "frozen"
+	seedFrozenOnlyProject(t, dataHome, project)
+	calls := filepath.Join(t.TempDir(), "calls")
+	harness := emptyOpsReflectHarness(t, calls)
+
+	cmd := exec.Command(bin, "reflect", project, "--source", "claude-code", "--apply", "--require-llm")
+	cmd.Env = frozenReflectEnv(home, dataHome, harness)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("reflect over a frozen-only project failed: %v\n%s", err, out.String())
+	}
+	if n := countLines(t, calls); n != 0 {
+		t.Errorf("the harness answered %d consolidation turn(s), want none when no memory is consolidatable\n%s", n, out.String())
+	}
+	if strings.Contains(out.String(), "consolidation failed") {
+		t.Errorf("the no-op reported a consolidation failure:\n%s", out.String())
+	}
+}
+
+func TestLifecycleReflectWithNoConsolidatableMemoriesIsANoOp(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the ghost binary")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake harness requires a POSIX shell")
+	}
+	bin := buildGhostForBoundTest(t)
+	dataHome := isolatedLifecycleEnv(t)
+	home := filepath.Dir(dataHome)
+	const project = "frozenlife"
+	seedFrozenOnlyProject(t, dataHome, project)
+	calls := filepath.Join(t.TempDir(), "calls")
+	harness := emptyOpsReflectHarness(t, calls)
+
+	cmd := exec.Command(bin, "lifecycle", "--project", project, "--source", "claude-code")
+	cmd.Env = frozenReflectEnv(home, dataHome, harness)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("lifecycle over a frozen-only project failed: %v\n%s", err, out.String())
+	}
+	got := out.String()
+	if n := countLines(t, calls); n != 0 {
+		t.Errorf("the harness answered %d consolidation turn(s), want none when no memory is consolidatable\n%s", n, got)
+	}
+	if strings.Contains(got, "consolidation failed") || strings.Contains(got, "reflect failed") {
+		t.Errorf("the reflect phase failed on a frozen-only project:\n%s", got)
+	}
+	marker := filepath.Join(dataHome, "ghost", mcpinit.LifecycleFailureMarkerFile(project))
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(marker) //nolint:gosec // a path this test chose
+		t.Errorf("lifecycle recorded a failure for a frozen-only project (stat err = %v):\n%s", err, b)
+	}
+}
