@@ -180,13 +180,12 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 		case ensureFailure != nil && len(projectMems) > 0:
 			keptMems = append(keptMems, view.returnedMemories...)
 		case ensureFailure != nil:
-			for i, m := range globalMems {
-				n, recoveryErr := s.returnPromotionCandidate(ctx, tx, projectID, m, globalScope[i], view.concurrent)
-				if recoveryErr != nil {
-					return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, fmt.Errorf("ensure _global: %v; return candidates to project: %w", ensureFailure, recoveryErr)
-				}
-				deleted += n
-				keptMems = append(keptMems, m)
+			var recoveryErr error
+			keptMems, recoveryErr = s.upsertMemoriesTx(ctx, tx, projectID, globalMems)
+			if recoveryErr != nil {
+				return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, fmt.Errorf("ensure _global: %v; return candidates to project: %w", ensureFailure, recoveryErr)
+			}
+			for _, m := range keptMems {
 				appliedByCategory[m.Category]++
 			}
 		case len(projectMems) == 0:
@@ -196,11 +195,11 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 					return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, candidateErr
 				}
 				if promoteErr != nil {
-					n, recoveryErr := s.returnPromotionCandidate(ctx, tx, projectID, m, globalScope[i], view.concurrent)
-					if recoveryErr != nil {
+					back := m
+					back.Scope = globalScope[i]
+					if _, recoveryErr := s.upsertMemoriesTx(ctx, tx, projectID, []Memory{back}); recoveryErr != nil {
 						return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, fmt.Errorf("global promotion failed: %v; return candidate to project: %w", promoteErr, recoveryErr)
 					}
-					deleted += n
 					keptMems = append(keptMems, m)
 					appliedByCategory[m.Category]++
 					continue
@@ -343,98 +342,6 @@ func provenanceFromMemory(m Memory) Provenance {
 		SourceRef:  m.SourceRef,
 		Confidence: m.Confidence,
 	}
-}
-
-func (s *Store) returnPromotionCandidate(ctx context.Context, tx *sql.Tx, projectID string, m Memory, scope map[string]string, concurrent map[string]bool) (deleted int, err error) {
-	if len(m.ReplacesIDs) == 0 {
-		back := m
-		back.Scope = scope
-		_, err = s.upsertMemoriesTx(ctx, tx, projectID, []Memory{back})
-		return 0, err
-	}
-	keptLive := make(map[string]bool, len(m.ReplacesIDs))
-	seen := make(map[string]bool, len(m.ReplacesIDs))
-	var consumedIDs []string
-	for _, src := range m.ReplacesIDs {
-		if src == "" || seen[src] {
-			continue
-		}
-		seen[src] = true
-		if concurrent[src] {
-			keptLive[src] = true
-			continue
-		}
-		var n int
-		if err := tx.QueryRowContext(ctx, `
-			SELECT count(*) FROM memories WHERE id = ? AND project_id = ? AND `+replaceableRowSQL,
-			src, projectID).Scan(&n); err != nil {
-			return 0, fmt.Errorf("read replaced memory %s: %w", RefusalArg("memory_id", src), err)
-		}
-		if n == 1 {
-			consumedIDs = append(consumedIDs, src)
-		} else {
-			keptLive[src] = true
-		}
-	}
-	folded := m
-	folded.ReplacesIDs = consumedIDs
-	claims, err := inheritedClaims(ctx, tx, projectID, m, keptLive)
-	if err != nil {
-		return 0, err
-	}
-	tier, err := foldedRetention(ctx, tx, projectID, m, folded)
-	if err != nil {
-		return 0, err
-	}
-	category := m.Category
-	if !IsValidCategory(category) {
-		category = "fact"
-	}
-	source := m.Source
-	if source == "" {
-		source = "reflection"
-	}
-	newID, _, _, err := s.UpsertWithOptions(withStoreTx(ctx, tx), projectID, category, m.Content, source, m.Importance, m.Tags, UpsertOptions{
-		Provenance: Provenance{
-			Agent:      claims.agent,
-			SessionID:  claims.sessionID,
-			Confidence: claims.confidence,
-		},
-		Scope:     scope,
-		Retention: tier,
-	})
-	if err != nil {
-		return 0, err
-	}
-	if err := fillReusedClaimsTx(ctx, tx, projectID, newID, m, keptLive); err != nil {
-		return 0, err
-	}
-	if err := carryEvidenceTx(ctx, tx, newID, folded.ReplacesIDs); err != nil {
-		return 0, err
-	}
-	if len(consumedIDs) == 0 {
-		return 0, nil
-	}
-	if err := appendHistoryForIDsTx(ctx, tx, consumedIDs, phaseDelete, Provenance{}); err != nil {
-		return 0, err
-	}
-	stmt, err := tx.PrepareContext(ctx, `DELETE FROM memories WHERE id = ?`)
-	if err != nil {
-		return 0, fmt.Errorf("prepare delete replaced memory: %w", err)
-	}
-	for _, oldID := range consumedIDs {
-		if _, err := stmt.ExecContext(ctx, oldID); err != nil {
-			stmt.Close() //nolint:errcheck
-			return 0, fmt.Errorf("delete replaced memory: %w", err)
-		}
-	}
-	stmt.Close() //nolint:errcheck
-	for _, oldID := range consumedIDs {
-		if err := linkSuccessorTx(ctx, tx, oldID, newID); err != nil {
-			return 0, err
-		}
-	}
-	return len(consumedIDs), nil
 }
 
 func (s *Store) upsertMemoriesTx(ctx context.Context, tx *sql.Tx, projectID string, memories []Memory) ([]Memory, error) {

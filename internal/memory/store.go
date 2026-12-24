@@ -4540,6 +4540,52 @@ func (s *Store) fedGuardFor(ctx context.Context, tx *sql.Tx, projectID, consolid
 	return newFedGuard(candidates, fed, concurrent, sameSecond), nil
 }
 
+// reuseReflectionRowTx rewrites a stored row as the successor of a merge,
+// carrying the sources' retention, claims and evidence. It reports whether the
+// row's provenance was stamped and whether the rewrite belongs in the reflect
+// history.
+func reuseReflectionRowTx(ctx context.Context, tx *sql.Tx, projectID string, stored replaceCandidate, m, folded Memory, keptLive, consumed map[string]bool) (stamped, reflects bool, err error) {
+	id := stored.id
+	tags, _ := json.Marshal(m.Tags)
+	verbatim := reuseChangesNothing(stored, m)
+	reflects = true
+	switch {
+	case verbatim:
+		reflects = false
+	case reusePreservesAge(stored, m):
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE memories
+			SET category = ?, content = ?, importance = ?, tags = ?,
+			    scope = COALESCE(?, scope),
+			    updated_at = datetime('now')
+			WHERE id = ?
+		`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), id); err != nil {
+			return false, false, fmt.Errorf("update retained memory: %w", err)
+		}
+	default:
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE memories
+			SET category = ?, content = ?, importance = ?, source = 'reflection', tags = ?,
+			    scope = COALESCE(?, scope),
+			    created_at = datetime('now'), updated_at = datetime('now')
+			WHERE id = ?
+		`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), id); err != nil {
+			return false, false, fmt.Errorf("update reused memory: %w", err)
+		}
+	}
+	if err := raiseReusedRetentionTx(ctx, tx, projectID, id, folded); err != nil {
+		return false, false, err
+	}
+	stamped, err = absorbSourcesTx(ctx, tx, projectID, id, m, folded, keptLive, consumed)
+	if err != nil {
+		return false, false, err
+	}
+	if stamped && verbatim {
+		reflects = true
+	}
+	return stamped, reflects, nil
+}
+
 // consolidatedSince is a timestamp (CurrentTimestamp) captured before the
 // caller fetched the corpus: reflect and the MCP server are separate processes,
 // so a save landing mid-round-trip would otherwise be deleted as unreviewed.
@@ -4850,44 +4896,14 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		if keptAsIs[i] {
 			continue
 		}
-		tags, _ := json.Marshal(m.Tags)
 		if stored, reusedRow := reuseFor[i]; reusedRow {
 			id := stored.id
 			reusedIDs = append(reusedIDs, id)
-			verbatim := reuseChangesNothing(stored, m)
-			switch {
-			case verbatim:
-			case reusePreservesAge(stored, m):
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE memories
-					SET category = ?, content = ?, importance = ?, tags = ?,
-					    scope = COALESCE(?, scope),
-					    updated_at = datetime('now')
-					WHERE id = ?
-				`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), id); err != nil {
-					return nil, EmissionDrops{}, 0, nil, fmt.Errorf("update retained memory: %w", err)
-				}
-				reflected = append(reflected, id)
-			default:
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE memories
-					SET category = ?, content = ?, importance = ?, source = 'reflection', tags = ?,
-					    scope = COALESCE(?, scope),
-					    created_at = datetime('now'), updated_at = datetime('now')
-					WHERE id = ?
-				`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), id); err != nil {
-					return nil, EmissionDrops{}, 0, nil, fmt.Errorf("update reused memory: %w", err)
-				}
-				reflected = append(reflected, id)
-			}
-			if err := raiseReusedRetentionTx(ctx, tx, projectID, id, folded); err != nil {
-				return nil, EmissionDrops{}, 0, nil, err
-			}
-			stamped, err := absorbSourcesTx(ctx, tx, projectID, id, m, folded, keptLive, consumed)
+			_, reflects, err := reuseReflectionRowTx(ctx, tx, projectID, stored, m, folded, keptLive, consumed)
 			if err != nil {
 				return nil, EmissionDrops{}, 0, nil, err
 			}
-			if stamped && verbatim {
+			if reflects {
 				reflected = append(reflected, id)
 			}
 			reused++
@@ -4907,57 +4923,43 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		}
 	}
 
+	removeDeleteID := func(id string) {
+		for i, did := range deleteIDs {
+			if did == id {
+				deleteIDs = append(deleteIDs[:i], deleteIDs[i+1:]...)
+				return
+			}
+		}
+	}
 	writeReturned := func(m Memory, scope map[string]string) error {
 		stored, rest, reuseRow := takeReusableRow(reusable[m.Content], m)
+		useStored := reuseRow
 		if reuseRow {
 			reusable[m.Content] = rest
-			id := stored.id
-			for i, did := range deleteIDs {
-				if did == id {
-					deleteIDs = append(deleteIDs[:i], deleteIDs[i+1:]...)
-					break
-				}
+			if _, taken := successorOf[stored.id]; taken {
+				useStored = false
+			} else if m.Scope == nil && len(m.ReplacesIDs) > 0 && !ScopeEquals(scope, parseScope(stored.scope)) {
+				removeDeleteID(stored.id)
+				delete(consumed, stored.id)
+				keptLive[stored.id] = true
+				concurrent[stored.id] = true
+				scopeKept[stored.id] = true
+				useStored = false
 			}
+		}
+		if useStored {
+			id := stored.id
+			removeDeleteID(id)
 			delete(consumed, id)
 			keptLive[id] = true
 			folded := m
 			folded.ReplacesIDs = sourcesNotKeptLive(m.ReplacesIDs, keptLive)
 			reusedIDs = append(reusedIDs, id)
-			tags, _ := json.Marshal(m.Tags)
-			verbatim := reuseChangesNothing(stored, m)
-			switch {
-			case verbatim:
-			case reusePreservesAge(stored, m):
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE memories
-					SET category = ?, content = ?, importance = ?, tags = ?,
-					    scope = COALESCE(?, scope),
-					    updated_at = datetime('now')
-					WHERE id = ?
-				`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(scope), id); err != nil {
-					return fmt.Errorf("update retained memory: %w", err)
-				}
-				reflected = append(reflected, id)
-			default:
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE memories
-					SET category = ?, content = ?, importance = ?, source = 'reflection', tags = ?,
-					    scope = COALESCE(?, scope),
-					    created_at = datetime('now'), updated_at = datetime('now')
-					WHERE id = ?
-				`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(scope), id); err != nil {
-					return fmt.Errorf("update reused memory: %w", err)
-				}
-				reflected = append(reflected, id)
-			}
-			if err := raiseReusedRetentionTx(ctx, tx, projectID, id, folded); err != nil {
-				return err
-			}
-			stamped, err := absorbSourcesTx(ctx, tx, projectID, id, m, folded, keptLive, consumed)
+			_, reflects, err := reuseReflectionRowTx(ctx, tx, projectID, stored, m, folded, keptLive, consumed)
 			if err != nil {
 				return err
 			}
-			if stamped && verbatim {
+			if reflects {
 				reflected = append(reflected, id)
 			}
 			reused++
