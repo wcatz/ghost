@@ -43,9 +43,9 @@ type sessionFrame struct {
 	decisions        [][4]string
 	interactionCount int
 	covered          func(memory.Candidate) bool
-	// budgetReserve is the byte length of the handoff a compact session-start
-	// puts ahead of this block. The block is fitted to the same cap minus the
-	// handoff, so the two together still fit the host's output limit.
+	// budgetReserve is the byte length of the handoff and separator a compact
+	// session-start puts ahead of this block. The block is fitted to the same
+	// cap minus that prefix, so the two together still fit the host's limit.
 	budgetReserve int
 }
 

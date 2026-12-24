@@ -18,6 +18,9 @@ func TestHandoffReserve(t *testing.T) {
 	if got := handoffReserve("abc"); got != 4 {
 		t.Errorf("handoffReserve(\"abc\") = %d, want 4", got)
 	}
+	if got := handoffReserve("abc\n"); got != 4 {
+		t.Errorf("handoffReserve(\"abc\\n\") = %d, want 4", got)
+	}
 }
 
 // reserveBlock renders a session start with no handoff: reserveRows memory rows,
