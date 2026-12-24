@@ -298,6 +298,16 @@ func executeOps(resp opResponse, input ReflectionInput, logger *slog.Logger) (Re
 			}
 			claimed[key] = i + 1
 		}
+		// The op was matched case-insensitively, but every record it produces
+		// has to name the stored row: the replace's lookups are exact.
+		for j, id := range op.ids {
+			m, _ := resolve(id)
+			op.ids[j] = m.ID
+		}
+		if op.target != "" {
+			m, _ := resolve(op.target)
+			op.target = m.ID
+		}
 		ops = append(ops, op)
 	}
 
@@ -310,7 +320,7 @@ func executeOps(resp opResponse, input ReflectionInput, logger *slog.Logger) (Re
 		}
 	}
 	for _, op := range ops {
-		if op.kind == opDrop && op.target != "" && !carried[op.target] {
+		if op.kind == opDrop && op.target != "" && !carried[memIDKey(op.target)] {
 			return ReflectionResult{}, refuseAt(op.line, fmt.Sprintf("%q is dropped as superseded by %q, but %q is not carried forward in this response — the memory would leave the corpus with nothing replacing it",
 				clipOpText(op.ids[0]), clipOpText(op.target), clipOpText(op.target)))
 		}
@@ -380,7 +390,7 @@ func executeOps(resp opResponse, input ReflectionInput, logger *slog.Logger) (Re
 			continue
 		}
 		result.Replacements = append(result.Replacements,
-			Replacement{ID: op.ids[0], Text: emitted[op.target]})
+			Replacement{ID: op.ids[0], Text: emitted[memIDKey(op.target)]})
 	}
 
 	for _, m := range input.ExistingMemories {
