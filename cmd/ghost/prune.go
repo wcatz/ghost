@@ -169,7 +169,7 @@ func printPrune(w io.Writer, v pruneView) error {
 		}
 	case v.Applied && len(removed) > 0:
 		if _, err := fmt.Fprintf(w, "removed %d %s; ghost history <id> still reports each one, with phase=delete\n",
-			v.Removed, pluralNoun(v.Removed)); err != nil {
+			len(removed), pluralNoun(len(removed))); err != nil {
 			return err
 		}
 	case v.Applied && len(spared) > 0:
@@ -182,14 +182,23 @@ func printPrune(w io.Writer, v pruneView) error {
 }
 
 func splitPruneCandidates(candidates []memory.PruneCandidate, removedIDs []string) (removed, spared []memory.PruneCandidate) {
+	byID := make(map[string]memory.PruneCandidate, len(candidates))
+	for _, c := range candidates {
+		byID[c.ID] = c
+	}
 	landed := make(map[string]bool, len(removedIDs))
+	removed = make([]memory.PruneCandidate, 0, len(removedIDs))
 	for _, id := range removedIDs {
 		landed[id] = true
+		c, ok := byID[id]
+		if !ok {
+			c = memory.PruneCandidate{ID: id}
+		}
+		removed = append(removed, c)
 	}
-	removed = make([]memory.PruneCandidate, 0, len(candidates))
+	spared = make([]memory.PruneCandidate, 0, len(candidates))
 	for _, c := range candidates {
 		if landed[c.ID] {
-			removed = append(removed, c)
 			continue
 		}
 		spared = append(spared, c)
@@ -198,6 +207,11 @@ func splitPruneCandidates(candidates []memory.PruneCandidate, removedIDs []strin
 }
 
 func printPruneRow(w io.Writer, c memory.PruneCandidate, indent string) error {
+	if c.Category == "" && c.Retention == "" && c.ExpiresAt == "" {
+		_, err := fmt.Fprintf(w, "%s%s  removed after the preview scan — it matched the prune when its batch reached it\n",
+			indent, assemble.Token(c.ID))
+		return err
+	}
 	activity := c.ActivityAt
 	if activity == "" {
 		activity = "(no recorded activity)"
