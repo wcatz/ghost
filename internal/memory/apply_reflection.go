@@ -378,11 +378,38 @@ func (s *Store) returnPromotionCandidate(ctx context.Context, tx *sql.Tx, projec
 	}
 	folded := m
 	folded.ReplacesIDs = consumedIDs
-	newID, err := insertReflectionSuccessorTx(ctx, tx, projectID, m, folded, scope, keptLive)
+	claims, err := inheritedClaims(ctx, tx, projectID, m, keptLive)
 	if err != nil {
 		return 0, err
 	}
-	if err := appendHistoryForIDsTx(ctx, tx, []string{newID}, phaseSave, Provenance{}); err != nil {
+	tier, err := foldedRetention(ctx, tx, projectID, m, folded)
+	if err != nil {
+		return 0, err
+	}
+	category := m.Category
+	if !IsValidCategory(category) {
+		category = "fact"
+	}
+	source := m.Source
+	if source == "" {
+		source = "reflection"
+	}
+	newID, _, _, err := s.UpsertWithOptions(withStoreTx(ctx, tx), projectID, category, m.Content, source, m.Importance, m.Tags, UpsertOptions{
+		Provenance: Provenance{
+			Agent:      claims.agent,
+			SessionID:  claims.sessionID,
+			Confidence: claims.confidence,
+		},
+		Scope:     scope,
+		Retention: tier,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if err := fillReusedClaimsTx(ctx, tx, projectID, newID, m, keptLive); err != nil {
+		return 0, err
+	}
+	if err := carryEvidenceTx(ctx, tx, newID, folded.ReplacesIDs); err != nil {
 		return 0, err
 	}
 	if len(consumedIDs) == 0 {

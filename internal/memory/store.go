@@ -4471,41 +4471,6 @@ func reuseAbsorbsConsumed(id string, m Memory, consumed map[string]bool) bool {
 	return false
 }
 
-// insertReflectionSuccessorTx writes a project reflection row that is the
-// consolidation successor of folded.ReplacesIDs, inheriting their claims, tier,
-// scope and evidence by the replace's own rule.
-func insertReflectionSuccessorTx(ctx context.Context, tx *sql.Tx, projectID string, m, folded Memory, scope map[string]string, keptLive map[string]bool) (string, error) {
-	claims, err := inheritedClaims(ctx, tx, projectID, m, keptLive)
-	if err != nil {
-		return "", err
-	}
-	tier, err := foldedRetention(ctx, tx, projectID, m, folded)
-	if err != nil {
-		return "", err
-	}
-	tags, _ := json.Marshal(m.Tags)
-	var newID string
-	if err := tx.QueryRowContext(ctx, `
-		INSERT INTO memories (project_id, category, content, source, importance, tags, scope,
-		                      valid_from, valid_until, verified_at,
-		                      confidence, agent, session_id, source_ref,
-		                      retention, expires_at)
-		VALUES (?, ?, ?, 'reflection', ?, ?, ?,
-		        ?, ?, ?, ?, ?, ?, ?,
-		        ?, ?)
-		RETURNING id
-	`, projectID, m.Category, m.Content, m.Importance, string(tags), scopeJSON(scope),
-		nullIfEmptyPtr(claims.validFrom), nullIfEmptyPtr(claims.validUntil), nullIfEmptyPtr(claims.verifiedAt),
-		claims.confidence, nullIfEmpty(claims.agent), nullIfEmpty(claims.sessionID),
-		nullIfEmpty(claims.sourceRef), tier, sessionExpiry(tier, time.Now())).Scan(&newID); err != nil {
-		return "", fmt.Errorf("insert memory: %w", err)
-	}
-	if err := carryEvidenceTx(ctx, tx, newID, folded.ReplacesIDs); err != nil {
-		return "", err
-	}
-	return newID, nil
-}
-
 func (s *Store) replaceableCandidatesTx(ctx context.Context, tx *sql.Tx, projectID string) ([]replaceCandidate, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, content, category, importance, tags, scope, updated_at FROM memories
@@ -4844,6 +4809,37 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			keptLive[c.id] = true
 		}
 	}
+	insertSuccessor := func(m, folded Memory, scope map[string]string) (string, error) {
+		claims, err := inheritedClaims(ctx, tx, projectID, m, keptLive)
+		if err != nil {
+			return "", err
+		}
+		tier, err := foldedRetention(ctx, tx, projectID, m, folded)
+		if err != nil {
+			return "", err
+		}
+		tags, _ := json.Marshal(m.Tags)
+		var newID string
+		if err = tx.QueryRowContext(ctx, `
+			INSERT INTO memories (project_id, category, content, source, importance, tags, scope,
+			                      valid_from, valid_until, verified_at,
+			                      confidence, agent, session_id, source_ref,
+			                      retention, expires_at)
+			VALUES (?, ?, ?, 'reflection', ?, ?, ?,
+			        ?, ?, ?, ?, ?, ?, ?,
+			        ?, ?)
+			RETURNING id
+		`, projectID, m.Category, m.Content, m.Importance, string(tags), scopeJSON(scope),
+			nullIfEmptyPtr(claims.validFrom), nullIfEmptyPtr(claims.validUntil), nullIfEmptyPtr(claims.verifiedAt),
+			claims.confidence, nullIfEmpty(claims.agent), nullIfEmpty(claims.sessionID),
+			nullIfEmpty(claims.sourceRef), tier, sessionExpiry(tier, time.Now())).Scan(&newID); err != nil {
+			return "", fmt.Errorf("insert memory: %w", err)
+		}
+		if err := carryEvidenceTx(ctx, tx, newID, folded.ReplacesIDs); err != nil {
+			return "", err
+		}
+		return newID, nil
+	}
 	for i, m := range memories {
 		if dropEmission[i] {
 			continue
@@ -4900,7 +4896,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			}
 			continue
 		}
-		newID, err := insertReflectionSuccessorTx(ctx, tx, projectID, m, folded, emittedScope[i], keptLive)
+		newID, err := insertSuccessor(m, folded, emittedScope[i])
 		if err != nil {
 			return nil, EmissionDrops{}, 0, nil, err
 		}
@@ -4973,7 +4969,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		} else {
 			folded := m
 			folded.ReplacesIDs = sourcesNotKeptLive(m.ReplacesIDs, keptLive)
-			newID, err := insertReflectionSuccessorTx(ctx, tx, projectID, m, folded, scope, keptLive)
+			newID, err := insertSuccessor(m, folded, scope)
 			if err != nil {
 				return err
 			}
