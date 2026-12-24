@@ -141,8 +141,27 @@ func TestAScopeEmptiedPoolReportsAllOutOfScope(t *testing.T) {
 	if strings.Contains(res.Response, "no match within the searched window") {
 		t.Errorf("a scope-emptied pool read as an absence from the searched window:\n%s", res.Response)
 	}
+	if !strings.Contains(res.Response, "finite search window") || !strings.Contains(res.Response, "raise the limit") {
+		t.Errorf("an incomplete scope-emptied search must keep the finite-window advice:\n%s", res.Response)
+	}
+}
+
+func TestAScopeEmptiedPoolOmitsCaveatWhenCoverageComplete(t *testing.T) {
+	req := baseRequest()
+	req.Scope = map[string]string{"environment": "production"}
+	set := ftsOnlySet()
+	set.ScopeExcluded = 1
+
+	res := run(t, &fakeRetriever{set: set}, req)
+
+	if res.Outcome != OutcomeEmpty || res.Reason != reasonAllOutOfScope {
+		t.Fatalf("outcome/reason = %q/%q, want empty/all_out_of_scope", res.Outcome, res.Reason)
+	}
+	if !strings.Contains(res.Abstention, "nothing found matched the requested scope") {
+		t.Errorf("abstention = %q, want the scope-exclusion sentence", res.Abstention)
+	}
 	if strings.Contains(res.Response, "finite search window") || strings.Contains(res.Response, "raise the limit") {
-		t.Errorf("a scope-emptied pool advised raising the limit, which does not answer a scope conflict:\n%s", res.Response)
+		t.Errorf("a complete scope-emptied search must not suggest raising the limit:\n%s", res.Response)
 	}
 }
 

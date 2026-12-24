@@ -24,6 +24,19 @@ func TestScopedSearchFiltersAndReportsScope(t *testing.T) {
 	}
 }
 
+func TestScopeEmptiedAnswerReportsIncompleteness(t *testing.T) {
+	_, session := newCapSession(t)
+	saveScoped(t, session, "database pool size is 10 in development", "development")
+
+	got := searchScopedWithLimit(t, session, "database", map[string]any{"environment": "production"}, 2)
+	if strings.Contains(got, "- [") {
+		t.Fatalf("expected no rows, got:\n%s", got)
+	}
+	if !strings.Contains(got, "incomplete") || !strings.Contains(got, "[ghost:outcome=empty") {
+		t.Fatalf("scope-emptied answer missing expected markers:\n%s", got)
+	}
+}
+
 func TestScopeEmptiedAnswerReportsAllOutOfScope(t *testing.T) {
 	_, session := newCapSession(t)
 	saveScoped(t, session, "database pool size is 10 in development", "development")
@@ -38,7 +51,7 @@ func TestScopeEmptiedAnswerReportsAllOutOfScope(t *testing.T) {
 	if strings.Contains(got, "No matching memories found") {
 		t.Fatalf("scope-emptied answer claimed nothing matched:\n%s", got)
 	}
-	if strings.Contains(got, "finite search window") || strings.Contains(got, "raise the limit") {
-		t.Fatalf("scope-emptied answer carried the finite-window advice:\n%s", got)
+	if !strings.Contains(got, "finite search window") || !strings.Contains(got, "raise the limit") {
+		t.Fatalf("scope-emptied answer must keep the finite-window advice when coverage is not complete:\n%s", got)
 	}
 }

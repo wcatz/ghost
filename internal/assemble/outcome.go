@@ -367,7 +367,11 @@ func (p *pipeline) abstention(outcome Outcome, reason string) string {
 			if p.passive {
 				return "No sufficiently trustworthy memory found: nothing found matched the requested scope."
 			}
-			return "No sufficiently trustworthy memory found: nothing found matched the requested scope." +
+			if p.coverageComplete() {
+				return "No sufficiently trustworthy memory found: nothing found matched the requested scope." +
+					p.stageNote()
+			}
+			return "No sufficiently trustworthy memory found in the searched window: nothing found matched the requested scope (incomplete search)." +
 				p.stageNote()
 		case ReasonHostInstructions:
 			if p.hostInstructionsAccountForAllRemovals() {
@@ -638,7 +642,7 @@ func (p *pipeline) firstKeptNotice() string {
 }
 
 func (p *pipeline) filterCaveat(reason string) string {
-	if reason == reasonAllOutOfScope {
+	if reason == reasonAllOutOfScope && p.coverageComplete() {
 		return ""
 	}
 	if len(p.items) > 0 && (p.req.Budget.MaxItems <= 0 || len(p.items) >= p.req.Budget.MaxItems) {
