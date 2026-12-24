@@ -27,3 +27,20 @@ func TestReflectProjectHeaderRedactsTokenShapedProjectID(t *testing.T) {
 		t.Fatalf("plain header = %q, want %q", plain, want)
 	}
 }
+
+// TestReflectProjectHeaderWithholdsTokenShapedProjectOperand covers the first
+// field of the header, which is the CLI's project operand rather than the
+// stored id. Both fields must withhold a token-shaped value.
+func TestReflectProjectHeaderWithholdsTokenShapedProjectOperand(t *testing.T) {
+	cred := reflectCredential()
+	out := reflectProjectHeader(cred, "6bdc098af7f5")
+	if strings.Contains(out, cred) {
+		t.Fatalf("project header printed verbatim project operand: %q", out)
+	}
+	if !strings.Contains(out, "<project withheld: it holds a GitHub personal access token>") {
+		t.Fatalf("project header missing withheld rendering: %q", out)
+	}
+	if !strings.Contains(out, " (6bdc098af7f5)") {
+		t.Fatalf("project header lost its ordinary id: %q", out)
+	}
+}

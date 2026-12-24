@@ -1279,11 +1279,14 @@ const maxConsolidationInput = reflection.MaxConsolidationInput
 //
 // What to do names only actions that shrink the consolidatable set: a
 // resolved memory and an expired session memory removed by a prune are no
-// longer in it. A pure function, because runReflect exits the process.
-func consolidationBound(projectLabel string, n int, skipUnchanged, apply bool) (line string, refuse bool) {
+// longer in it. The project operand renders through reflectProjectLabel so a
+// token-shaped value is withheld rather than printed. A pure function, because
+// runReflect exits the process.
+func consolidationBound(projectName string, n int, skipUnchanged, apply bool) (line string, refuse bool) {
 	if n <= maxConsolidationInput {
 		return "", false
 	}
+	projectLabel := reflectProjectLabel(projectName)
 	fix := fmt.Sprintf("consolidate it, bring it to at most %d: `ghost resolve <project> --apply` marks resolved-evidence memories and `ghost prune --project <project> --apply` removes expired session ones (pinned, manual and persistent memories do not count)",
 		maxConsolidationInput)
 	if skipUnchanged && apply {
@@ -1509,16 +1512,25 @@ var reflectWindowStamp = func(ctx context.Context, s *memory.Store) (string, err
 // runReflect manually triggers memory consolidation for a project.
 // Defaults to dry-run (preview only). Use --apply to save results.
 // Use --restore to undo the last consolidation from snapshot.
-// reflectProjectHeader renders the reflect phase's "Project:" line. The id
-// consults the secret detector first, because assemble.Token only escapes
-// line-breaking characters and this line reaches the append-only lifecycle
-// log on the detached `ghost lifecycle` path (#1895).
+// reflectProjectHeader renders the reflect phase's "Project:" line. Both fields
+// consult the secret detector first, because assemble.Label/Token only escape
+// line-breaking characters and this line reaches the append-only lifecycle log
+// on the detached `ghost lifecycle` path (#1895, #2254).
 func reflectProjectHeader(projectName, projectID string) string {
 	renderedProjectID := assemble.Token(projectID)
 	if placeholder, withheld := memory.TokenGuardPlaceholder("project", projectID); withheld {
 		renderedProjectID = placeholder
 	}
-	return fmt.Sprintf("Project:      %s (%s)", assemble.Label(projectName), renderedProjectID)
+	return fmt.Sprintf("Project:      %s (%s)", reflectProjectLabel(projectName), renderedProjectID)
+}
+
+// reflectProjectLabel renders the reflect project operand as a line label: the
+// guard placeholder when it is token-shaped, otherwise assemble.Label.
+func reflectProjectLabel(projectName string) string {
+	if placeholder, withheld := memory.TokenGuardPlaceholder("project", projectName); withheld {
+		return placeholder
+	}
+	return assemble.Label(projectName)
 }
 
 func runReflect() {
@@ -1554,7 +1566,7 @@ func runReflect() {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("Restored %d memories from snapshot for %s\n", res.Restored, assemble.Label(projectName))
+		fmt.Printf("Restored %d memories from snapshot for %s\n", res.Restored, reflectProjectLabel(projectName))
 		// An undo the snapshot cannot complete is said so, not assumed: a
 		// snapshot taken before the retention column recorded no tier, so
 		// those rows keep the tier they had rather than the one they were
@@ -1709,7 +1721,7 @@ func runReflect() {
 		fmt.Fprintf(os.Stderr, "error: count consolidatable memories: %v\n", err)
 		os.Exit(1)
 	}
-	if line, refuse := consolidationBound(assemble.Label(projectName), consolidatableCount, skipUnchanged, apply); line != "" {
+	if line, refuse := consolidationBound(projectName, consolidatableCount, skipUnchanged, apply); line != "" {
 		if refuse {
 			fmt.Fprint(os.Stderr, line)
 			os.Exit(1)
@@ -1760,7 +1772,7 @@ func runReflect() {
 	// load are separate reads, so a save between them can take a project over
 	// the bound. It also covers a disagreement between the SQL predicate and the
 	// in-memory filter.
-	if line, refuse := consolidationBound(assemble.Label(projectName), len(live), skipUnchanged, apply); line != "" {
+	if line, refuse := consolidationBound(projectName, len(live), skipUnchanged, apply); line != "" {
 		if refuse {
 			fmt.Fprint(os.Stderr, line)
 			os.Exit(1)

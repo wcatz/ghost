@@ -311,3 +311,28 @@ func TestOverBoundReflectDoesNotLoadRows(t *testing.T) {
 		t.Fatalf("exit = %d; stdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 }
+
+// TestConsolidationBoundWithholdsTokenShapedProjectOperand verifies that both
+// the skip and refusal sentences render a token-shaped project operand through
+// the guard instead of printing it verbatim.
+func TestConsolidationBoundWithholdsTokenShapedProjectOperand(t *testing.T) {
+	cred := reflectCredential()
+	const placeholder = "<project withheld: it holds a GitHub personal access token>"
+	for _, tc := range []struct {
+		name                 string
+		skipUnchanged, apply bool
+	}{
+		{"refusal", false, false},
+		{"skip", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line, _ := consolidationBound(cred, 2001, tc.skipUnchanged, tc.apply)
+			if strings.Contains(line, cred) {
+				t.Fatalf("consolidation bound printed verbatim project operand: %q", line)
+			}
+			if !strings.Contains(line, placeholder) {
+				t.Fatalf("consolidation bound missing withheld rendering: %q", line)
+			}
+		})
+	}
+}
