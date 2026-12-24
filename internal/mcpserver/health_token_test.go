@@ -114,18 +114,55 @@ func TestGhostHealthNearDuplicateReadErrorWithholdsTokenShapedProjectName(t *tes
 		t.Fatalf("corrupt importance: %v", err)
 	}
 	out := ghostHealthText(t, srv)
-	if !strings.Contains(out, "**Near duplicates:** could not be read for project") {
-		t.Fatalf("ghost_health missing near-duplicate read-error line:\n%s", out)
-	}
+	line := nearDuplicateReadErrorLine(t, out)
 	if strings.Contains(out, healthTokenFixture) {
 		t.Errorf("ghost_health near-duplicate read error printed a token-shaped project name whole:\n%s", out)
 	}
-	if !strings.Contains(out, "withheld") {
-		t.Errorf("ghost_health near-duplicate read error did not withhold the token-shaped project name:\n%s", out)
+	if !strings.Contains(line, memory.RefusalArg("project", healthTokenFixture)) {
+		t.Errorf("ghost_health near-duplicate read error did not withhold the token-shaped project name:\n%s", line)
 	}
-	if !strings.Contains(out, "(nameproj-readerr)") {
-		t.Errorf("ghost_health near-duplicate read error lost the ordinary project id:\n%s", out)
+	if !strings.Contains(line, "(nameproj-readerr)") {
+		t.Errorf("ghost_health near-duplicate read error lost the ordinary project id:\n%s", line)
 	}
+}
+
+func TestGhostHealthNearDuplicateReadErrorWithholdsTokenShapedProjectID(t *testing.T) {
+	srv, store, db, _ := diagnosticServer(t)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, healthTokenFixture, filepath.Join(t.TempDir(), "tok-readerr"), "tok-name-readerr"); err != nil {
+		t.Fatalf("EnsureProject token id: %v", err)
+	}
+	if _, err := store.Create(ctx, healthTokenFixture, memory.Memory{
+		Category: "fact", Content: "health row", Importance: 0.5, Source: "mcp",
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE memories SET importance='zz' WHERE project_id=?`, healthTokenFixture); err != nil {
+		t.Fatalf("corrupt importance: %v", err)
+	}
+	line := nearDuplicateReadErrorLine(t, ghostHealthText(t, srv))
+	if strings.Contains(line, healthTokenFixture) || strings.Contains(line, "ghp_0123") {
+		t.Errorf("ghost_health near-duplicate read error printed a token-shaped project id:\n%s", line)
+	}
+	if !strings.Contains(line, memory.RefusalArg("project", healthTokenFixture)) {
+		t.Errorf("ghost_health near-duplicate read error did not withhold the token-shaped project id:\n%s", line)
+	}
+	if !strings.Contains(line, "tok-name-readerr") {
+		t.Errorf("ghost_health near-duplicate read error lost the ordinary project name:\n%s", line)
+	}
+}
+
+// nearDuplicateReadErrorLine returns only the near-duplicate read-error line, so
+// an assertion cannot be satisfied by another section of the health output.
+func nearDuplicateReadErrorLine(t *testing.T, out string) string {
+	t.Helper()
+	const prefix = "**Near duplicates:** could not be read for project"
+	_, rest, ok := strings.Cut(out, prefix)
+	if !ok {
+		t.Fatalf("ghost_health missing near-duplicate read-error line:\n%s", out)
+	}
+	line, _, _ := strings.Cut(rest, "\n")
+	return prefix + line
 }
 
 func TestGhostHealthReflectOverBoundWithholdsTokenShapedProjectID(t *testing.T) {
