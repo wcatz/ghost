@@ -111,6 +111,9 @@ func (p *pipeline) emptyReason() string {
 	if p.set.ValidityExcluded > 0 {
 		return reasonAllInvalid
 	}
+	if p.set.ScopeExcluded > 0 {
+		return reasonAllOutOfScope
+	}
 	if p.legNeverRan("vector") && !p.legFailed("fts") &&
 		(p.passive || memory.HasFTSTerm(p.req.Query)) {
 		return reasonVectorUnavailable
@@ -526,7 +529,7 @@ func (p *pipeline) response(res Result) string {
 	switch {
 	case len(res.Items) == 0:
 		b.WriteString(res.Abstention)
-		b.WriteString(p.filterCaveat())
+		b.WriteString(p.filterCaveat(res.Reason))
 		b.WriteString(assemblerNotes(res.Notes))
 	case res.Outcome == OutcomeWeak:
 		for _, it := range res.Items {
@@ -535,7 +538,7 @@ func (p *pipeline) response(res Result) string {
 		}
 		b.WriteString("\n")
 		b.WriteString(res.Abstention)
-		b.WriteString(p.filterCaveat())
+		b.WriteString(p.filterCaveat(res.Reason))
 	default:
 		for _, it := range res.Items {
 			b.WriteString(it.Line())
@@ -546,7 +549,7 @@ func (p *pipeline) response(res Result) string {
 			b.WriteString(legs)
 			b.WriteString(").\n")
 		}
-		b.WriteString(p.filterCaveat())
+		b.WriteString(p.filterCaveat(res.Reason))
 	}
 	b.WriteString(p.responseCutNotice())
 	if res.Machine != "" {
@@ -634,7 +637,10 @@ func (p *pipeline) firstKeptNotice() string {
 	})
 }
 
-func (p *pipeline) filterCaveat() string {
+func (p *pipeline) filterCaveat(reason string) string {
+	if reason == reasonAllOutOfScope {
+		return ""
+	}
 	if len(p.items) > 0 && (p.req.Budget.MaxItems <= 0 || len(p.items) >= p.req.Budget.MaxItems) {
 		return ""
 	}

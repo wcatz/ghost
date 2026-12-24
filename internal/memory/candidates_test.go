@@ -361,6 +361,44 @@ func TestCandidatesNarrowsScopeInsideTheWindow(t *testing.T) {
 	}
 }
 
+func TestCandidatesReportsScopeExcludedWhenScopeEmptiesThePool(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	if _, err := s.Create(ctx, testProject, Memory{
+		Category: "fact", Content: "sprocket calibration development alpha", Source: "manual",
+		Importance: 0.7, Scope: map[string]string{"environment": "development"},
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	req := candidateRequest("sprocket calibration", 5, time.Now().UTC())
+	req.Scope = map[string]string{"environment": "production"}
+	set, err := s.Candidates(ctx, req)
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	if len(set.Rows) != 0 {
+		t.Fatalf("rows = %v, want none: the only keyword match is out of scope", candidateIDs(t, set))
+	}
+	if set.ScopeExcluded != 1 {
+		t.Errorf("ScopeExcluded = %d, want 1: the keyword leg found a row the scope filter withheld, "+
+			"so the empty reason must not read as `no_candidates`", set.ScopeExcluded)
+	}
+
+	none, err := s.Candidates(ctx, func() CandidateRequest {
+		r := candidateRequest("postgres connection pooling", 5, time.Now().UTC())
+		r.Scope = map[string]string{"environment": "production"}
+		return r
+	}())
+	if err != nil {
+		t.Fatalf("Candidates (no match): %v", err)
+	}
+	if none.ScopeExcluded != 0 {
+		t.Errorf("ScopeExcluded = %d for a query that matched nothing, want 0: no row was withheld",
+			none.ScopeExcluded)
+	}
+}
+
 func TestCandidatesUsesTheBoundNow(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()

@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wcatz/ghost/internal/memory"
 )
@@ -117,6 +118,79 @@ func TestAnEmptyStoreStillSaysNothingMatched(t *testing.T) {
 	}
 	if !strings.Contains(res.Response, "No matching memories found") {
 		t.Errorf("response = %q, want the absence sentence for an empty store", res.Response)
+	}
+}
+
+func TestAScopeEmptiedPoolReportsAllOutOfScope(t *testing.T) {
+	req := hybridRequest()
+	req.Scope = map[string]string{"environment": "production"}
+	set := hybridSet()
+	set.ScopeExcluded = 1
+
+	res := run(t, &fakeRetriever{set: set}, req)
+
+	if res.Outcome != OutcomeEmpty || res.Reason != reasonAllOutOfScope {
+		t.Fatalf("outcome/reason = %q/%q, want empty/all_out_of_scope", res.Outcome, res.Reason)
+	}
+	if !strings.Contains(res.Abstention, "nothing found matched the requested scope") {
+		t.Errorf("abstention = %q, want the scope-exclusion sentence", res.Abstention)
+	}
+	if strings.Contains(res.Response, "No matching memories found") {
+		t.Errorf("a scope-emptied pool claimed nothing matched:\n%s", res.Response)
+	}
+	if strings.Contains(res.Response, "no match within the searched window") {
+		t.Errorf("a scope-emptied pool read as an absence from the searched window:\n%s", res.Response)
+	}
+	if strings.Contains(res.Response, "finite search window") || strings.Contains(res.Response, "raise the limit") {
+		t.Errorf("a scope-emptied pool advised raising the limit, which does not answer a scope conflict:\n%s", res.Response)
+	}
+}
+
+func TestAnAllOutOfScopeQueryReportsAllOutOfScope(t *testing.T) {
+	ctx := context.Background()
+	db, err := memory.OpenDB(":memory:")
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	s := memory.NewStore(db, nil)
+	if err := s.EnsureProject(ctx, "proj", "/src/proj", "proj"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	if _, err := s.Create(ctx, "proj", memory.Memory{
+		Category: "fact", Content: "the pool timeout is 30s in production", Source: "manual",
+		Importance: 0.7, Scope: map[string]string{"environment": "development"},
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	res := run(t, s, Request{
+		ProjectID: "proj",
+		Query:     "pool timeout",
+		Source:    SourceSearch,
+		Condition: CondFTSOnly,
+		Scope:     map[string]string{"environment": "production"},
+		Budget:    Budget{MaxItems: 5},
+		Now:       time.Now().UTC(),
+	})
+
+	if len(res.Items) != 0 {
+		t.Fatalf("items = %v, want none: the only match conflicts with the scope", itemIDs(res.Items))
+	}
+	if res.Outcome != OutcomeEmpty || res.Reason != reasonAllOutOfScope {
+		t.Fatalf("outcome/reason = %q/%q, want empty/all_out_of_scope", res.Outcome, res.Reason)
+	}
+	if !strings.Contains(res.Abstention, "nothing found matched the requested scope") {
+		t.Errorf("abstention = %q, want the scope-exclusion sentence", res.Abstention)
+	}
+	if strings.Contains(res.Response, "No matching memories found") || strings.Contains(res.Response, "no match within the searched window") {
+		t.Errorf("a scope-excluded match claimed nothing matched:\n%s", res.Response)
+	}
+	if strings.Contains(res.Response, "finite search window") || strings.Contains(res.Response, "raise the limit") {
+		t.Errorf("a scope-excluded match carried the finite-window advice:\n%s", res.Response)
+	}
+	if !strings.Contains(res.Response, "reason=all_out_of_scope") {
+		t.Errorf("machine line did not report reason=all_out_of_scope:\n%s", res.Response)
 	}
 }
 

@@ -24,7 +24,7 @@ func TestScopedSearchFiltersAndReportsScope(t *testing.T) {
 	}
 }
 
-func TestScopeEmptiedAnswerReportsIncompleteness(t *testing.T) {
+func TestScopeEmptiedAnswerReportsAllOutOfScope(t *testing.T) {
 	_, session := newCapSession(t)
 	saveScoped(t, session, "database pool size is 10 in development", "development")
 
@@ -32,7 +32,13 @@ func TestScopeEmptiedAnswerReportsIncompleteness(t *testing.T) {
 	if strings.Contains(got, "- [") {
 		t.Fatalf("expected no rows, got:\n%s", got)
 	}
-	if !strings.Contains(got, "incomplete") || !strings.Contains(got, "[ghost:outcome=empty") {
-		t.Fatalf("scope-emptied answer missing expected markers:\n%s", got)
+	if !strings.Contains(got, "reason=all_out_of_scope") || !strings.Contains(got, "nothing found matched the requested scope") {
+		t.Fatalf("scope-emptied answer did not report all_out_of_scope:\n%s", got)
+	}
+	if strings.Contains(got, "No matching memories found") {
+		t.Fatalf("scope-emptied answer claimed nothing matched:\n%s", got)
+	}
+	if strings.Contains(got, "finite search window") || strings.Contains(got, "raise the limit") {
+		t.Fatalf("scope-emptied answer carried the finite-window advice:\n%s", got)
 	}
 }

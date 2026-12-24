@@ -126,13 +126,12 @@ func TestUnscopedRowsStayEligibleUnderAScopeFilter(t *testing.T) {
 	}
 }
 
-// TestScopeSearchZeroResultNamesTheFilter: when a scoped search finds nothing,
-// the answer has to name the filter, or the caller reads it as a fact about the
-// store. The absence SENTENCE is no longer the thing to look for: the tool asks
-// for a hybrid search, so a machine with no embedder never runs the vector leg,
-// and a search that did not run every leg it asked for may not claim the store
-// has nothing. The machine line still names the reason and the caveat still
-// names the filter, so what this test exists for is unchanged.
+// TestScopeSearchZeroResultNamesTheFilter: when a scoped search finds only
+// candidates that conflict with the scope, the answer has to say the scope
+// filter emptied the pool, or the caller reads it as a fact about the store.
+// The reason is all_out_of_scope and the sentence names the requested scope;
+// the finite-window caveat is withheld because raising the limit cannot resolve
+// a scope conflict.
 func TestScopeSearchZeroResultNamesTheFilter(t *testing.T) {
 	_, session := newCapSession(t)
 	seedTermDense(t, session, "development", "development")
@@ -147,10 +146,13 @@ func TestScopeSearchZeroResultNamesTheFilter(t *testing.T) {
 		t.Fatalf("precondition: expected no production rows, got:\n%s", out)
 	}
 	if strings.Contains(out, "No matching memories found") {
-		t.Errorf("a search that never ran its vector leg claims the store has nothing:\n%s", out)
+		t.Errorf("a search whose candidates all conflicted with the scope claims the store has nothing:\n%s", out)
 	}
-	if !strings.Contains(out, "scope filter") {
-		t.Errorf("a zero-result scoped search must name the filter that emptied the window, or the "+
+	if !strings.Contains(out, "reason=all_out_of_scope") || !strings.Contains(out, "requested scope") {
+		t.Errorf("an all-out-of-scope search must name the scope filter that emptied it, or the "+
 			"caller reads absence as a fact about the store:\n%s", out)
+	}
+	if strings.Contains(out, "finite search window") || strings.Contains(out, "raise the limit") {
+		t.Errorf("an all-out-of-scope search advised raising the limit, which cannot fix a scope conflict:\n%s", out)
 	}
 }
