@@ -241,6 +241,40 @@ func TestGhostHealthPinnedContradictionWithholdsTokenShapedProjectID(t *testing.
 	}
 }
 
+// Renaming a column the overflow row query selects, and the project listing does
+// not, fails that query alone, so the store's wrapped error reaches the line.
+func TestGhostHealthPinnedOverflowReadErrorWithholdsTokenShapedProjectID(t *testing.T) {
+	srv, store, db, _ := diagnosticServer(t)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, healthTokenFixture, filepath.Join(t.TempDir(), "tok-overflow-err"), "tokname"); err != nil {
+		t.Fatalf("EnsureProject token id: %v", err)
+	}
+	id, err := store.Create(ctx, healthTokenFixture, memory.Memory{
+		Category: "fact", Content: "pinned row", Importance: 0.5, Source: "manual",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := store.TogglePinInProject(ctx, healthTokenFixture, id, true); err != nil {
+		t.Fatalf("TogglePin: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `ALTER TABLE memories RENAME COLUMN source_ref TO source_ref_gone`); err != nil {
+		t.Fatalf("rename column: %v", err)
+	}
+	out := ghostHealthText(t, srv)
+	line := healthSectionFrom(t, out, "**Pinned rows that exceed the session-start bucket:** could not be read:")
+	line, _, _ = strings.Cut(line, "\n")
+	if strings.Contains(line, healthTokenFixture) || strings.Contains(line, "ghp_0123") {
+		t.Errorf("pinned overflow read error printed a token-shaped project id:\n%s", line)
+	}
+	if !strings.Contains(line, memory.RefusalArg("project_id", healthTokenFixture)) {
+		t.Errorf("pinned overflow read error did not withhold the token-shaped project id:\n%s", line)
+	}
+	if !strings.Contains(line, "source_ref") {
+		t.Errorf("pinned overflow read error lost the cause:\n%s", line)
+	}
+}
+
 // healthSectionFrom returns the text of the named section, stopping at the next
 // bold heading so an assertion cannot be satisfied by another block.
 func healthSectionFrom(t *testing.T, out, heading string) string {
