@@ -13,6 +13,18 @@ const SessionProjectCap = 15
 // SessionGlobalCap is the session-start global context cap.
 const SessionGlobalCap = 8
 
+// SessionGlobalOverFetch is how many global rows session start reads to fill
+// SessionGlobalCap. The documented near-duplicate cluster size derives from both.
+const SessionGlobalOverFetch = SessionGlobalCap * 2
+
+// SessionGlobalRuleReserve is the share of SessionGlobalCap that session start
+// reserves for standing rules.
+const SessionGlobalRuleReserve = SessionGlobalCap * 3 / 4
+
+// SessionGlobalDemotionThreshold is the link strength at which session start
+// treats two related global rows as near-duplicates.
+const SessionGlobalDemotionThreshold = 0.85
+
 // SessionProjectDisplayBytes is the per-item preview budget for project rows.
 const SessionProjectDisplayBytes = 200
 

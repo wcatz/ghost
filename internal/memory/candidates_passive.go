@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -50,6 +51,12 @@ func validityMatchesSQLFor(prefix string) string {
 }
 
 const maxPassiveOverFetch = 200
+
+// maxPassiveRefillExtra bounds how many extra base rows a bucket may read in
+// one refill after a near-duplicate drop. A cluster ranked first still lets the
+// section fill its cap only while it has at most
+// OverFetch+maxPassiveRefillExtra-ItemCap+1 rows.
+const maxPassiveRefillExtra = maxPassiveOverFetch
 
 func validatePassivePolicies(policies []SlicePolicy) error {
 	if len(policies) == 0 {
@@ -188,24 +195,180 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 }
 
 // passiveBucket runs one policy: the fetch, the selection, the demotions, and
-// the selected rows followed by the rest of the window.
+// the selected rows followed by the rest of the window. When a near-duplicate
+// drop leaves fewer surviving rows than the section cap, or takes behavioral
+// rows the floor needed, the freed slots are refilled once from the rows ranked
+// next, reading at most maxPassiveRefillExtra past the over-fetch.
 func (s *Store) passiveBucket(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns) ([]Candidate, []DroppedLoser, []Memory, error) {
-	memories, err := s.passiveWindow(ctx, req, pol, cols)
+	window, err := s.passiveWindow(ctx, req, pol, cols)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("candidates: passive fetch for bucket %q: %w", pol.Bucket, err)
 	}
-	window := memories
-	replacements, err := s.passiveReplacementsOfPinned(ctx, req, pol, cols, memories)
-	if err != nil {
-		s.logger.Warn("candidates: passive replacement lookup for pinned rows failed", "error", err)
-		replacements = nil
-	}
-	memories = append(memories, replacements...)
-	selected, losers, err := s.selectPassive(ctx, memories, pol, req.Now, pol.Bucket)
+	replacements := s.passiveReplacementsFor(ctx, req, pol, cols, window, window)
+	all := append(append(make([]Memory, 0, len(window)+len(replacements)), window...), replacements...)
+	selected, losers, err := s.selectPassiveWithObserved(ctx, all, pol, req.Now, pol.Bucket, passiveDropped{}, s.loadPassiveLinks(ctx, all))
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return selected, losers, window, nil
+	if !passiveWindowNeedsRefill(len(window), selected, losers, pol, req.Now) {
+		return selected, losers, window, nil
+	}
+	return s.refillPassiveWindow(ctx, req, pol, cols, losers, all)
+}
+
+// passiveReplacementsFor is passiveReplacementsOfPinned with a failed read
+// logged and treated as no replacements.
+func (s *Store) passiveReplacementsFor(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, pinnedIn, exclude []Memory) []Memory {
+	replacements, err := s.passiveReplacementsOfPinned(ctx, req, pol, cols, pinnedIn, exclude)
+	if err != nil {
+		s.logger.Warn("candidates: passive replacement lookup for pinned rows failed", "error", err)
+		return nil
+	}
+	return replacements
+}
+
+// refillPassiveWindow widens the read once, loads what selection needs for it,
+// then works in memory in rounds: the window is the first OverFetch rows of that
+// read not yet dropped, selection runs over it, and whatever it drops is
+// replaced by the next rows, until a round drops nothing. A window row is judged
+// against the window and the rows already dropped from it, never against a row
+// further down the read, except a superseder of a pinned window row, which joins
+// the round and is judged with it. A duplicate ranked below the last kept row is
+// otherwise not reported.
+func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, losers []DroppedLoser, initial []Memory) ([]Candidate, []DroppedLoser, []Memory, error) {
+	widePol := pol
+	widePol.OverFetch = pol.OverFetch + maxPassiveRefillExtra
+	wide, err := s.passiveWindow(ctx, req, widePol, cols)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("candidates: passive refill fetch for bucket %q: %w", pol.Bucket, err)
+	}
+	superseders := s.passiveReplacementsFor(ctx, req, pol, cols, wide, nil)
+
+	prior := passiveDropped{lostTo: map[string][]string{}, order: make(map[string]int, len(wide))}
+	known := make(map[string]Memory, len(wide)+len(superseders)+len(initial))
+	all := make([]Memory, 0, len(wide)+len(superseders)+len(initial))
+	for i, m := range wide {
+		prior.order[m.ID] = i
+		known[m.ID] = m
+		all = append(all, m)
+	}
+	seed := func(m Memory) {
+		if m.ID == "" {
+			return
+		}
+		if _, ok := known[m.ID]; ok {
+			return
+		}
+		known[m.ID] = m
+		all = append(all, m)
+	}
+	for _, m := range initial {
+		seed(m)
+	}
+	for _, m := range superseders {
+		seed(m)
+	}
+	links := s.loadPassiveLinks(ctx, all)
+
+	record := func(l DroppedLoser) {
+		if _, ok := prior.lostTo[l.ID]; !ok {
+			m, ok := known[l.ID]
+			if !ok {
+				m = l.Memory
+				known[l.ID] = m
+			}
+			if m.ID != "" {
+				prior.rows = append(prior.rows, m)
+			}
+		}
+		prior.lostTo[l.ID] = l.LostTo
+	}
+	for _, l := range losers {
+		record(l)
+	}
+	for {
+		window := make([]Memory, 0, pol.OverFetch)
+		for _, m := range wide {
+			if len(window) == pol.OverFetch {
+				break
+			}
+			if _, gone := prior.lostTo[m.ID]; !gone {
+				window = append(window, m)
+			}
+		}
+		rows := append(make([]Memory, 0, pol.OverFetch), window...)
+		inWindow := make(map[string]bool, len(window))
+		var pinned []string
+		for _, m := range window {
+			inWindow[m.ID] = true
+			if m.Pinned {
+				pinned = append(pinned, m.ID)
+			}
+		}
+		if len(pinned) > 0 {
+			replaces := map[string]bool{}
+			for _, l := range links {
+				if l.Relation == "supersedes" && containsString(pinned, l.To) {
+					replaces[l.From] = true
+				}
+			}
+			for _, m := range superseders {
+				if _, gone := prior.lostTo[m.ID]; !gone && !inWindow[m.ID] && replaces[m.ID] {
+					rows = append(rows, m)
+				}
+			}
+		}
+		selected, more, err := s.selectPassiveWithObserved(ctx, rows, pol, req.Now, pol.Bucket, prior, links)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		// Selection never returns a row already dropped, so every round that
+		// continues grows prior and the loop ends.
+		if len(more) == 0 {
+			return selected, losers, window, nil
+		}
+		for _, l := range more {
+			record(l)
+		}
+		losers = append(losers, more...)
+	}
+}
+
+// passiveWindowNeedsRefill reports whether to widen the read. All of these must
+// hold: the window came back full (a short one has no rows behind it), selection
+// dropped a row, and either fewer rows are left than the section cap, or a
+// behavioral row was among the dropped and fewer behavioral rows are left than
+// the floor.
+func passiveWindowNeedsRefill(windowLen int, rows []Candidate, losers []DroppedLoser, pol SlicePolicy, now time.Time) bool {
+	if windowLen < pol.OverFetch || len(losers) == 0 {
+		return false
+	}
+	behavioral := make(map[string]bool, len(pol.BehaviorCategories))
+	for _, c := range pol.BehaviorCategories {
+		behavioral[c] = true
+	}
+	eligible := 0
+	behavioralRows := 0
+	for _, r := range rows {
+		state, _ := ValidityState(r.ValidFrom, r.ValidUntil, r.VerifiedAt, now)
+		if ValidityWithheld(state) {
+			continue
+		}
+		eligible++
+		if behavioral[r.Category] {
+			behavioralRows++
+		}
+	}
+	if pol.ItemCap > 0 && eligible < pol.ItemCap {
+		return true
+	}
+	if !pol.TwoPass || pol.BehaviorFloor <= 0 {
+		return false
+	}
+	if !slices.ContainsFunc(losers, func(l DroppedLoser) bool { return behavioral[l.Category] }) {
+		return false
+	}
+	return behavioralRows < pol.BehaviorFloor
 }
 
 // passiveKeyScanVisited counts rows read by the threshold scan so a test can
@@ -489,14 +652,16 @@ func passiveKeyScanSQL(pol SlicePolicy, req CandidateRequest, cols passiveColumn
 		ORDER BY ` + orderBy, args
 }
 
-// passiveReplacementsOfPinned reads the rows that supersede a pinned row of the
-// window and are not in it, from the same population and under the same validity
+// passiveReplacementsOfPinned reads the rows that supersede a pinned row of
+// pinnedIn and are not among exclude, from the same population and under the same validity
 // predicate as the fetch, so a replacement the fetch would withhold is not
 // brought in. It costs one statement, and only when the window holds a pinned row.
-func (s *Store) passiveReplacementsOfPinned(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, window []Memory) ([]Memory, error) {
-	var pinnedIDs, windowIDs []any
-	for _, m := range window {
-		windowIDs = append(windowIDs, m.ID)
+func (s *Store) passiveReplacementsOfPinned(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, pinnedIn, exclude []Memory) ([]Memory, error) {
+	var pinnedIDs, excludeIDs []any
+	for _, m := range exclude {
+		excludeIDs = append(excludeIDs, m.ID)
+	}
+	for _, m := range pinnedIn {
 		if m.Pinned {
 			pinnedIDs = append(pinnedIDs, m.ID)
 		}
@@ -504,7 +669,9 @@ func (s *Store) passiveReplacementsOfPinned(ctx context.Context, req CandidateRe
 	if len(pinnedIDs) == 0 {
 		return nil, nil
 	}
-	where, args := passivePopulationSQL(pol, req, cols)
+	// The unary plus keeps the project term off its index, so the id list below
+	// drives the read; on the index it walks every row of the bucket.
+	where, args := passivePopulationSQLWithProjectTerm(pol, req, cols, "+project_id")
 	if cols.HasValidity {
 		stamp := req.Now.UTC().Format(stampLayoutForSQL)
 		where += " AND " + validityMatchesSQL()
@@ -512,9 +679,9 @@ func (s *Store) passiveReplacementsOfPinned(ctx context.Context, req CandidateRe
 	}
 	marks := func(n int) string { return strings.TrimSuffix(strings.Repeat("?,", n), ",") }
 	where += " AND id IN (SELECT source_id FROM memory_links WHERE relation = 'supersedes' AND invalidated_at IS NULL AND target_id IN (" +
-		marks(len(pinnedIDs)) + ")) AND id NOT IN (" + marks(len(windowIDs)) + ")"
+		marks(len(pinnedIDs)) + ")) AND id NOT IN (" + marks(len(excludeIDs)) + ")"
 	args = append(args, pinnedIDs...)
-	args = append(args, windowIDs...)
+	args = append(args, excludeIDs...)
 	rows, err := s.queryDB().QueryContext(ctx, "SELECT "+cols.list+" FROM memories WHERE "+where, args...)
 	if err != nil {
 		return nil, fmt.Errorf("candidates: passive replacements of pinned rows for bucket %q: %w", pol.Bucket, err)
@@ -527,9 +694,13 @@ func (s *Store) passiveReplacementsOfPinned(ctx context.Context, req CandidateRe
 // counting what validity removed. One function keeps the two statements over the
 // same population, or the probe would report exclusions the fetch never saw.
 func passivePopulationSQL(pol SlicePolicy, req CandidateRequest, cols passiveColumns) (string, []any) {
-	projectClause := "project_id = ?"
+	return passivePopulationSQLWithProjectTerm(pol, req, cols, "project_id")
+}
+
+func passivePopulationSQLWithProjectTerm(pol SlicePolicy, req CandidateRequest, cols passiveColumns, projectTerm string) (string, []any) {
+	projectClause := projectTerm + " = ?"
 	if pol.IncludeGlobal {
-		projectClause = "(" + projectClause + " OR project_id = '" + GlobalProjectID + "')"
+		projectClause = "(" + projectClause + " OR " + projectTerm + " = '" + GlobalProjectID + "')"
 	}
 	where := projectClause + " AND resolved_at IS NULL"
 	if cols.HasScope && len(req.Scope) > 0 {
@@ -647,21 +818,22 @@ func (s *Store) passiveValidityExcluded(ctx context.Context, req CandidateReques
 }
 
 func (s *Store) selectPassive(ctx context.Context, memories []Memory, pol SlicePolicy, now time.Time, fetchedBy string) ([]Candidate, []DroppedLoser, error) {
-	scored := make([]passiveRow, 0, len(memories))
-	for _, m := range memories {
-		age := ageDays(m.CreatedAt, now)
-		decay := DecayFactor(m.Category, m.Content, m.Retention, m.Pinned, age)
-		scored = append(scored, passiveRow{
-			mem:   m,
-			age:   age,
-			decay: decay,
-			score: float64(m.Importance) * decay,
-		})
-	}
+	return s.selectPassiveWithObserved(ctx, memories, pol, now, fetchedBy, passiveDropped{}, s.loadPassiveLinks(ctx, memories))
+}
+
+// selectPassiveWithObserved selects over memories. prior is the rows already
+// dropped: they are not selected, but their supersedes edges still sink and name
+// their targets, and a row restating one is dropped too.
+func (s *Store) selectPassiveWithObserved(ctx context.Context, memories []Memory, pol SlicePolicy, now time.Time, fetchedBy string, prior passiveDropped, links passiveLinks) ([]Candidate, []DroppedLoser, error) {
+	scored := passiveScore(memories, now)
 	// window is withheld by stage 2 whatever happens here, so it must not fill a
 	eligible, withheld := passiveEligible(scored, now)
+	if pol.DropDemotedLosers && len(prior.rows) > 0 {
+		prior.place = passiveOneWindowPlace(eligible, prior, links, pol, now)
+	}
 	// the tail and lead the set the demotions run over, so they are never outside
-	named := s.passiveSupersededBy(ctx, eligible)
+	priorObserved := prior.ids()
+	named := passiveSupersededBy(links, eligible, priorObserved...)
 	supersededBy := passivePinnedOnly(named, eligible)
 	available := eligible
 	var chosen, rest []passiveRow
@@ -669,11 +841,25 @@ func (s *Store) selectPassive(ctx context.Context, memories []Memory, pol SliceP
 	var removed []passiveLoser
 	var observed []string
 	observedSeen := make(map[string]bool)
+	for _, id := range priorObserved {
+		if !observedSeen[id] {
+			observedSeen[id] = true
+			observed = append(observed, id)
+		}
+	}
 	for {
 		chosen, rest, floor = passiveSelect(available, pol)
 		chosen, rest = passiveReserve(chosen, rest, supersededBy)
 		var dropped []passiveLoser
-		chosen, dropped = s.passiveDemote(ctx, chosen, observed, pol, now)
+		if pol.DropDemotedLosers {
+			combined := make([]passiveRow, 0, len(chosen)+len(rest))
+			combined = append(combined, chosen...)
+			combined = append(combined, rest...)
+			combined, dropped = s.passiveDemote(combined, observed, prior, links, pol, now)
+			chosen, rest = combined, nil
+		} else {
+			chosen, dropped = s.passiveDemote(chosen, observed, prior, links, pol, now)
+		}
 		removed = append(removed, dropped...)
 		for _, l := range dropped {
 			if !observedSeen[l.row.mem.ID] {
@@ -721,25 +907,80 @@ func (s *Store) selectPassive(ctx context.Context, memories []Memory, pol SliceP
 	return out, losers, nil
 }
 
-// passiveSupersededBy names each eligible row's live superseders. It follows the
-// demotion's edge rules except that a keep-forever target is named too, since a
-// marker withholds nothing; slot rules use passivePinnedOnly instead. A failed
-// read names nothing and leaves the old order and lines intact.
-func (s *Store) passiveSupersededBy(ctx context.Context, rows []passiveRow) map[string][]string {
-	ids := make([]string, len(rows))
+func passiveScore(memories []Memory, now time.Time) []passiveRow {
+	out := make([]passiveRow, 0, len(memories))
+	for _, m := range memories {
+		age := ageDays(m.CreatedAt, now)
+		decay := DecayFactor(m.Category, m.Content, m.Retention, m.Pinned, age)
+		out = append(out, passiveRow{
+			mem:   m,
+			age:   age,
+			decay: decay,
+			score: float64(m.Importance) * decay,
+		})
+	}
+	return out
+}
+
+// passiveOneWindowPlace is where each row of rows and of the dropped rows would
+// stand if one window held them all: in read order, after the two-pass floor,
+// the pinned and superseder reservation, and the supersede sink.
+func passiveOneWindowPlace(rows []passiveRow, prior passiveDropped, links passiveLinks, pol SlicePolicy, now time.Time) map[string]int {
+	dropped, _ := passiveEligible(passiveScore(prior.rows, now), now)
+	all := append(append(make([]passiveRow, 0, len(rows)+len(dropped)), rows...), dropped...)
+	sort.SliceStable(all, func(i, j int) bool {
+		return prior.position(all[i].mem.ID) < prior.position(all[j].mem.ID)
+	})
+	supersededBy := passivePinnedOnly(passiveSupersededBy(links, all), all)
+	chosen, rest, _ := passiveSelect(all, pol)
+	chosen, rest = passiveReserve(chosen, rest, supersededBy)
+	ordered := passiveSink(append(chosen, rest...), nil, links)
+	place := make(map[string]int, len(ordered))
+	for i, r := range ordered {
+		place[r.mem.ID] = i
+	}
+	return place
+}
+
+// passiveSink moves superseded rows behind the rest. Rows named by extra are not
+// in rows, but their supersedes edges still sink their targets. A keep-forever
+// row is never sunk.
+func passiveSink(rows []passiveRow, extra []string, links passiveLinks) []passiveRow {
+	ids := make([]string, len(rows), len(rows)+len(extra))
+	protected := make(map[string]bool, len(rows))
 	for i, r := range rows {
 		ids[i] = r.mem.ID
+		if RetentionExempt(r.mem) {
+			protected[r.mem.ID] = true
+		}
 	}
-	against, err := supersedePenaltyRows(ctx, s.queryDB(), ids, nil)
-	if err != nil {
-		s.logger.Warn("candidates: passive supersede lookup failed", "error", err)
-		return nil
+	for _, id := range extra {
+		if !containsString(ids, id) {
+			ids = append(ids, id)
+		}
 	}
-	out := map[string][]string{}
-	for target, sources := range against {
-		sorted := append([]string(nil), sources...)
-		sort.Strings(sorted)
-		out[target] = sorted
+	superseded := links.supersededBy(ids, protected)
+	if len(superseded) == 0 {
+		return rows
+	}
+	penalty := make(map[string]int, len(superseded))
+	for target, sources := range superseded {
+		penalty[target] = len(sources)
+	}
+	return StableDemote(rows, func(r passiveRow) string { return r.mem.ID }, penalty)
+}
+
+// passiveSupersededBy names each eligible row's live superseders. It follows the
+// demotion's edge rules except that a keep-forever target is named too, since a
+// marker withholds nothing; slot rules use passivePinnedOnly instead.
+func passiveSupersededBy(links passiveLinks, rows []passiveRow, extraIDs ...string) map[string][]string {
+	ids := make([]string, 0, len(rows)+len(extraIDs))
+	for _, r := range rows {
+		ids = append(ids, r.mem.ID)
+	}
+	out := links.supersededBy(append(ids, extraIDs...), nil)
+	for _, sources := range out {
+		sort.Strings(sources)
 	}
 	return out
 }
@@ -980,38 +1221,16 @@ func passiveTwoPass(rows []passiveRow, pol SlicePolicy, poolCap int) ([]passiveR
 	return picked, floorN
 }
 
-func (s *Store) passiveDemote(ctx context.Context, rows []passiveRow, observed []string, pol SlicePolicy, now time.Time) ([]passiveRow, []passiveLoser) {
+func (s *Store) passiveDemote(rows []passiveRow, observed []string, prior passiveDropped, links passiveLinks, pol SlicePolicy, now time.Time) ([]passiveRow, []passiveLoser) {
+	// Rows a previous pass removed are not selected, but their supersedes edges
+	// still sink their targets, so the sink keeps their ids.
+	rows = passiveSink(rows, observed, links)
 	ids := make([]string, len(rows))
 	// Pinned || RetentionExempt, so this must too or the two orderings disagree
-	supersedeProtected := make(map[string]bool, len(rows))
 	nearDupProtected := make(map[string]bool, len(rows))
 	for i, r := range rows {
 		ids[i] = r.mem.ID
-		exempt := RetentionExempt(r.mem)
-		if exempt {
-			supersedeProtected[r.mem.ID] = true
-		}
-		nearDupProtected[r.mem.ID] = r.mem.Pinned || exempt
-	}
-	// Rows a previous pass removed are not selected, but their supersedes edges
-	// still sink their targets, so the lookup keeps their ids.
-	lookupIDs := make([]string, len(ids)+len(observed))
-	copy(lookupIDs, ids)
-	for _, id := range observed {
-		if !containsString(lookupIDs, id) {
-			lookupIDs = append(lookupIDs, id)
-		}
-	}
-	if len(lookupIDs) < 2 {
-		return rows, nil
-	}
-	if penalty, err := SupersedePenalties(ctx, s.queryDB(), lookupIDs, supersedeProtected); err != nil {
-		s.logger.Warn("candidates: passive supersede demotion lookup failed", "error", err)
-	} else if len(penalty) > 0 {
-		rows = StableDemote(rows, func(r passiveRow) string { return r.mem.ID }, penalty)
-		for i, r := range rows {
-			ids[i] = r.mem.ID
-		}
+		nearDupProtected[r.mem.ID] = r.mem.Pinned || RetentionExempt(r.mem)
 	}
 	if pol.DemoteOnlyWhenOverCap && len(rows) <= pol.ItemCap {
 		return rows, nil
@@ -1022,55 +1241,34 @@ func (s *Store) passiveDemote(ctx context.Context, rows []passiveRow, observed [
 		threshold = s.demotionThreshold
 		s.mu.RUnlock()
 	}
-	pairs, err := nearDuplicatePenaltyRows(ctx, s.queryDB(), ids, nearDupProtected, threshold)
+	pairs := links.nearDuplicates(ids, nearDupProtected, threshold)
 	// A protected row is never a near-duplicate loser: not removed from a drop
-	// bucket, and not demoted in a reorder-only one. nearDuplicatePenaltyRows
+	// bucket, and not demoted in a reorder-only one. nearDuplicateVerdict
 	// already flips a pair with one protected side, so this also drops a pair
 	// whose two sides are protected, leaving both in rank order.
-	if err == nil && len(pairs) > 0 {
-		removable := make([]demotionPairs, 0, len(pairs))
-		for _, pr := range pairs {
-			if nearDupProtected[pr.loser] {
-				continue
-			}
-			removable = append(removable, pr)
-		}
-		pairs = removable
+	if pol.DropDemotedLosers {
+		pairs = append(pairs, links.restatingDropped(ids, prior, threshold)...)
 	}
-	if err == nil && len(pairs) > 0 && pol.DropDemotedLosers {
-		var contradicted map[string]bool
-		contradicted, err = contradictingIDs(ctx, s.queryDB(), ids)
-		if err == nil && len(contradicted) > 0 {
-			keptPairs := make([]demotionPairs, 0, len(pairs))
-			for _, pr := range pairs {
-				if contradicted[pr.loser] {
-					continue
-				}
-				keptPairs = append(keptPairs, pr)
-			}
-			pairs = keptPairs
-		}
+	contradicted := map[string]bool{}
+	if pol.DropDemotedLosers {
+		contradicted = links.contradicting(append(prior.ids(), ids...))
 	}
-	if err == nil && len(pairs) > 0 {
-		mems := make([]Memory, len(rows))
+	removable := make([]demotionPairs, 0, len(pairs))
+	for _, pr := range pairs {
+		if nearDupProtected[pr.loser] || (pol.DropDemotedLosers && contradicted[pr.loser]) {
+			continue
+		}
+		removable = append(removable, pr)
+	}
+	pairs = removable
+	if len(pairs) > 0 {
+		mems := make([]Memory, len(rows), len(rows)+len(prior.rows))
 		for i, r := range rows {
 			mems[i] = r.mem
 		}
-		var exemptErr error
-		pairs, exemptErr = exemptReplacementPairs(ctx, s.queryDB(), pairs, mems, now)
-		if exemptErr != nil {
-			if pol.DropDemotedLosers {
-				err = exemptErr
-			} else {
-				s.logger.Warn("candidates: passive replacement pair lookup failed, demoting without the exemption", "error", exemptErr)
-			}
-		}
+		pairs = links.exemptReplacements(pairs, append(mems, prior.rows...), now)
 	}
 	penalty, against := demotionVerdicts(pairs)
-	if err != nil {
-		s.logger.Warn("candidates: passive demotion lookup failed", "error", err)
-		return rows, nil
-	}
 	if len(penalty) == 0 {
 		return rows, nil
 	}

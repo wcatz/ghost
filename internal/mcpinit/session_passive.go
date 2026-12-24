@@ -62,7 +62,7 @@ func sessionGlobalPinnedReserve() map[string]int {
 // The rest of each cap stays open to facts, which keeps the block bounded.
 const (
 	sessionRuleReserve = sessionMemoriesCap * 2 / 3
-	globalsRuleReserve = globalsCap * 3 / 4
+	globalsRuleReserve = memory.SessionGlobalRuleReserve
 )
 
 func sessionRuleBehaviorCategories() []string {
@@ -125,7 +125,7 @@ func sessionPassiveBudget(cfg *config.Config, projectID string) assemble.Budget 
 	}
 	slices = append(slices, assemble.Slice{
 		Bucket: memory.GlobalProjectID, MaxItems: globalsCap,
-		OverFetch: globalsCap * 2,
+		OverFetch: memory.SessionGlobalOverFetch,
 		Order:     memory.OrderPinnedImportanceUpdated, TwoPass: true,
 		BehaviorFloor: globalsRuleReserve, BehaviorCategories: sessionRuleBehaviorCategories(),
 		DemotionThreshold: globalsDemotionThreshold,
