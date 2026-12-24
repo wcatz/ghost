@@ -206,10 +206,13 @@ could not be read: …` rather than nothing. When live near-duplicate pairs
 exist among any consolidatable `_global` rows, a follow-up `! Near duplicates:
 %d live near-duplicate pair(s) in _global: … — run `ghost reflect _global
 --apply` to consolidate` line lists up to five sampled pairs by id and names
-that command as the repair; a scan that reached the row bound adds a `!` line
-naming the bound, and a failed pair read prints `! Near duplicates: _global
-could not be read: …` rather than nothing. No such line prints when no live
-pair exists. The same line and the same warning appear in `ghost_health`, so
+that command as the repair; the scan selects only consolidatable rows (frozen
+rows do not count against the bound) and stops after 2001 rows fetched — the
+bound plus one to detect truncation — so rows past it are never returned to
+the scanner or decoded; a scan
+that reached the row bound adds a `!` line naming the bound, and a failed pair
+read prints `! Near duplicates: _global could not be read: …` rather than
+nothing. No such line prints when no live pair exists. The same line and the same warning appear in `ghost_health`, so
 a terminal and an agent reading one store are told the same thing about it. The plan these two reads make is bounded
 to 2000 reflection-written consolidatable rows and says so when that bound cuts
 the input; `ghost maintenance consolidate-global` plans every row.
