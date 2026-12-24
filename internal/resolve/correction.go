@@ -53,13 +53,53 @@ func subjectTermSet(content string) map[string]bool {
 }
 
 func isCorrection(content string) bool {
-	lc := strings.ToLower(content)
+	for i := 0; i < len(content); i++ {
+		if content[i] >= 0x80 {
+			lc := strings.ToLower(content)
+			for _, m := range correctionMarkers {
+				if strings.Contains(lc, m) {
+					return true
+				}
+			}
+			return false
+		}
+	}
 	for _, m := range correctionMarkers {
-		if strings.Contains(lc, m) {
+		if containsFoldASCII(content, m) {
 			return true
 		}
 	}
 	return false
+}
+
+// containsFoldASCII reports whether s contains lower, matching ASCII letters
+// case-insensitively. lower must be lowercase ASCII.
+func containsFoldASCII(s, lower string) bool {
+	if len(lower) == 0 {
+		return true
+	}
+	for i := 0; i+len(lower) <= len(s); i++ {
+		if lowerASCII(s[i]) != lower[0] {
+			continue
+		}
+		j := 1
+		for ; j < len(lower); j++ {
+			if lowerASCII(s[i+j]) != lower[j] {
+				break
+			}
+		}
+		if j == len(lower) {
+			return true
+		}
+	}
+	return false
+}
+
+func lowerASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
 }
 
 func isOlder(a, b memory.Memory) bool {
@@ -84,11 +124,21 @@ func correctionPairingsFrom(loaded, cands, corrections []memory.Memory) []Pairin
 		return nil
 	}
 
-	termSets := make(map[string]map[string]bool, len(loaded)+len(cands)+len(corrections))
+	var correctionMems []memory.Memory
+	for _, m := range corrections {
+		if isCorrection(m.Content) {
+			correctionMems = append(correctionMems, m)
+		}
+	}
+	if len(correctionMems) == 0 {
+		return nil
+	}
+
+	termSets := make(map[string]map[string]bool, len(loaded)+len(cands)+len(correctionMems))
 	for _, m := range cands {
 		termSets[m.ID] = subjectTermSet(m.Content)
 	}
-	for _, m := range corrections {
+	for _, m := range correctionMems {
 		if _, ok := termSets[m.ID]; !ok {
 			termSets[m.ID] = subjectTermSet(m.Content)
 		}
@@ -117,16 +167,6 @@ func correctionPairingsFrom(loaded, cands, corrections []memory.Memory) []Pairin
 	candRare := make(map[string]map[string]bool, len(cands))
 	for _, m := range cands {
 		candRare[m.ID] = rareFor(m.ID)
-	}
-
-	var correctionMems []memory.Memory
-	for _, m := range corrections {
-		if isCorrection(m.Content) {
-			correctionMems = append(correctionMems, m)
-		}
-	}
-	if len(correctionMems) == 0 {
-		return nil
 	}
 
 	var out []Pairing
