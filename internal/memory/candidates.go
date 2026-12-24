@@ -121,6 +121,10 @@ type CandidateSet struct {
 	Widened          bool
 	Unrecorded       int
 	ValidityExcluded int
+	// ScopeExcluded counts the fused candidates scope narrowing withheld when
+	// the eligible pool it produced was empty, so a scope-emptied search reports
+	// all_out_of_scope rather than no_candidates.
+	ScopeExcluded int
 	// ValidityCensusCapped reports that a passive bucket's validity count stopped
 	// at PassiveEligibleCountCap rows read, so ValidityExcluded is a lower bound.
 	ValidityCensusCapped bool
@@ -326,6 +330,7 @@ func (s *Store) Candidates(ctx context.Context, req CandidateRequest) (*Candidat
 	}
 	pool := scopeEligiblePool(fused, p)
 	if len(pool) == 0 {
+		set.ScopeExcluded = len(fused)
 		set.EdgesStatus = EdgeStatus{Status: edgesUnavailable}
 		if req.Explain {
 			if err := cand.fillExplain(ctx, set, req, p, preScope); err != nil {

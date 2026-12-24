@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -126,31 +127,54 @@ func TestUnscopedRowsStayEligibleUnderAScopeFilter(t *testing.T) {
 	}
 }
 
-// TestScopeSearchZeroResultNamesTheFilter: when a scoped search finds nothing,
-// the answer has to name the filter, or the caller reads it as a fact about the
-// store. The absence SENTENCE is no longer the thing to look for: the tool asks
-// for a hybrid search, so a machine with no embedder never runs the vector leg,
-// and a search that did not run every leg it asked for may not claim the store
-// has nothing. The machine line still names the reason and the caveat still
-// names the filter, so what this test exists for is unchanged.
+// TestScopeSearchZeroResultNamesTheFilter: when a scoped search finds only
+// candidates that conflict with the scope, the answer has to name the scope
+// filter that emptied it, and it must not read as "nothing matched". When
+// coverage is not complete, it keeps the finite-window advice because an
+// in-scope row may exist beyond the searched window.
 func TestScopeSearchZeroResultNamesTheFilter(t *testing.T) {
 	_, session := newCapSession(t)
 	seedTermDense(t, session, "development", "development")
 
 	out := searchScopedWithLimit(t, session, "database configuration", map[string]string{"environment": "production"}, 3)
 
-	// What this test needs is a search that admitted nothing, and `admitted=0` is
-	// that fact. The REASON is not a proxy for it: on a machine with no embedder
-	// the tool names the leg that never ran, and a retriever whose vector leg
-	// answered would name the window instead.
 	if !strings.Contains(out, "admitted=0") {
 		t.Fatalf("precondition: expected no production rows, got:\n%s", out)
 	}
 	if strings.Contains(out, "No matching memories found") {
-		t.Errorf("a search that never ran its vector leg claims the store has nothing:\n%s", out)
+		t.Errorf("a search whose candidates all conflicted with the scope claims the store has nothing:\n%s", out)
 	}
-	if !strings.Contains(out, "scope filter") {
-		t.Errorf("a zero-result scoped search must name the filter that emptied the window, or the "+
+	if !strings.Contains(out, "reason=all_out_of_scope") || !strings.Contains(out, "requested scope") {
+		t.Errorf("an all-out-of-scope search must name the scope filter that emptied it, or the "+
 			"caller reads absence as a fact about the store:\n%s", out)
+	}
+	if !strings.Contains(out, "finite search window") || !strings.Contains(out, "raise the limit") {
+		t.Errorf("an incomplete all-out-of-scope search must keep the finite-window advice:\n%s", out)
+	}
+}
+
+func TestScopeEmptiedWindowKeepsLimitAdviceWhenInScopeRowIsBelowDepth(t *testing.T) {
+	_, session := newCapSession(t)
+	for i := 0; i < 20; i++ {
+		saveScoped(t, session, fmt.Sprintf("database configuration pooling timeout retry backoff cache tuning profile %d", i), "development")
+	}
+	saveScoped(t, session, "database configuration replication lag failover promotion quorum elections "+
+		"together with the long tail of operational detail that makes this row rank weakly under bm25 "+
+		"even though it is the only one that answers the question", "production")
+
+	out := searchScopedWithLimit(t, session, "database configuration", map[string]string{"environment": "production"}, 3)
+	if !strings.Contains(out, "reason=all_out_of_scope") {
+		t.Fatalf("expected all_out_of_scope:\n%s", out)
+	}
+	if strings.Contains(out, "No matching memories found") {
+		t.Fatalf("claimed nothing matched:\n%s", out)
+	}
+	if !strings.Contains(out, "finite search window") || !strings.Contains(out, "raise the limit") {
+		t.Fatalf("scope-emptied truncated search must keep limit advice:\n%s", out)
+	}
+
+	wide := searchScopedWithLimit(t, session, "database configuration", map[string]string{"environment": "production"}, 100)
+	if strings.Contains(wide, "reason=all_out_of_scope") || !strings.Contains(wide, "quorum") {
+		t.Fatalf("wider limit should reach the in-scope row:\n%s", wide)
 	}
 }

@@ -1116,12 +1116,13 @@ func TestMCPLifecycles(t *testing.T) {
 			"scope":      map[string]any{"environment": "staging"},
 		})
 		// The scope filter is what emptied this one, so the answer has to say so
-		// and hand back the knob that would widen it — and it must not read as
-		// "the store has nothing", because the vector leg cannot vouch for rows
-		// it never saw (#580).
+		// and it must not read as "the store has nothing". Coverage is not proven
+		// complete, so the answer keeps the finite-window advice.
 		mustNotContain(t, "scoped search (staging, only a production row)", empty, "30s in production")
 		mustNotContain(t, "scoped search (staging, only a production row)", empty, "No matching memories found")
-		mustContain(t, "scoped search (staging, only a production row)", empty, "drop the scope filter")
+		mustContain(t, "scoped search (staging, only a production row)", empty, "reason=all_out_of_scope")
+		mustContain(t, "scoped search (staging, only a production row)", empty, "nothing found matched the requested scope")
+		mustContain(t, "scoped search (staging, only a production row)", empty, "finite search window")
 
 		// And the scopes are on disk as asked, not just in the answer.
 		for _, tc := range []struct{ id, want string }{{prod, "production"}, {dev, "development"}} {
