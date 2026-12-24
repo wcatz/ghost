@@ -355,3 +355,99 @@ func TestRenderSessionContextAtGlobalsUnderTheCapHaveNoCount(t *testing.T) {
 		t.Errorf("a globals set within the cap claims rows were not shown:\n%s", block)
 	}
 }
+
+func TestRenderSessionContextAtReportsGlobalReadFailureWithNoProject(t *testing.T) {
+	xdgHome := t.TempDir()
+	ghostDir := filepath.Join(xdgHome, "ghost")
+	if err := os.MkdirAll(ghostDir, 0o700); err != nil {
+		t.Fatalf("mkdir ghostDir: %v", err)
+	}
+	db, err := memory.OpenDB(filepath.Join(ghostDir, "ghost.db"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES (?, ?, ?)`,
+		memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		t.Fatalf("insert _global project: %v", err)
+	}
+	recorded := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC).Format(memory.StoredStampLayout)
+	if _, err := db.Exec(
+		`INSERT INTO memory_history (memory_id, project_id, category, content, source, importance, recorded_at, phase)
+		 VALUES ('g1', ?, 'fact', 'a global row', 'manual', 'not-a-number', ?, 'save')`,
+		memory.GlobalProjectID, recorded,
+	); err != nil {
+		t.Fatalf("insert unreadable global history: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	t.Setenv("XDG_DATA_HOME", xdgHome)
+
+	at := time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC)
+	block := RenderSessionContextAt(filepath.Join(t.TempDir(), "no-project-here"), &at)
+	if block == "" {
+		t.Fatal("the historical block is empty, so a global history read failure was discarded")
+	}
+	if !strings.Contains(block, "This store's recorded history could not be read") {
+		t.Errorf("the block does not say the history read failed:\n%s", block)
+	}
+}
+
+func TestRenderSessionContextAtReportsGlobalReadFailureWithProjectResolved(t *testing.T) {
+	xdgHome := t.TempDir()
+	ghostDir := filepath.Join(xdgHome, "ghost")
+	if err := os.MkdirAll(ghostDir, 0o700); err != nil {
+		t.Fatalf("mkdir ghostDir: %v", err)
+	}
+	dir := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	db, err := memory.OpenDB(filepath.Join(ghostDir, "ghost.db"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES (?, ?, ?)`,
+		"p1", dir, "p1"); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES (?, ?, ?)`,
+		memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		t.Fatalf("insert _global project: %v", err)
+	}
+	older := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC).Format(memory.StoredStampLayout)
+	newer := time.Date(2020, 1, 2, 0, 0, 0, 0, time.UTC).Format(memory.StoredStampLayout)
+	// Same memory_id in both rows: the project-scoped read picks the newer
+	// p1 row and succeeds; the GlobalOnly read sees only the older _global
+	// row and fails on its non-numeric importance.
+	if _, err := db.Exec(
+		`INSERT INTO memory_history (memory_id, project_id, category, content, source, importance, recorded_at, phase)
+		 VALUES ('m1', ?, 'fact', 'global bad row', 'manual', 'not-a-number', ?, 'save')`,
+		memory.GlobalProjectID, older,
+	); err != nil {
+		t.Fatalf("insert unreadable global history: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO memory_history (memory_id, project_id, category, content, source, importance, recorded_at, phase)
+		 VALUES ('m1', 'p1', 'fact', 'project row survives', 'manual', 5, ?, 'save')`,
+		newer,
+	); err != nil {
+		t.Fatalf("insert project history: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	t.Setenv("XDG_DATA_HOME", xdgHome)
+
+	at := time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC)
+	block := RenderSessionContextAt(dir, &at)
+	if block == "" {
+		t.Fatal("the historical block is empty")
+	}
+	if !strings.Contains(block, "project row survives") {
+		t.Errorf("the project memory is missing from the block:\n%s", block)
+	}
+	if !strings.Contains(block, "The global memories' recorded history could not be read, so the Global section is absent:") {
+		t.Errorf("the block does not report the global history read failure:\n%s", block)
+	}
+}
