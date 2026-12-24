@@ -172,7 +172,47 @@ func TestAResolvedTokenShapedProjectIDNeverReachesTheMarker(t *testing.T) {
 	if strings.Contains(alert, markerTokenA) {
 		t.Errorf("the alert repeats the token-shaped id: %s", alert)
 	}
-	if !strings.Contains(alert, "withheld") {
-		t.Errorf("the alert does not name the withheld placeholder: %s", alert)
+	const quoted = `"<project withheld: it holds a GitHub personal access token>"`
+	if !strings.Contains(alert, "--project "+quoted) || !strings.Contains(alert, "for project "+quoted) {
+		t.Errorf("the alert does not print the withheld placeholder quoted: %s", alert)
+	}
+}
+
+// TestAWithheldLegacyMarkerIsNoProjects: the legacy marker file is shared by
+// every project, so its name scopes nothing and a withheld project in it
+// matches no session, even when the expired file cannot be removed. The same
+// marker under a project's own file name is still that project's.
+func TestAWithheldLegacyMarkerIsNoProjects(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		file string
+		want bool
+	}{
+		{"legacy file", legacyMarkerFile, false},
+		{"project file", projectMarkerFile("p1"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataHome := isolatedHome(t)
+			seedProject(t, dataHome, "p1", "/tmp/proj-a", "Proj A")
+
+			b, err := json.Marshal(testMarker{
+				Project: markerProjectField(markerTokenA),
+				Error:   "reflect failed",
+				At:      time.Now().UTC().Add(-31 * 24 * time.Hour).Format(time.RFC3339),
+				Version: lifecycleMarkerVersion,
+			})
+			if err != nil {
+				t.Fatalf("marshal marker: %v", err)
+			}
+			path := filepath.Join(dataHome, "ghost", tc.file)
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatalf("write marker: %v", err)
+			}
+			refuseRemovalOf(t, path)
+
+			if got := readLifecycleFailure("p1", "Proj A") != nil; got != tc.want {
+				t.Errorf("marker reported for the project = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

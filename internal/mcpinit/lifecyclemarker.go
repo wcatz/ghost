@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -88,16 +89,13 @@ func WriteLifecycleFailure(project string, phasesFailed []string, firstErr strin
 		return fmt.Errorf("locate data dir: %w", err)
 	}
 	resolved := resolveMarkerProject(dataDir, project)
-	recorded := resolved
 	if resolved == "" {
 		resolved = project
-		recorded = markerProjectField(project)
-	} else {
-		recorded = markerProjectField(resolved)
 	}
 	if resolved == "" {
 		return fmt.Errorf("cannot record lifecycle failure without a project")
 	}
+	recorded := markerProjectField(resolved)
 	text := strings.TrimSpace(firstErr)
 	if text == "" {
 		text = "phase failed"
@@ -145,6 +143,12 @@ func markerProjectField(operand string) string {
 		return "<project withheld: it holds a " + detected.Format + ">"
 	}
 	return "<project withheld: it holds a credential>"
+}
+
+// isWithheldProjectField reports whether p is the placeholder
+// markerProjectField stores in place of a token-shaped project.
+func isWithheldProjectField(p string) bool {
+	return strings.HasPrefix(p, "<project withheld: it holds a ") && strings.HasSuffix(p, ">")
 }
 
 func markerErrorField(text string) string {
@@ -642,11 +646,11 @@ func lifecycleFailureAlert(projectID, projectName string) string {
 
 func markerAlertProject(m *lifecycleFailureMarker, projectID, projectName string) (string, bool) {
 	if m.Project != "" && projectID != "" && m.Project != projectID && m.Project != projectName {
-		if !strings.HasPrefix(m.Project, "<project withheld:") {
+		// A redacted field matches no project, so only a per-project file
+		// name can scope it. The legacy file name is shared by all projects.
+		if !isWithheldProjectField(m.Project) || filepath.Base(m.path) == legacyMarkerFile {
 			return "", false
 		}
-		// The project field was redacted; the filename candidate already
-		// scoped this marker to the requested project.
 		return m.Project, true
 	}
 	p := m.Project
@@ -833,6 +837,14 @@ func markerInterrupt(lines []string) (string, int, bool) {
 func renderMarkerProject(p string, maxBytes int) string {
 	if memory.RejectSecret("project", p) != nil {
 		return memory.ProjectArg("project", p)
+	}
+	// Quoted like the line above: bare, the angle brackets read as a shell
+	// redirect in the suggested command and as a tag in Markdown. A marker is
+	// a file anyone can edit, so an oversized one is cut like any other value.
+	if isWithheldProjectField(p) {
+		if quoted := strconv.Quote(p); len(quoted) <= lifecycleMarkerProjectMaxBytes {
+			return quoted
+		}
 	}
 	label := assemble.Label(p)
 	if len(label) <= maxBytes {
