@@ -123,7 +123,7 @@ func sessionPassiveBudget(cfg *config.Config, projectID string) assemble.Budget 
 	}
 	slices = append(slices, assemble.Slice{
 		Bucket: memory.GlobalProjectID, MaxItems: globalsCap,
-		OverFetch: globalsCap * 2,
+		OverFetch: memory.SessionGlobalOverFetch,
 		Order:     memory.OrderPinnedImportanceUpdated, TwoPass: true,
 		BehaviorFloor: globalsRuleReserve, BehaviorCategories: sessionRuleBehaviorCategories(),
 		DemotionThreshold: globalsDemotionThreshold,

@@ -134,8 +134,9 @@ type CandidateSet struct {
 	// not the selected set (which adds pinned rows' replacements, fetched past it).
 	PinnedBeyond map[string]int
 	// WindowExtra is, per passive bucket, how many rows the set carries beyond the
-	// bucket's over-fetch: the replacements of pinned rows, fetched past the LIMIT
-	// so they can hold a slot. A caller deriving how many eligible rows lie past the
+	// bucket's over-fetch: the rows that refilled slots freed by a near-duplicate
+	// drop, and the replacements of pinned rows, fetched past the LIMIT so they
+	// can hold a slot. A caller deriving how many eligible rows lie past the
 	// window must count them as inside it, or it counts them twice.
 	WindowExtra map[string]int
 

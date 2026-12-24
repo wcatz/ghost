@@ -13,6 +13,10 @@ const SessionProjectCap = 15
 // SessionGlobalCap is the session-start global context cap.
 const SessionGlobalCap = 8
 
+// SessionGlobalOverFetch is how many global rows session start reads to fill
+// SessionGlobalCap. The documented near-duplicate cluster size derives from both.
+const SessionGlobalOverFetch = SessionGlobalCap * 2
+
 // SessionProjectDisplayBytes is the per-item preview budget for project rows.
 const SessionProjectDisplayBytes = 200
 
