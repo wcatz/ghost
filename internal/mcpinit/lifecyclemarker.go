@@ -158,7 +158,8 @@ func markerProjectField(operand string) string {
 // isWithheldProjectField reports whether p is the placeholder
 // markerProjectField stores in place of a token-shaped project. A marker is a
 // file any local process can write, so the format between the two ends must be
-// one the guard can name.
+// a format secret.IsLabel knows, or the fallback "credential" that
+// markerProjectField writes when the refusal names none.
 func isWithheldProjectField(p string) bool {
 	format, ok := strings.CutPrefix(p, withheldProjectPrefix)
 	if !ok {

@@ -218,8 +218,9 @@ func TestAWithheldLegacyMarkerIsNoProjects(t *testing.T) {
 }
 
 // TestAForgedPlaceholderIsNotGhostsOwn: the data directory is writable by any
-// local process, so only a placeholder carrying one of the detector's own
-// labels is Ghost's. Text that merely starts and ends like one matches no
+// local process, so only a placeholder carrying a format secret.IsLabel knows,
+// or the fallback "credential" that markerProjectField writes when the refusal
+// names none, is Ghost's. Text that merely starts and ends like one matches no
 // session, and wherever it is still printed it is neutralised and capped like
 // any other project.
 func TestAForgedPlaceholderIsNotGhostsOwn(t *testing.T) {
