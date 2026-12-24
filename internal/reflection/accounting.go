@@ -46,7 +46,10 @@ type AccountDrop struct {
 	Guarded   bool
 }
 
-const deletedNoCarrier = "no surviving output carries this row"
+const (
+	deletedNoCarrier = "no surviving output carries this row"
+	deletedDuplicate = "an identical row is reused in its place"
+)
 
 // AccountDeleted is one input row an apply removes, and why.
 type AccountDeleted struct {
@@ -318,7 +321,11 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 			}
 			continue
 		}
-		acc.Deleted = append(acc.Deleted, AccountDeleted{ID: row.ID, Reason: deletedNoCarrier})
+		reason := deletedNoCarrier
+		if present[row.Content] {
+			reason = deletedDuplicate
+		}
+		acc.Deleted = append(acc.Deleted, AccountDeleted{ID: row.ID, Reason: reason})
 	}
 	return acc
 }
