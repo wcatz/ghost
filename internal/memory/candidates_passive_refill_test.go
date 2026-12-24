@@ -48,12 +48,12 @@ func TestCandidatesPassiveRefillsTheWindowAfterANearDuplicateDrop(t *testing.T) 
 	pol := SlicePolicy{
 		Bucket:             GlobalProjectID,
 		Order:              OrderPinnedImportanceUpdated,
-		OverFetch:          16,
-		ItemCap:            8,
+		OverFetch:          SessionGlobalOverFetch,
+		ItemCap:            SessionGlobalCap,
 		TwoPass:            true,
-		BehaviorFloor:      6,
+		BehaviorFloor:      SessionGlobalRuleReserve,
 		BehaviorCategories: []string{"gotcha", "convention", "preference"},
-		DemotionThreshold:  0.85,
+		DemotionThreshold:  SessionGlobalDemotionThreshold,
 		DropDemotedLosers:  true,
 	}
 	set, err := st.Candidates(ctx, passiveRequest("proj", pol))
@@ -149,12 +149,12 @@ func TestCandidatesPassiveDoesNotRefillWhenTheWindowFillsTheSection(t *testing.T
 	pol := SlicePolicy{
 		Bucket:             GlobalProjectID,
 		Order:              OrderPinnedImportanceUpdated,
-		OverFetch:          16,
-		ItemCap:            8,
+		OverFetch:          SessionGlobalOverFetch,
+		ItemCap:            SessionGlobalCap,
 		TwoPass:            true,
-		BehaviorFloor:      6,
+		BehaviorFloor:      SessionGlobalRuleReserve,
 		BehaviorCategories: []string{"gotcha", "convention", "preference"},
-		DemotionThreshold:  0.85,
+		DemotionThreshold:  SessionGlobalDemotionThreshold,
 		DropDemotedLosers:  true,
 	}
 	resetPassiveKeyScan()
@@ -202,12 +202,12 @@ func TestCandidatesPassiveKeepsADroppedLoserSupersedeMarkerAcrossRefill(t *testi
 			pol := SlicePolicy{
 				Bucket:             GlobalProjectID,
 				Order:              OrderPinnedImportanceUpdated,
-				OverFetch:          16,
+				OverFetch:          SessionGlobalOverFetch,
 				ItemCap:            capN,
 				TwoPass:            true,
-				BehaviorFloor:      6,
+				BehaviorFloor:      SessionGlobalRuleReserve,
 				BehaviorCategories: []string{"gotcha", "convention", "preference"},
-				DemotionThreshold:  0.85,
+				DemotionThreshold:  SessionGlobalDemotionThreshold,
 				DropDemotedLosers:  true,
 			}
 			set, err := st.Candidates(ctx, passiveRequest("proj", pol))
@@ -255,12 +255,12 @@ func TestCandidatesPassiveBoundsRefillOnAClusterBeyondTheLimit(t *testing.T) {
 	pol := SlicePolicy{
 		Bucket:             GlobalProjectID,
 		Order:              OrderPinnedImportanceUpdated,
-		OverFetch:          16,
-		ItemCap:            8,
+		OverFetch:          SessionGlobalOverFetch,
+		ItemCap:            SessionGlobalCap,
 		TwoPass:            true,
-		BehaviorFloor:      6,
+		BehaviorFloor:      SessionGlobalRuleReserve,
 		BehaviorCategories: []string{"gotcha", "convention", "preference"},
-		DemotionThreshold:  0.85,
+		DemotionThreshold:  SessionGlobalDemotionThreshold,
 		DropDemotedLosers:  true,
 	}
 	resetPassiveKeyScan()

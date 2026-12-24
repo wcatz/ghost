@@ -59,17 +59,17 @@ func TestPassiveGlobalWindowRefillsAfterANearDuplicateDrop(t *testing.T) {
 	req.Now = time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	req.Budget.Slices = []Slice{{
 		Bucket:             memory.GlobalProjectID,
-		MaxItems:           8,
-		OverFetch:          16,
+		MaxItems:           memory.SessionGlobalCap,
+		OverFetch:          memory.SessionGlobalOverFetch,
 		Order:              memory.OrderPinnedImportanceUpdated,
 		TwoPass:            true,
-		BehaviorFloor:      6,
+		BehaviorFloor:      memory.SessionGlobalRuleReserve,
 		BehaviorCategories: []string{"gotcha", "convention", "preference"},
-		DemotionThreshold:  0.85,
+		DemotionThreshold:  memory.SessionGlobalDemotionThreshold,
 		DropDemotedLosers:  true,
 	}}
 	res := run(t, s, req)
-	shown := make([]string, 0, 8)
+	shown := make([]string, 0, memory.SessionGlobalCap)
 	losers := map[string]bool{}
 	for i := 1; i < 16; i++ {
 		losers[fmt.Sprintf("clu%02d", i)] = true
@@ -83,12 +83,12 @@ func TestPassiveGlobalWindowRefillsAfterANearDuplicateDrop(t *testing.T) {
 		}
 		shown = append(shown, it.ID)
 	}
-	if len(shown) != 8 {
-		t.Fatalf("global rows shown = %d, want 8 after window refill: %v", len(shown), shown)
+	if len(shown) != memory.SessionGlobalCap {
+		t.Fatalf("global rows shown = %d, want %d after window refill: %v", len(shown), memory.SessionGlobalCap, shown)
 	}
 	tally := CountsFor(res.Trace, memory.GlobalProjectID, len(shown))
-	if tally.Shown != 8 || tally.Deduped != 15 {
-		t.Errorf("global tally = %+v, want shown 8 deduped 15", tally)
+	if tally.Shown != memory.SessionGlobalCap || tally.Deduped != 15 {
+		t.Errorf("global tally = %+v, want shown %d deduped 15", tally, memory.SessionGlobalCap)
 	}
 }
 
@@ -134,13 +134,13 @@ func TestPassiveGlobalSectionIsUnchangedByADuplicateThatNeverRenders(t *testing.
 		req.Now = time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 		req.Budget.Slices = []Slice{{
 			Bucket:             memory.GlobalProjectID,
-			MaxItems:           8,
-			OverFetch:          16,
+			MaxItems:           memory.SessionGlobalCap,
+			OverFetch:          memory.SessionGlobalOverFetch,
 			Order:              memory.OrderPinnedImportanceUpdated,
 			TwoPass:            true,
-			BehaviorFloor:      6,
+			BehaviorFloor:      memory.SessionGlobalRuleReserve,
 			BehaviorCategories: []string{"gotcha", "convention", "preference"},
-			DemotionThreshold:  0.85,
+			DemotionThreshold:  memory.SessionGlobalDemotionThreshold,
 			DropDemotedLosers:  true,
 		}}
 		var ids []string
@@ -150,7 +150,7 @@ func TestPassiveGlobalSectionIsUnchangedByADuplicateThatNeverRenders(t *testing.
 		return ids
 	}
 	plain, linked := render(false), render(true)
-	if len(plain) != 8 || !slices.Equal(plain, linked) {
+	if len(plain) != memory.SessionGlobalCap || !slices.Equal(plain, linked) {
 		t.Errorf("rendered ids changed with one unrelated duplicate link:\n without %v\n with    %v", plain, linked)
 	}
 }

@@ -14,9 +14,9 @@ func passiveRefillPolicy() SlicePolicy {
 		OverFetch:          SessionGlobalOverFetch,
 		ItemCap:            SessionGlobalCap,
 		TwoPass:            true,
-		BehaviorFloor:      6,
+		BehaviorFloor:      SessionGlobalRuleReserve,
 		BehaviorCategories: []string{"gotcha", "convention", "preference"},
-		DemotionThreshold:  0.85,
+		DemotionThreshold:  SessionGlobalDemotionThreshold,
 		DropDemotedLosers:  true,
 	}
 }

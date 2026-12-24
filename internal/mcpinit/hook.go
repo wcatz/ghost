@@ -858,7 +858,7 @@ func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[s
 
 const globalsCap = memory.SessionGlobalCap
 
-const globalsDemotionThreshold = 0.85
+const globalsDemotionThreshold = memory.SessionGlobalDemotionThreshold
 
 const sessionMemoriesCap = memory.SessionProjectCap
 

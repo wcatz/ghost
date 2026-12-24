@@ -53,9 +53,9 @@ func validityMatchesSQLFor(prefix string) string {
 const maxPassiveOverFetch = 200
 
 // maxPassiveRefillExtra bounds how many extra base rows a bucket may read in
-// one refill after a near-duplicate drop. A cluster ranked first leaves the
-// section cap filled only up to OverFetch+maxPassiveRefillExtra-ItemCap+1 rows;
-// a larger one gets fewer rows than the cap.
+// one refill after a near-duplicate drop. A cluster ranked first still lets the
+// section fill its cap only while it has at most
+// OverFetch+maxPassiveRefillExtra-ItemCap+1 rows.
 const maxPassiveRefillExtra = maxPassiveOverFetch
 
 func validatePassivePolicies(policies []SlicePolicy) error {
