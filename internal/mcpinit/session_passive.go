@@ -109,7 +109,7 @@ func sessionPassiveBudget(cfg *config.Config, projectID string) assemble.Budget 
 
 	slices := make([]assemble.Slice, 0, 2)
 
-	if projectID != "" {
+	if projectID != "" && projectID != memory.GlobalProjectID {
 		floor := sessionProjectFloor(inj.BehaviorFloor)
 		slices = append(slices, assemble.Slice{
 			Bucket: projectID, MaxItems: sessionMemoriesCap,
@@ -258,15 +258,17 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	}
 	tallyFor := func(trace *assemble.Trace, nProject, nGlobals int) sessionTally {
 		t := sessionTally{
-			project: assemble.CountsFor(trace, projectID, nProject),
 			globals: assemble.CountsFor(trace, memory.GlobalProjectID, nGlobals),
 		}
+		if projectID != "" && projectID != memory.GlobalProjectID {
+			t.project = assemble.CountsFor(trace, projectID, nProject)
+		}
 		for _, sl := range budget.Slices {
-			switch sl.Bucket {
-			case projectID:
-				t.project = foldBucket(t.project, counts, sl.Bucket, sl.OverFetch+windowExtra(trace, sl.Bucket))
-			case memory.GlobalProjectID:
+			switch {
+			case sl.Bucket == memory.GlobalProjectID:
 				t.globals = foldBucket(t.globals, counts, sl.Bucket, sl.OverFetch+windowExtra(trace, sl.Bucket))
+			case projectID != "" && projectID != memory.GlobalProjectID && sl.Bucket == projectID:
+				t.project = foldBucket(t.project, counts, sl.Bucket, sl.OverFetch+windowExtra(trace, sl.Bucket))
 			}
 		}
 		return t

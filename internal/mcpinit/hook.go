@@ -635,6 +635,12 @@ func SessionBlockAt(dbPath, cwd string, cfg *config.Config, now time.Time) strin
 	return formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally, cwd)
 }
 
+// historyUnreadableSentence is what a historical block says when the history
+// read it depends on failed.
+func historyUnreadableSentence(err error) string {
+	return "This store's recorded history could not be read, so nothing below is a reading of that instant: " + err.Error()
+}
+
 func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 
 	dataDir, err := config.DataDir()
@@ -664,13 +670,13 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 	)
 	scope := config.LoadForHook().Injection.SessionScope
 
-	if projectID != "" {
+	if projectID != "" && projectID != memory.GlobalProjectID {
 		set, err := store.MemoriesAsOf(context.Background(), projectID, asOf)
 		switch {
 		case err != nil:
 
 			slog.Debug("historical session context: read failed", "error", err)
-			readErr = "This store's recorded history could not be read, so nothing below is a reading of that instant: " + err.Error()
+			readErr = historyUnreadableSentence(err)
 		default:
 			var w int
 			projectItems, w, projectRankedOut = historicalSessionItems(set.Live(), projectID, scope, sessionMemoriesCap, asOf)
@@ -679,15 +685,25 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 		}
 	}
 
-	if gset, err := memory.ReadMemoriesAsOf(context.Background(), db, memory.GlobalOnly, memory.GlobalProjectID, asOf); err == nil {
+	gset, err := memory.ReadMemoriesAsOf(context.Background(), db, memory.GlobalOnly, memory.GlobalProjectID, asOf)
+	switch {
+	case err != nil:
+		slog.Debug("historical session context: global read failed", "error", err)
+		// A session routed to the global bucket makes no other history read, so
+		// this failure is the only thing that can explain the empty block.
+		if projectID == memory.GlobalProjectID {
+			readErr = historyUnreadableSentence(err)
+		}
+	default:
 		var w int
 
 		globalItems, w, globalsRankedOut = historicalSessionItems(gset.Live(), memory.GlobalProjectID, scope, globalsCap, asOf)
 		withheldAtT += w
-		if projectID == "" {
+		if projectID == "" || projectID == memory.GlobalProjectID {
 			// A project-scoped read already includes _global rows in its
 			// Unknown count; this separate global read is the only gap
-			// report when no project resolves.
+			// report when no project resolves or the session resolved to
+			// the global bucket itself.
 			gapNote = gset.UnknownNote()
 		}
 	}
