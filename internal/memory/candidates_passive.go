@@ -1023,8 +1023,11 @@ func (s *Store) passiveDemote(ctx context.Context, rows []passiveRow, observed [
 		s.mu.RUnlock()
 	}
 	pairs, err := nearDuplicatePenaltyRows(ctx, s.queryDB(), ids, nearDupProtected, threshold)
-	// A protected row is never REMOVED as a near-duplicate. The verdict already
-	if err == nil && len(pairs) > 0 && pol.DropDemotedLosers {
+	// A protected row is never a near-duplicate loser: not removed from a drop
+	// bucket, and not demoted in a reorder-only one. nearDuplicatePenaltyRows
+	// already flips a pair with one protected side, so this also drops a pair
+	// whose two sides are protected, leaving both in rank order.
+	if err == nil && len(pairs) > 0 {
 		removable := make([]demotionPairs, 0, len(pairs))
 		for _, pr := range pairs {
 			if nearDupProtected[pr.loser] {
