@@ -567,13 +567,12 @@ func boundedHandoff(handoff string, max int) string {
 		if len(handoff) < max {
 			return handoff + "\n"
 		}
-		return memory.TruncateUTF8(handoff, max-1) + "\n"
 	}
 	cut := memory.TruncateUTF8(handoff, max)
 	if strings.HasSuffix(cut, "\n") {
 		return cut
 	}
-	if i := strings.LastIndex(cut, "\n"); i >= 0 {
+	if i := strings.LastIndex(cut, "\n"); i > 0 {
 		return cut[:i+1]
 	}
 	return memory.TruncateUTF8(cut, max-1) + "\n"
