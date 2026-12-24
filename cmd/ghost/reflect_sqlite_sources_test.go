@@ -105,6 +105,53 @@ func TestReflectSQLiteMergeKeepsTheAbsorbedDecisionCompanion(t *testing.T) {
 	}
 }
 
+// A cluster mixing scoped and unscoped rows has no single scope to inherit, so
+// the replace refuses the merge and every member stays live with its scope.
+func TestReflectSQLiteMergeKeepsRowsWithDisagreeingScopes(t *testing.T) {
+	store, ctx := newReflectStore(t, "proj")
+
+	const (
+		unscopedID = "CAFE0000000000000000000000000020"
+		scopedID   = "CAFE0000000000000000000000000021"
+	)
+	importRow := func(id, content string, scope map[string]string) {
+		t.Helper()
+		if _, _, _, err := store.ImportMemory(ctx, memory.PortableMemory{
+			ID: id, ProjectID: "proj", Category: "fact", Content: content,
+			Source: "mcp", CreatedAt: "2026-01-01 00:00:00",
+			UpdatedAt: "2026-01-01 00:00:00", Scope: scope,
+			Retention: memory.RetentionProject,
+		}, memory.ImportOptions{Apply: true, TrustProvenance: true}); err != nil {
+			t.Fatalf("ImportMemory(%s): %v", id, err)
+		}
+	}
+	importRow(unscopedID, "the relay listens on port 2222 in staging", nil)
+	importRow(scopedID, "the relay listens on port 2222 in the staging environment",
+		map[string]string{"environment": "staging"})
+
+	result, rows := runSQLiteRound(t, store, "proj")
+	if len(result.Merges) != 1 {
+		t.Fatalf("SQLite tier recorded %d merges, want the pair clustered: %+v", len(result.Merges), result.Merges)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("got %d surviving rows, want both cluster members kept: %+v", len(rows), rows)
+	}
+	byID := make(map[string]memory.Memory, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	if row, ok := byID[unscopedID]; !ok {
+		t.Errorf("unscoped row %s was removed", unscopedID)
+	} else if len(row.Scope) != 0 {
+		t.Errorf("unscoped row scope = %v, want empty", row.Scope)
+	}
+	if row, ok := byID[scopedID]; !ok {
+		t.Errorf("scoped row %s was removed", scopedID)
+	} else if len(row.Scope) != 1 || row.Scope["environment"] != "staging" {
+		t.Errorf("scoped row scope = %v, want environment=staging", row.Scope)
+	}
+}
+
 // Two absorbed rows in one cluster contribute their separate claims and both
 // delete-history successor pointers to the reused survivor.
 func TestReflectSQLiteMergeInheritsTwoAbsorbedSources(t *testing.T) {

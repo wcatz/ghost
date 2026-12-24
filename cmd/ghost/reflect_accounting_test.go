@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -400,53 +399,6 @@ func (r storeRoundResult) splitBySurvival() (deleted, passed []string) {
 		deleted = append(deleted, f.id)
 	}
 	return deleted, passed
-}
-
-// deletedLinesQuoted are the ids on the section's Deleted lines, and reading them
-// is a check assertAccountsFor cannot make: that helper asks whether the quoted
-// ids are a subset of the accounted set with the right counts, and an id that
-// belongs in one bucket but is printed in another of the SAME SIZE passes it. A
-// claim pass that picked the wrong row of an identical pair prints exactly that —
-// the right count and the wrong ids.
-func deletedLinesQuoted(section string) []string {
-	var ids []string
-	inBlock := false
-	for _, line := range strings.Split(section, "\n") {
-		if strings.HasPrefix(line, "Deleted (") {
-			inBlock = true
-			continue
-		}
-		if !inBlock {
-			continue
-		}
-		if !strings.HasPrefix(line, "  ") {
-			break
-		}
-		ids = append(ids, storedIDsQuoted(line)...)
-	}
-	return ids
-}
-
-// assertDeletedLinesAreTheRemovedRows is the invariant every store-backed test
-// shares: the ids on the Deleted lines are the ids the store stopped holding, no
-// more and no fewer. The section's own arithmetic cannot catch a wrong row of an
-// identical pair, and the store is the only thing that knows which one it was.
-func assertDeletedLinesAreTheRemovedRows(t *testing.T, section string, removed []string) {
-	t.Helper()
-	quoted := deletedLinesQuoted(section)
-	if len(quoted) != len(removed) {
-		t.Fatalf("the section's Deleted lines name %v, want the %d row(s) the store removed (%v):\n%s",
-			quoted, len(removed), removed, section)
-	}
-	got := append([]string(nil), quoted...)
-	want := append([]string(nil), removed...)
-	sort.Strings(got)
-	sort.Strings(want)
-	for i := range got {
-		if got[i] != want[i] {
-			t.Errorf("the section names %s as deleted where the store removed %s:\n%s", got[i], want[i], section)
-		}
-	}
 }
 
 // byte-identical inputs, no operation naming either of them, one emission
