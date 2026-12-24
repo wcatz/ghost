@@ -955,23 +955,23 @@ func runBudget(p *pipeline) {
 // or nil when the caps change nothing and hold no note; moved reports that the
 // caps changed the selection.
 //
-// A category cap never drops a newer note that a row the block carries names as
-// its replacement, whether by a live supersede link (SupersededBy) or by the
-// lexical guess (MaybeReplacedBy): dropping it would show the older row with no
-// marker. A link may cross categories and the older row may be of any kind.
-// Which rows are carried is only known after a walk, so the walk repeats until
-// no such replacement is left out. held only grows, so it ends.
+// A category cap never leaves a carried row without a newer note to mark it
+// replaced, by a live supersede link (SupersededBy) or, for a row with none, by
+// the lexical guess (MaybeReplacedBy): where no such note is carried, one is
+// held past the cap. A link may cross categories and the older row may be of any
+// kind. Which rows are carried is only known after a walk, so the walk repeats
+// until there is nothing left to hold. held only grows, so it ends.
 //
-// A hold lasts only while a carried row names the note, directly or through
-// other held notes. A later walk can push that row past the item or byte bound;
+// A hold lasts only while a carried row needs the note to stay marked, directly
+// or through other held notes. A later walk can push that row past the item or byte bound;
 // the rows that caused the hold are then banned and the walk starts again. A
 // capExempt row is never banned, so its note is released instead: it is not
 // held again and the cap applies to it.
 //
 // Exempting a replacement from the cap does not give it an item or byte slot, and
 // a cap also lets in rows that ranked past those bounds. So a row is banned when
-// it would be carried without a note it names and either the bounds alone would
-// not have carried the row, or they would have carried the note. banned
+// it would be carried without a note to mark it and either the bounds alone would
+// not have carried the row, or they would have carried such a note. banned
 // and released only grow, and each new set of them starts held over, so the walk
 // ends.
 func (p *pipeline) sliceBudget(rows []memory.Candidate, items []Item) (keepRow, uncappedKeep []bool, moved bool, overItemRows, overByteRows int) {
@@ -1081,26 +1081,41 @@ func (p *pipeline) carriedIDs(rows []memory.Candidate, keepRow []bool) map[strin
 // replacements of pinned rows that are not keep-forever.
 func capExempt(c memory.Candidate) bool { return c.Pinned || c.SupersederReserved }
 
-func replacementsOf(c memory.Candidate) []string {
-	return slices.Concat(c.SupersededBy, c.MaybeReplacedBy)
+// markersOf is the replacements of c, any one of which keeps it marked: its live
+// superseders, or, where it has none, the lexical guesses.
+func markersOf(c memory.Candidate) []string {
+	if len(c.SupersededBy) > 0 {
+		return c.SupersededBy
+	}
+	return c.MaybeReplacedBy
 }
 
-// banStranded adds to banned every row the walk would carry without a note it
-// names, where the walk without category caps would not have shown it that way.
+// unmarked reports that c names a replacement and present carries none that
+// keeps it marked.
+func unmarked(c memory.Candidate, present map[string]bool) bool {
+	ids := markersOf(c)
+	return len(ids) > 0 && !slices.ContainsFunc(ids, func(id string) bool { return present[id] })
+}
+
+// fewestMarkers puts the rows with the fewest choices of replacement first, so a
+// row with one choice picks before a row that could share it.
+func fewestMarkers(rows []memory.Candidate) {
+	slices.SortStableFunc(rows, func(a, b memory.Candidate) int { return len(markersOf(a)) - len(markersOf(b)) })
+}
+
+// banStranded adds to banned every row the walk would carry without a note to
+// mark it, where the walk without category caps would not have shown it that way.
 // A capExempt row keeps its slot.
 func (p *pipeline) banStranded(rows []memory.Candidate, keepRow []bool, base, banned map[string]bool) bool {
 	carried := p.carriedIDs(rows, keepRow)
 	grew := false
 	for _, c := range rows {
-		if !carried[c.ID] || capExempt(c) {
+		if !carried[c.ID] || capExempt(c) || !unmarked(c, carried) {
 			continue
 		}
-		for _, id := range replacementsOf(c) {
-			if !carried[id] && (!base[c.ID] || base[id]) {
-				banned[c.ID] = true
-				grew = true
-				break
-			}
+		if !base[c.ID] || slices.ContainsFunc(markersOf(c), func(id string) bool { return base[id] }) {
+			banned[c.ID] = true
+			grew = true
 		}
 	}
 	return grew
@@ -1156,27 +1171,40 @@ func (p *pipeline) sliceWalk(rows []memory.Candidate, items []Item, held, banned
 }
 
 // unnamedHeld is the carried notes that are past a cap only by a hold and that
-// no carried row names, directly or through other held notes.
+// no carried row needs, directly or through other held notes, to stay marked. A
+// row with a replacement carried without a hold needs none; any other row needs
+// the best ranked of its held ones.
 func unnamedHeld(rows []memory.Candidate, carried, held map[string]bool) map[string]bool {
 	onHold := func(c memory.Candidate) bool { return held[c.ID] && !capExempt(c) }
 	byID := map[string]memory.Candidate{}
+	rank := map[string]int{}
 	var queue []memory.Candidate
-	for _, c := range rows {
+	for i, c := range rows {
 		if !carried[c.ID] {
 			continue
 		}
-		byID[c.ID] = c
+		byID[c.ID], rank[c.ID] = c, i
 		if !onHold(c) {
 			queue = append(queue, c)
 		}
 	}
+	fewestMarkers(queue)
 	named := map[string]bool{}
 	for ; len(queue) > 0; queue = queue[1:] {
-		for _, id := range replacementsOf(queue[0]) {
-			if c, ok := byID[id]; ok && onHold(c) && !named[id] {
-				named[id] = true
-				queue = append(queue, c)
+		pick, marked := "", false
+		for _, id := range markersOf(queue[0]) {
+			c, ok := byID[id]
+			switch {
+			case !ok:
+			case !onHold(c) || named[id]:
+				marked = true
+			case pick == "" || rank[id] < rank[pick]:
+				pick = id
 			}
+		}
+		if !marked && pick != "" {
+			named[pick] = true
+			queue = append(queue, byID[pick])
 		}
 	}
 	out := map[string]bool{}
@@ -1190,9 +1218,10 @@ func unnamedHeld(rows []memory.Candidate, carried, held map[string]bool) map[str
 
 // dropUnnamedHolds undoes the holds no carried row accounts for and reports
 // whether there were any. It bans the rows that caused them; where a cause is
-// capExempt, or nothing is left to ban, it releases the note.
+// capExempt or is still carried, or nothing is left to ban, it releases the note.
 func (p *pipeline) dropUnnamedHolds(rows []memory.Candidate, keepRow []bool, held map[string]bool, causes map[string][]memory.Candidate, banned, released map[string]bool) bool {
-	unnamed := unnamedHeld(rows, p.carriedIDs(rows, keepRow), held)
+	carried := p.carriedIDs(rows, keepRow)
+	unnamed := unnamedHeld(rows, carried, held)
 	for i, c := range rows {
 		if _, capped := nonBehaviorCategoryCap(p.sliceFor(p.capBucket(i)), c.Category); !capped {
 			delete(unnamed, c.ID)
@@ -1202,7 +1231,7 @@ func (p *pipeline) dropUnnamedHolds(rows []memory.Candidate, keepRow []bool, hel
 	for id := range unnamed {
 		for _, cause := range causes[id] {
 			switch {
-			case capExempt(cause):
+			case capExempt(cause), carried[cause.ID] && !held[cause.ID]:
 				released[id] = true
 				grew = true
 			case !held[cause.ID] && !banned[cause.ID]:
@@ -1217,27 +1246,43 @@ func (p *pipeline) dropUnnamedHolds(rows []memory.Candidate, keepRow []bool, hel
 	return len(unnamed) > 0
 }
 
-// holdReplacements adds to held every replacement a kept row names that is not
-// kept, unless it is released, records the kept rows that named it, and reports
-// whether it added any. A held row that the next walk keeps has its own
-// replacements held in turn.
+// holdReplacements gives every kept row that no kept replacement marks one held
+// note, the best ranked that is not held or released yet, records the rows each
+// note was held for, and reports whether it added any. A held note the next walk
+// still cuts leaves its row to the next best; one it keeps has its own
+// replacement held in turn.
 func holdReplacements(rows []memory.Candidate, keepRow []bool, held, released map[string]bool, causes map[string][]memory.Candidate) bool {
 	kept := map[string]bool{}
+	rank := map[string]int{}
 	for i, c := range rows {
+		rank[c.ID] = i
 		if keepRow[i] {
 			kept[c.ID] = true
 		}
 	}
-	added := map[string]bool{}
+	var lacking []memory.Candidate
 	for i, c := range rows {
-		if !keepRow[i] {
+		if keepRow[i] && unmarked(c, kept) {
+			lacking = append(lacking, c)
+		}
+	}
+	fewestMarkers(lacking)
+	added := map[string]bool{}
+	for _, c := range lacking {
+		ids := markersOf(c)
+		if j := slices.IndexFunc(ids, func(id string) bool { return added[id] }); j >= 0 {
+			causes[ids[j]] = append(causes[ids[j]], c)
 			continue
 		}
-		for _, id := range replacementsOf(c) {
-			if !kept[id] && !released[id] && (!held[id] || added[id]) {
-				held[id], added[id] = true, true
-				causes[id] = append(causes[id], c)
+		pick := ""
+		for _, id := range ids {
+			if at, ok := rank[id]; ok && !held[id] && !released[id] && (pick == "" || at < rank[pick]) {
+				pick = id
 			}
+		}
+		if pick != "" {
+			held[pick], added[pick] = true, true
+			causes[pick] = append(causes[pick], c)
 		}
 	}
 	return len(added) > 0

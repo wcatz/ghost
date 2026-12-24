@@ -776,3 +776,98 @@ func TestRunCategoryCapByteCutTakesCapOnlyRowWithoutCascade(t *testing.T) {
 		})
 	}
 }
+
+// Any one carried replacement keeps a row marked, so a cap holds no more of
+// them than that. A guessed replacement does not stand in for a supersede link.
+func TestRunCategoryCapHoldsOnlyTheReplacementNeeded(t *testing.T) {
+	type link struct{ superseded, maybe []string }
+	for name, tc := range map[string]struct {
+		ids      []string
+		links    map[string]link
+		maxItems int
+		maxBytes int
+		want     []string
+	}{
+		"superseder already carried": {
+			ids:   []string{"f1", "old", "f2"},
+			links: map[string]link{"old": {superseded: []string{"f1", "f2"}}},
+			want:  []string{"f1", "old"},
+		},
+		"maybe replacement already carried": {
+			ids:   []string{"f1", "old", "f2"},
+			links: map[string]link{"old": {maybe: []string{"f1", "f2"}}},
+			want:  []string{"f1", "old"},
+		},
+		"none carried holds the best ranked": {
+			ids:   []string{"f0", "old", "f1", "f2"},
+			links: map[string]link{"old": {superseded: []string{"f2", "f1"}}},
+			want:  []string{"f0", "old", "f1"},
+		},
+		"one note serves two rows": {
+			ids: []string{"f0", "old", "older", "f1", "f2"},
+			links: map[string]link{
+				"old":   {superseded: []string{"f1", "f2"}},
+				"older": {superseded: []string{"f2"}},
+			},
+			want: []string{"f0", "old", "older", "f2"},
+		},
+		"guess carried, superseder missing": {
+			ids:   []string{"f1", "old", "f2"},
+			links: map[string]link{"old": {superseded: []string{"f2"}, maybe: []string{"f1"}}},
+			want:  []string{"f1", "old", "f2"},
+		},
+		"superseder carried, guess missing": {
+			ids:   []string{"f1", "old", "f2"},
+			links: map[string]link{"old": {superseded: []string{"f1"}, maybe: []string{"f2"}}},
+			want:  []string{"f1", "old"},
+		},
+		"other referrer pushed off by the item bound": {
+			ids: []string{"f1", "f2", "old", "other"},
+			links: map[string]link{
+				"old":   {superseded: []string{"f1", "f2"}},
+				"other": {superseded: []string{"f2"}},
+			},
+			maxItems: 3,
+			want:     []string{"f1", "old"},
+		},
+		"other referrer cut by the byte fit": {
+			ids: []string{"f1", "old", "f2", "other"},
+			links: map[string]link{
+				"old":   {superseded: []string{"f1", "f2"}},
+				"other": {superseded: []string{"f2"}},
+			},
+			maxBytes: 3,
+			want:     []string{"f1", "old"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rows := make([]memory.Candidate, 0, len(tc.ids))
+			for i, id := range tc.ids {
+				category := "gotcha"
+				if id[0] == 'f' {
+					category = "fact"
+				}
+				c := candidate(id, "proj", category, "database configuration "+id, 0.95-float64(i)*0.05)
+				c.Retention = memory.RetentionPersistent
+				c.SupersededBy, c.MaybeReplacedBy = tc.links[id].superseded, tc.links[id].maybe
+				rows = append(rows, c)
+			}
+			req := categoryCapPassiveRequest()
+			if tc.maxItems > 0 {
+				req.Budget.Slices[0].MaxItems = tc.maxItems
+			}
+			if tc.maxBytes > 0 {
+				req.Budget.MaxBytes = tc.maxBytes
+				req.Budget.Measure = func(items []Item, _ *Trace) int { return len(items) }
+			}
+
+			res := run(t, &fakeRetriever{set: passiveSet(rows...)}, req)
+			got, want := itemIDs(res.Items), slices.Clone(tc.want)
+			slices.Sort(got)
+			slices.Sort(want)
+			if !eq(got, want) {
+				t.Errorf("items = %v, want %v in any order", got, want)
+			}
+		})
+	}
+}

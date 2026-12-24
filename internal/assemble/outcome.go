@@ -659,8 +659,8 @@ func (p *pipeline) filterCaveat(reason string) string {
 	return "\n\n" + caveat
 }
 
-// stranded is the position of the lowest row that names, as its replacement, a
-// note the block does not carry, or -1. It applies only when the category caps
+// stranded is the position of the lowest row that names a replacement while the
+// block carries none that keeps it marked, or -1. It applies only when the category caps
 // changed the selection or held a note past a cap. A row stays where
 // uncappedShows, the block fitted without caps, carries it and not the note:
 // the caps are not what left it unmarked. An exempt row keeps its slot.
@@ -674,16 +674,12 @@ func (p *pipeline) stranded(uncappedShows func() map[string]bool) int {
 	}
 	for i := len(p.rows) - 1; i >= 0; i-- {
 		c := p.rows[i]
-		if capExempt(c) {
+		if capExempt(c) || !unmarked(c, present) {
 			continue
 		}
-		for _, id := range replacementsOf(c) {
-			if present[id] {
-				continue
-			}
-			if shown := uncappedShows(); !shown[c.ID] || shown[id] {
-				return i
-			}
+		shown := uncappedShows()
+		if !shown[c.ID] || slices.ContainsFunc(markersOf(c), func(id string) bool { return shown[id] }) {
+			return i
 		}
 	}
 	return -1
