@@ -1,10 +1,12 @@
 package assemble
 
 import (
+	"context"
 	"math/rand/v2"
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/wcatz/ghost/internal/memory"
 )
@@ -935,6 +937,55 @@ func TestRunCategoryCapByteFitKeepsTopRule(t *testing.T) {
 	res := run(t, &fakeRetriever{set: passiveSet(rows...)}, req)
 	if got := itemIDs(res.Items); !eq(got, []string{"r0"}) {
 		t.Errorf("items = %v, want [r0]", got)
+	}
+	// The answer is the block without caps, and carries its whole trace.
+	var got []string
+	for _, s := range res.Trace.Stages {
+		got = append(got, s.Stage)
+	}
+	var want []string
+	for _, st := range stages {
+		want = append(want, st.name)
+	}
+	want = append(want, stageResponseFit)
+	if !eq(got, want) {
+		t.Errorf("trace stages = %v, want %v", got, want)
+	}
+}
+
+// A row in a bucket with no slice is bounded by nothing, so it is never banned
+// for losing its note to the caps: Run returns, with the row still marked.
+func TestRunCategoryCapReturnsForUnslicedRowLosingItsNote(t *testing.T) {
+	rows := []memory.Candidate{
+		candidate("f1", "proj", "fact", "aaaaaaaaaa", 0.95),
+		candidate("f2", "proj", "fact", "bbbbbbbbbb", 0.9),
+		candidate("g", "proj", "gotcha", "ccccccccccccccc", 0.85),
+		candidate("n", "proj", "fact", "ddddd", 0.8),
+		candidate("old", "other", "fact", "eeeee", 0.75),
+	}
+	rows[4].SupersededBy = []string{"n"}
+	req := categoryCapPassiveRequest()
+	req.Budget.Slices[0].MaxBytes = 25
+
+	type answer struct {
+		res Result
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		res, err := Run(context.Background(), &fakeRetriever{set: passiveSet(rows...)}, req)
+		done <- answer{res, err}
+	}()
+	select {
+	case a := <-done:
+		if a.err != nil {
+			t.Fatalf("Run: %v", a.err)
+		}
+		if got := itemIDs(a.res.Items); !eq(got, []string{"f1", "f2", "n", "old"}) {
+			t.Errorf("items = %v, want [f1 f2 n old]", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return")
 	}
 }
 

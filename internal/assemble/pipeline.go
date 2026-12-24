@@ -1096,12 +1096,13 @@ func fewestMarkers(rows []memory.Candidate) {
 
 // banStranded adds to banned every row the walk would carry without a note to
 // mark it, where the walk without category caps would not have shown it that way.
-// A capExempt row keeps its slot.
+// A capExempt row keeps its slot, and so does a row in a bucket with no slice,
+// which the walk carries whether or not it is banned.
 func (p *pipeline) banStranded(rows []memory.Candidate, keepRow []bool, base, banned map[string]bool) bool {
 	carried := p.carriedIDs(rows, keepRow)
 	grew := false
-	for _, c := range rows {
-		if !carried[c.ID] || capExempt(c) || !unmarked(c, carried) {
+	for i, c := range rows {
+		if !carried[c.ID] || p.sliceFor(p.capBucket(i)) == nil || capExempt(c) || !unmarked(c, carried) {
 			continue
 		}
 		if !base[c.ID] || slices.ContainsFunc(markersOf(c), func(id string) bool { return base[id] }) {
@@ -1301,6 +1302,10 @@ func nonBehaviorCategoryCap(s *Slice, category string) (int, bool) {
 
 func runRender(p *pipeline) {
 	p.trace.record(stageRender, len(p.rows), len(p.items), nil)
+	// The block without caps may be the answer, so its trace records this too.
+	if q := p.uncapped; q != nil {
+		q.trace.record(stageRender, len(q.rows), len(q.items), nil)
+	}
 }
 
 func trim(rows []memory.Candidate, items []Item, keepRow []bool, dropped []string, p *pipeline, reason string) ([]memory.Candidate, []Item, []string) {
