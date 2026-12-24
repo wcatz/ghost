@@ -2699,7 +2699,7 @@ func (s *Server) registerTools() {
 			fmt.Fprintf(&sb, "\n**Pinned rows with open contradictions:** %d — unpin or update the pinned row\n", total)
 			for _, r := range pinned {
 				fmt.Fprintf(&sb, "- **%s** (%s): %s\n  contradicted by **%s**: %s\n",
-					memory.RefusalArg("memory_id", r.ID), shortID(r.ProjectID), assemble.PreviewLine(r.Content, 80),
+					memory.RefusalArg("memory_id", r.ID), healthProjectID(r.ProjectID), assemble.PreviewLine(r.Content, 80),
 					memory.RefusalArg("memory_id", r.ContradictedBy), assemble.PreviewLine(r.ContradictedByContent, 80))
 				if r.AlsoContradictedBy > 0 {
 					fmt.Fprintf(&sb, "  (+%d more contradicting rows)\n", r.AlsoContradictedBy)
@@ -2750,7 +2750,7 @@ func (s *Server) registerTools() {
 					cutStr = "none listed"
 				}
 				fmt.Fprintf(&sb, "- **%s** (%s): %d pinned (cap %d) — lowest-ranked by importance, most at risk of being cut: %s\n",
-					assemble.Label(ov.ProjectID), shortID(ov.ProjectID), ov.Count, ov.Cap, cutStr)
+					healthProjectLabel(ov.ProjectID), healthProjectID(ov.ProjectID), ov.Count, ov.Cap, cutStr)
 			}
 			if more := totalOverflow - len(overflows); more > 0 {
 				fmt.Fprintf(&sb, "  ... and %d more\n", more)
