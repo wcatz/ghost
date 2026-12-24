@@ -2161,7 +2161,7 @@ var intervalColumnRE = regexp.MustCompile(`[+-]\d\.\d{4} \[[+-]\d\.\d{4}, [+-]\d
 // TestCLIMCPInit runs `mcp init` for every client into the sandbox HOME, twice
 // each, so idempotence and the preservation of user content are both checked.
 func TestCLIMCPInit(t *testing.T) {
-	clients := []string{"claude", "opencode", "codex", "goose"}
+	clients := []string{"claude", "opencode", "codex", "goose", "antigravity"}
 
 	for _, client := range clients {
 		t.Run("client/"+client, func(t *testing.T) {
@@ -2316,7 +2316,7 @@ func TestCLIMCPInit(t *testing.T) {
 			"project_id": e2eProject,
 			"content":    "a note so status has a real store to report on",
 		})
-		for _, client := range []string{"claude", "opencode", "codex", "goose"} {
+		for _, client := range []string{"claude", "opencode", "codex", "goose", "antigravity"} {
 			t.Run(client, func(t *testing.T) {
 				// status reads only: it must not bootstrap, create the store or
 				// seed the builtin rows, or the next run's "no Ghost database"
@@ -2376,6 +2376,8 @@ func ghostEntryMarker(client string) string {
 		return "mcp__ghost__ghost_memory_save"
 	case "codex":
 		return "[mcp_servers.ghost]"
+	case "antigravity":
+		return `"ghost":`
 	}
 	return "ghost"
 }
@@ -2401,8 +2403,8 @@ const userContentMarker = "user-owned-content-must-survive"
 func seedUserContent(t *testing.T, s *sandbox, client string) {
 	t.Helper()
 	switch client {
-	case "claude":
-		path := filepath.Join(s.home, ".claude", "settings.json")
+	case "claude", "antigravity":
+		path := clientMarkerPath(t, s, client)
 		doc := decodeJSONObject(t, string(mustReadFile(t, path)))
 		doc[userContentMarker] = "keep-me"
 		writeJSONFile(t, path, doc)
@@ -2438,6 +2440,11 @@ func assertUserContent(t *testing.T, s *sandbox, client string) {
 			t.Fatalf("`mcp init --client %s` dropped the user's own settings.json key", client)
 		}
 		read = string(mustReadFile(t, filepath.Join(s.home, ".claude", "settings.json")))
+	case "antigravity":
+		read = string(mustReadFile(t, clientMarkerPath(t, s, client)))
+		if decodeJSONObject(t, read)[userContentMarker] != "keep-me" {
+			t.Fatalf("`mcp init --client %s` dropped the user's own mcp_config.json key", client)
+		}
 	case "codex":
 		read = string(mustReadFile(t, filepath.Join(s.home, ".codex", "config.toml")))
 		if !strings.Contains(read, "["+userContentMarker+"]") {
@@ -2472,6 +2479,8 @@ func clientMarkerPath(t *testing.T, s *sandbox, client string) string {
 		return filepath.Join(s.home, ".codex", "config.toml")
 	case "goose":
 		return filepath.Join(s.home, ".agents", "plugins", "ghost", "hooks", "hooks.json")
+	case "antigravity":
+		return filepath.Join(s.home, ".gemini", "config", "mcp_config.json")
 	}
 	t.Fatalf("no marker path for client %q", client)
 	return ""

@@ -235,9 +235,9 @@ Usage:
 
 Commands:
   mcp                         Start MCP server on stdio (used by Claude Code)
-  mcp init [--client claude|opencode|codex|goose|all] [--dry-run]  Configure MCP client integration
+  mcp init [--client claude|opencode|codex|goose|antigravity|all] [--dry-run]  Configure MCP client integration
                                                          (auto-detects when --client is omitted)
-  mcp status [--client claude|opencode|codex|goose]                Check MCP client integration health
+  mcp status [--client claude|opencode|codex|goose|antigravity]                Check MCP client integration health
   mcp wiring                    Check client wiring against this binary's embedded sources
   hook <event> [--source <host>]  Lifecycle hook for MCP clients (session-start, stop, session-end, message-submit, edit, pre-tool-use)
   reflect <project> [flags]   Memory consolidation (dry-run by default, --apply to save)

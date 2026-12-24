@@ -23,8 +23,9 @@ for the project and starts the Obsidian mirror when that is configured.
                           empty value means your own too)
   --as-of <RFC3339>       Print the block as the store stood at an instant
   --source <host>         The host the block is for (claude-code, codex, goose,
-                          opencode): rows that repeat the instruction files
-                          that host loads itself are left out
+                          opencode, antigravity): rows that repeat the
+                          instruction files that host loads itself are left
+                          out
 
 This mode takes those three flags and nothing else. Anything else is refused
 with exit 1 before the block is rendered, so a refusal counts no session:
@@ -133,7 +134,7 @@ func contextSource(args []string) (hostevent.Source, error) {
 		switch {
 		case args[i] == "--source":
 			if i+1 >= len(args) {
-				return "", errors.New("--source requires a host (claude-code, codex, goose or opencode)")
+				return "", errors.New("--source requires a host (claude-code, codex, goose, opencode or antigravity)")
 			}
 			raw, seen = args[i+1], true
 			i++
@@ -146,7 +147,7 @@ func contextSource(args []string) (hostevent.Source, error) {
 	}
 	src := hostevent.Source(raw)
 	if _, ok := hostevent.CapabilityFor(src); !ok {
-		return "", fmt.Errorf("--source %s is not a known host (claude-code, codex, goose or opencode)", memory.RefusalArg("source", raw))
+		return "", fmt.Errorf("--source %s is not a known host (claude-code, codex, goose, opencode or antigravity)", memory.RefusalArg("source", raw))
 	}
 	return src, nil
 }
@@ -176,7 +177,7 @@ const hookUsage = `Usage: ghost hook <event> --source <host>
 Lifecycle hook for MCP clients: events session-start, stop, session-end,
 message-submit and edit (claude-code only: a floored memory block beside a user
 message or an edit's result; silent when nothing matches);
-sources claude-code, opencode, codex, goose. Normally called by a client
+sources claude-code, opencode, codex, goose, antigravity. Normally called by a client
 adapter, not by hand. A missing or unknown source fails open with one
 diagnostic line and exit status 0 — re-run ghost mcp init to repair wiring.
 `

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/wcatz/ghost/internal/hostevent"
@@ -26,7 +27,9 @@ const (
 // hostInstructionFiles lists the instruction files the given host loads on its
 // own for a session in cwd, and only those that exist. A host Ghost has no list
 // for gets none, so nothing is withheld for it: withholding a row over a file
-// the host never read would hide that row's only copy.
+// the host never read would hide that row's only copy. Antigravity is not
+// listed here: whether it inlines a file depends on its content, plugin state
+// and budget, so antigravityInstructionTexts decides it (InstructionCover).
 func hostInstructionFiles(src hostevent.Source, cwd, home string) []string {
 	var candidates []string
 	switch src {
@@ -113,6 +116,17 @@ func opencodeWalkStop(cwd, home string) string {
 	}
 }
 
+// sortedGlob is filepath.Glob in a stable order, with a bad pattern matching
+// nothing.
+func sortedGlob(pattern string) []string {
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		return nil
+	}
+	sort.Strings(matches)
+	return matches
+}
+
 func envTrue(name string) bool {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
 	return v != "" && v != "0" && v != "false"
@@ -195,6 +209,11 @@ func hostInstructionCover(src hostevent.Source, cwd string) func(memory.Candidat
 func InstructionCover(src hostevent.Source, dir string) func(content string) bool {
 	home, _ := os.UserHomeDir()
 	var blocks []map[string]bool
+	if src == hostevent.SourceAntigravity {
+		for _, text := range antigravityInstructionTexts(dir, home) {
+			blocks = append(blocks, instructionBlocks(text)...)
+		}
+	}
 	for _, p := range hostInstructionFiles(src, dir, home) {
 		f, err := os.Open(p)
 		if err != nil {

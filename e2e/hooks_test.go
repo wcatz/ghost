@@ -15,6 +15,8 @@ import (
 // where the hosts genuinely differ (goose sends its own field names), and the
 // capability matrix means the same event produces different output per host —
 // so the loop is over the whole set rather than one representative.
+// antigravity is the exception: its hook stdout is always one JSON object, not
+// the text these loops assert on, so it has its own test (antigravity_test.go).
 var hookHosts = []string{"claude-code", "opencode", "codex", "goose"}
 
 // hookEvent is one fixture payload for one host and event.
