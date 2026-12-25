@@ -52,7 +52,9 @@ func projectContextGlobalBudget(limit int) assemble.Budget {
 // through assemble.Run. rendered holds the rows the listing still carries after
 // the response byte cap (its Items, so record() keeps them); decisions holds
 // the rows withheld for validity at the instant, the rows the limit cut and the
-// rows the response cap cut.
+// rows the response cap cut. The cap keeps a sole first row, so a non-empty
+// live set cannot normally arrive here with no rendered rows; if a response-fit
+// cut did empty it, that outcome is all_over_budget rather than all_invalid.
 func (s *Server) recordAsOfProjectContext(ctx context.Context, projectID string, asOf time.Time, inScope int, rendered []memory.AsOfRow, decisions []assemble.Decision) {
 	res := assemble.Result{
 		Items:   make([]assemble.Item, 0, len(rendered)),
@@ -69,6 +71,12 @@ func (s *Server) recordAsOfProjectContext(ctx context.Context, projectID string,
 		res.Reason = assemble.ReasonNoMemories
 		if inScope > 0 {
 			res.Reason = assemble.ReasonAllInvalid
+		}
+		for _, d := range decisions {
+			if d.Stage == assemble.StageResponseFit && d.Reason == assemble.ReasonBudgetDropped {
+				res.Reason = assemble.ReasonAllOverBudget
+				break
+			}
 		}
 	}
 	for _, r := range rendered {

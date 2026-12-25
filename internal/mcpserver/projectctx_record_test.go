@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wcatz/ghost/internal/assemble"
@@ -305,6 +306,32 @@ func TestProjectContextAsOfRecordsSoleOversizedRowAsKept(t *testing.T) {
 	}
 	if len(records) != 1 || len(records[0].Verdicts) != 1 || records[0].Verdicts[0].ID != id || !records[0].Verdicts[0].Kept {
 		t.Fatalf("records = %+v, want one row verdict keeping the sole oversized row %s", records, id)
+	}
+}
+
+func TestRecordAsOfProjectContextReportsAllOverBudgetWhenCapCutEveryRow(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	st, _ := projectRecordStore(t)
+	srv := New(st, recordTestLogger(), "test")
+	const cutID = "cutbycap"
+	srv.recordAsOfProjectContext(t.Context(), "vproj", time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC), 1, nil,
+		[]assemble.Decision{{
+			ID: cutID, ProjectID: "vproj", Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
+		}})
+
+	records, err := st.RetrievalRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("recorded %d rows, want exactly 1. Recorded: %+v", len(records), records)
+	}
+	if records[0].Outcome != string(assemble.OutcomeEmpty) || records[0].Reason != assemble.ReasonAllOverBudget {
+		t.Errorf("outcome/reason = (%q, %q), want (empty, all_over_budget)", records[0].Outcome, records[0].Reason)
+	}
+	if len(records[0].Verdicts) != 1 || records[0].Verdicts[0].ID != cutID || records[0].Verdicts[0].Kept ||
+		records[0].Verdicts[0].Stage != assemble.StageResponseFit || records[0].Verdicts[0].Reason != assemble.ReasonBudgetDropped {
+		t.Errorf("verdicts = %+v, want one response_fit drop for %s", records[0].Verdicts, cutID)
 	}
 }
 
