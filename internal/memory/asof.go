@@ -340,21 +340,37 @@ func qualifyScopeClause(clause, table string) string {
 // sortAsOfRows orders a set the way GetTopMemories orders the current one:
 // composite score descending, then importance, then the newer memory, then id.
 func sortAsOfRows(rows []AsOfRow, t time.Time) {
-	sort.SliceStable(rows, func(i, j int) bool {
-		a, b := rows[i], rows[j]
-		as := float64(a.Importance) * DecayFactor(a.Category, a.Content, RetentionProject, a.Pinned, ageDays(a.CreatedAt, t))
-		bs := float64(b.Importance) * DecayFactor(b.Category, b.Content, RetentionProject, b.Pinned, ageDays(b.CreatedAt, t))
-		if as != bs {
-			return as > bs
+	if len(rows) < 2 {
+		return
+	}
+	type rankedRow struct {
+		row   AsOfRow
+		score float64
+	}
+	ranked := make([]rankedRow, len(rows))
+	for i := range rows {
+		r := rows[i]
+		ranked[i] = rankedRow{
+			row:   r,
+			score: float64(r.Importance) * DecayFactor(r.Category, r.Content, RetentionProject, r.Pinned, ageDays(r.CreatedAt, t)),
 		}
-		if a.Importance != b.Importance {
-			return a.Importance > b.Importance
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
+		if a.score != b.score {
+			return a.score > b.score
 		}
-		if a.CreatedAt != b.CreatedAt {
-			return a.CreatedAt > b.CreatedAt
+		if a.row.Importance != b.row.Importance {
+			return a.row.Importance > b.row.Importance
 		}
-		return a.ID < b.ID
+		if a.row.CreatedAt != b.row.CreatedAt {
+			return a.row.CreatedAt > b.row.CreatedAt
+		}
+		return a.row.ID < b.row.ID
 	})
+	for i := range ranked {
+		rows[i] = ranked[i].row
+	}
 }
 
 // MemoriesAsOf reads the memory set this store's project held at t.

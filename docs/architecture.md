@@ -1337,7 +1337,9 @@ anywhere in the read, and no inference: it is a selection.
   refused because `ageDays` clamps a negative age at 0, which makes a
   future-dated column the most favourable value a row could carry into a ranking
   of the past). The composite is otherwise the same rule at T, so a historical and
-  a current listing stay ordered by one thing.
+  a current listing stay ordered by one thing. `sortAsOfRows` computes each row's
+  composite score once before sorting rather than inside its comparator, so the
+  read's cost does not multiply by the comparison count.
 - **The gap is never silent.** The two halves of the read partition the in-scope
   set, and the "no version recorded" half is bounded by T on **both** its tests —
   `created_at <= T` and "no history row at or before T" — because an unbounded
