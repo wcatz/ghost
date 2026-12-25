@@ -45,7 +45,9 @@ type sessionFrame struct {
 	covered          func(memory.Candidate) bool
 	// budgetReserve is the byte length of the handoff and separator a compact
 	// session-start puts ahead of this block. The block is fitted to the same
-	// cap minus that prefix, so the two together still fit the host's limit.
+	// cap minus that prefix, so the two together still fit the host's limit
+	// unless the block's own framing already exceeds it; then the handoff is
+	// trimmed to the remaining budget.
 	budgetReserve int
 }
 

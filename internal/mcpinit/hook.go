@@ -203,6 +203,12 @@ func runCompactSessionStart(input sessionStartInput, host hostevent.Source, stdo
 	cfg := config.LoadForHook()
 	projectID, project, memories, globals, learned, tasks, decisions, interactionCount, tally := loadSessionContextForWithHandoff(cwd, cfg, input.SessionID, hostInstructionCover(host, cwd), handoff)
 	block := formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally, cwd)
+	if len(handoff)+len(block) > SessionHostLimit {
+		// The block already claims its all-cut framing, so the handoff is
+		// trimmed to the remaining budget to keep handoff+block inside the
+		// host's output limit.
+		handoff = boundedHandoff(handoff, SessionHostLimit-len(block))
+	}
 	out := handoff + block
 	_, _ = fmt.Fprint(stdout, out)
 
