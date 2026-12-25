@@ -183,36 +183,54 @@ func TestFramingCutNoticeNamesTheSectionSurface(t *testing.T) {
 }
 
 // A short stored name withheld by the token guard still prints the project_id
-// handle, so an unbounded handle must be clamped like an oversized name.
+// handle, so an over-long handle must be clamped like an oversized name.
 func TestCompactSessionStartClampsALongHandleWhenTheStoredNameIsWithheld(t *testing.T) {
-	token := "ghp_" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("EvalSymlinks: %v", err)
+	token := "ghp_" + strings.Repeat("a", 32)
+	if len(token) != 36 {
+		t.Fatalf("fixture token is %d bytes, want 36", len(token))
 	}
-	dataHome := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", dataHome)
-	if err := os.MkdirAll(filepath.Join(dataHome, "ghost"), 0o700); err != nil {
-		t.Fatalf("mkdir data dir: %v", err)
-	}
-	db, err := memory.OpenDB(filepath.Join(dataHome, "ghost", "ghost.db"))
-	if err != nil {
-		t.Fatalf("OpenDB: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	longID := strings.Repeat("i", 8000)
-	insertProject(t, db, longID, dir, token)
-	if err := testStore(db).SaveHandoff(context.Background(), memory.SessionHandoff{
-		ProjectID: longID, SessionID: "s1",
-		Content: "**Handoff from the session before compaction:**\n" + strings.Repeat("- Current task: «work»\n", 120),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var out strings.Builder
-	runCompactSessionStart(sessionStartInput{SessionID: "s1", CWD: dir, Source: "compact"}, hostevent.SourceClaudeCode, &out)
-	got := out.String()
-	if len(got) > SessionHostLimit {
-		t.Errorf("compact session-start output of %d bytes exceeds the %d-byte host limit", len(got), SessionHostLimit)
+	for _, idLen := range []int{3000, 8000} {
+		t.Run(fmt.Sprint(idLen), func(t *testing.T) {
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatalf("EvalSymlinks: %v", err)
+			}
+			dataHome := t.TempDir()
+			t.Setenv("XDG_DATA_HOME", dataHome)
+			if err := os.MkdirAll(filepath.Join(dataHome, "ghost"), 0o700); err != nil {
+				t.Fatalf("mkdir data dir: %v", err)
+			}
+			db, err := memory.OpenDB(filepath.Join(dataHome, "ghost", "ghost.db"))
+			if err != nil {
+				t.Fatalf("OpenDB: %v", err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			longID := strings.Repeat("i", idLen)
+			insertProject(t, db, longID, dir, token)
+			var handoff strings.Builder
+			handoff.WriteString("**Handoff from the session before compaction:**\n")
+			for handoff.Len() < 3000 {
+				handoff.WriteString("- Current task: «work»\n")
+			}
+			if err := testStore(db).SaveHandoff(context.Background(), memory.SessionHandoff{
+				ProjectID: longID, SessionID: "s1", Content: handoff.String(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			runCompactSessionStart(sessionStartInput{SessionID: "s1", CWD: dir, Source: "compact"}, hostevent.SourceClaudeCode, &out)
+			got := out.String()
+			if len(got) > SessionHostLimit {
+				t.Errorf("compact session-start output of %d bytes exceeds the %d-byte host limit", len(got), SessionHostLimit)
+			}
+			if strings.Contains(got, longID) {
+				t.Errorf("compact session-start output printed the %d-byte project id", idLen)
+			}
+			if !strings.Contains(got, "\nUse project_id: "+dir+" for all ghost_* tool calls.\n") &&
+				!strings.Contains(got, "\nUse project_id: \""+dir+"\" for all ghost_* tool calls.\n") {
+				t.Errorf("compact session-start output does not use the clamped directory handle:\n%s", got)
+			}
+		})
 	}
 }
 
