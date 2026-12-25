@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +35,34 @@ func emptyOpsReflectHarness(t *testing.T, calls string) string {
 	return path
 }
 
+// seedFrozenRows fills projectID with one row of every kind reflect must leave
+// alone, so the consolidatable set is empty.
+func seedFrozenRows(t *testing.T, db *sql.DB, projectID string) {
+	t.Helper()
+	store := memory.NewStore(db, nil)
+	ctx := context.Background()
+	for _, m := range []memory.Memory{
+		{Category: "fact", Content: "the user wrote this by hand", Source: "manual", Importance: 0.5},
+		{Category: "fact", Content: "the shipped rule", Source: "builtin", Importance: 0.5},
+		{Category: "fact", Content: "keep this pinned note", Source: "mcp", Importance: 0.5},
+		{Category: "fact", Content: "keep this durable note", Source: "mcp", Importance: 0.5, Retention: memory.RetentionPersistent},
+		{Category: "fact", Content: "a resolved note", Source: "mcp", Importance: 0.5},
+	} {
+		id, err := store.Create(ctx, projectID, m)
+		if err != nil {
+			t.Fatalf("seed frozen row %q: %v", m.Content, err)
+		}
+		if m.Content == "keep this pinned note" {
+			if err := store.TogglePin(ctx, id, true); err != nil {
+				t.Fatalf("pin row: %v", err)
+			}
+		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE memories SET resolved_at = datetime('now') WHERE content = 'a resolved note'`); err != nil {
+		t.Fatalf("resolve row: %v", err)
+	}
+}
+
 // seedFrozenOnlyProject fills the project with one row of every kind reflect
 // must leave alone, so the consolidatable set is empty.
 func seedFrozenOnlyProject(t *testing.T, dataHome, project string) {
@@ -51,26 +80,7 @@ func seedFrozenOnlyProject(t *testing.T, dataHome, project string) {
 	if err := store.EnsureProject(ctx, project, "/tmp/"+project, project); err != nil {
 		t.Fatalf("EnsureProject: %v", err)
 	}
-	for _, m := range []memory.Memory{
-		{Category: "fact", Content: "the user wrote this by hand", Source: "manual", Importance: 0.5},
-		{Category: "fact", Content: "the shipped rule", Source: "builtin", Importance: 0.5},
-		{Category: "fact", Content: "keep this pinned note", Source: "mcp", Importance: 0.5},
-		{Category: "fact", Content: "keep this durable note", Source: "mcp", Importance: 0.5, Retention: memory.RetentionPersistent},
-		{Category: "fact", Content: "a resolved note", Source: "mcp", Importance: 0.5},
-	} {
-		id, err := store.Create(ctx, project, m)
-		if err != nil {
-			t.Fatalf("seed frozen row %q: %v", m.Content, err)
-		}
-		if m.Content == "keep this pinned note" {
-			if err := store.TogglePin(ctx, id, true); err != nil {
-				t.Fatalf("pin row: %v", err)
-			}
-		}
-	}
-	if _, err := db.ExecContext(ctx, `UPDATE memories SET resolved_at = datetime('now') WHERE content = 'a resolved note'`); err != nil {
-		t.Fatalf("resolve row: %v", err)
-	}
+	seedFrozenRows(t, db, project)
 }
 
 func frozenReflectEnv(home, dataHome, harness string) []string {
@@ -285,5 +295,104 @@ func TestLifecycleReflectWithNoConsolidatableMemoriesIsANoOp(t *testing.T) {
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		b, _ := os.ReadFile(marker) //nolint:gosec // a path this test chose
 		t.Errorf("lifecycle recorded a failure for a frozen-only project (stat err = %v):\n%s", err, b)
+	}
+}
+
+func TestLifecycleNoBackendFrozenProjectIsANoOp(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the ghost binary")
+	}
+	bin := buildGhostForBoundTest(t)
+	dataHome := isolatedLifecycleEnv(t)
+	home := filepath.Dir(dataHome)
+	const project = "frozennocli"
+	seedFrozenOnlyProject(t, dataHome, project)
+
+	cmd := exec.Command(bin, "lifecycle", "--project", project, "--source", "claude-code")
+	cmd.Env = frozenReflectEnv(home, dataHome, filepath.Join(home, "no-such-claude"))
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("lifecycle with no CLI backend over a frozen-only project failed: %v\n%s", err, out.String())
+	}
+	got := out.String()
+	if strings.Contains(got, "reflect failed") || strings.Contains(got, "no CLI LLM backend") {
+		t.Errorf("lifecycle recorded a reflect failure on a frozen-only project:\n%s", got)
+	}
+	marker := filepath.Join(dataHome, "ghost", mcpinit.LifecycleFailureMarkerFile(project))
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(marker) //nolint:gosec // a path this test chose
+		t.Errorf("lifecycle with no CLI backend recorded a failure for a frozen-only project (stat err = %v):\n%s", err, b)
+	}
+}
+
+func TestLifecycleNoBackendWithInputStillRecordsFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the ghost binary")
+	}
+	bin := buildGhostForBoundTest(t)
+	dataHome := isolatedLifecycleEnv(t)
+	home := filepath.Dir(dataHome)
+	const project = "hasinputnocli"
+	seedConsolidatableRows(t, filepath.Join(dataHome, "ghost", "ghost.db"), project, 1)
+
+	cmd := exec.Command(bin, "lifecycle", "--project", project, "--source", "claude-code")
+	cmd.Env = frozenReflectEnv(home, dataHome, filepath.Join(home, "no-such-claude"))
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	if err == nil {
+		t.Fatalf("lifecycle with no CLI backend over a project with input exited 0:\n%s", out.String())
+	}
+	ee, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("run lifecycle: %v", err)
+	}
+	if ee.ExitCode() != 1 {
+		t.Errorf("exit = %d, want 1; output:\n%s", ee.ExitCode(), out.String())
+	}
+	marker := filepath.Join(dataHome, "ghost", mcpinit.LifecycleFailureMarkerFile(project))
+	b, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("lifecycle with no CLI backend over input recorded no marker: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(string(b), mcpinit.NoLLMBackendError) {
+		t.Errorf("marker %q does not record the missing backend", b)
+	}
+}
+
+func TestReflectFrozenNoOpWithholdsTokenShapedProjectOperand(t *testing.T) {
+	dataHome := isolatedLifecycleEnv(t)
+	if err := os.MkdirAll(filepath.Join(dataHome, "ghost"), 0o700); err != nil {
+		t.Fatalf("mkdir data dir: %v", err)
+	}
+	db, err := memory.OpenDB(filepath.Join(dataHome, "ghost", "ghost.db"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	cred := reflectCredential()
+	store := memory.NewStore(db, nil)
+	if err := store.EnsureProject(context.Background(), cred, "/nonexistent/ordinary-project-path", "ordinary-name"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	seedFrozenRows(t, db, cred)
+	if err := db.Close(); err != nil {
+		t.Fatalf("close seed store: %v", err)
+	}
+
+	origArgs := os.Args
+	os.Args = []string{origArgs[0], "reflect", cred}
+	defer func() { os.Args = origArgs }()
+
+	combined := captureStderr(t, func() { runReflect() })
+	const placeholder = "<project withheld: it holds a GitHub personal access token>"
+	want := "No consolidatable memories for project \"" + placeholder + "\"; skipping consolidation (no LLM call)."
+	if !strings.Contains(combined, want) {
+		t.Errorf("the no-op line does not withhold the token-shaped project operand:\n%s", combined)
+	}
+	if strings.Contains(combined, cred) {
+		t.Errorf("the no-op output printed the token-shaped project operand verbatim:\n%s", combined)
 	}
 }

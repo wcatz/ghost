@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -190,7 +191,7 @@ func runLifecycle() int {
 			firstPhaseErr = msg
 		}
 	}
-	if reflectSkipped {
+	if reflectSkipped && projectHasConsolidatableInput(projectName) {
 		recordFailure("reflect", mcpinit.NoLLMBackendError)
 	}
 
@@ -281,6 +282,35 @@ func runLifecycle() int {
 		return 1
 	}
 	return 0
+}
+
+// projectHasConsolidatableInput reports whether projectName still has at least
+// one memory the reflect phase may consolidate. Any condition that prevents a
+// confident zero — a missing or unreadable store, an unresolved project, a
+// failed count — reports true, so the caller keeps its existing failure
+// record rather than treating an error as a frozen project.
+func projectHasConsolidatableInput(projectName string) bool {
+	dataDir, err := config.DataDirPath()
+	if err != nil {
+		return true
+	}
+	db, err := memory.OpenReadDB(filepath.Join(dataDir, "ghost.db"))
+	if err != nil {
+		return true
+	}
+	defer db.Close() //nolint:errcheck
+	store := memory.NewStore(db, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	projectID, _, err := store.ResolveProject(ctx, projectName)
+	if err != nil {
+		return true
+	}
+	count, err := store.CountConsolidatableMemories(ctx, projectID)
+	if err != nil {
+		return true
+	}
+	return count > 0
 }
 
 // lifecyclePhaseOutcome is what one phase's iteration decided for the chain.
