@@ -349,3 +349,32 @@ func (s *stubConsolidator) Mechanical() bool                 { return s.mechanic
 func (s *stubConsolidator) Consolidate(_ context.Context, _ ReflectionInput) (ReflectionResult, error) {
 	return s.result, s.err
 }
+
+func TestSQLiteConsolidator_KeepsConflictingScopesApart(t *testing.T) {
+	sc := NewSQLiteConsolidator()
+	input := ReflectionInput{
+		ExistingMemories: []memory.Memory{
+			{
+				ID:         "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+				Category:   "fact",
+				Content:    "the api url is https://api.internal",
+				Importance: 0.5,
+				Scope:      map[string]string{"environment": "production"},
+			},
+			{
+				ID:         "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+				Category:   "fact",
+				Content:    "the api url is https://api.internal",
+				Importance: 0.9,
+				Scope:      map[string]string{"environment": "staging"},
+			},
+		},
+	}
+	result, err := sc.Consolidate(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result.Memories) != 2 {
+		t.Fatalf("conflicting scopes must not fold, got %d memories: %+v", len(result.Memories), result.Memories)
+	}
+}

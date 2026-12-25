@@ -63,15 +63,15 @@ func (s *SQLiteConsolidator) Consolidate(_ context.Context, input ReflectionInpu
 		}
 		if len(cluster) == 1 {
 			emitted.RestatesID = best.ID
-		}
-		result = append(result, emitted)
-		if len(cluster) > 1 {
+		} else {
 			ids := make([]string, len(cluster))
 			for i, idx := range cluster {
 				ids[i] = mems[idx].ID
 			}
+			emitted.SourceIDs = ids
 			merges = append(merges, Merge{IDs: ids, Text: best.Content})
 		}
+		result = append(result, emitted)
 	}
 
 	return ReflectionResult{
@@ -82,7 +82,9 @@ func (s *SQLiteConsolidator) Consolidate(_ context.Context, input ReflectionInpu
 }
 
 func duplicateClusters(mems []memory.Memory) [][]int {
-	return duplicateClustersWhere(mems, nil, nil)
+	return duplicateClustersWhere(mems, func(a, b int) bool {
+		return !memory.ScopesConflict(mems[a].Scope, mems[b].Scope)
+	}, nil)
 }
 
 // compatibleWithAll reports whether mems[j] is compatible with every member
@@ -103,8 +105,9 @@ func compatibleWithAll(compatible func(a, b int) bool, cluster []int, j int) boo
 
 // duplicateClustersWhere is duplicateClusters with an extra pairwise condition:
 // a pair that passes the near-duplicate rule is still kept apart when
-// compatible (if not nil) says no. The _global fold uses it for the polarity
-// guard; the SQLite tier passes nil and keeps its rule as it was.
+// compatible (if not nil) says no. The SQLite tier (duplicateClusters) keeps
+// scope-conflicting rows apart; the _global fold uses samePolarity, which
+// covers scope and polarity.
 //
 // groupOf, when not nil, gives each row the id of a group whose members answer
 // every near-duplicate and compatible question identically. A refusal of one

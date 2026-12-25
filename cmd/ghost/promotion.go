@@ -131,7 +131,9 @@ func reflectMemoriesToMemory(projectID string, mems []reflection.ReflectMemory, 
 	rows := make([]memory.Memory, len(mems))
 	for i, m := range mems {
 		var replaces []string
-		if m.RestatesID == "" {
+		if len(m.SourceIDs) > 0 {
+			replaces = m.SourceIDs
+		} else if m.RestatesID == "" {
 			replaces = replaced[replacedKey{text: m.Content}]
 		} else {
 			replaces = replaced[replacedKey{id: m.RestatesID}]
