@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -190,7 +191,7 @@ func runLifecycle() int {
 			firstPhaseErr = msg
 		}
 	}
-	if reflectSkipped {
+	if reflectSkipped && projectHasConsolidatableInput(projectName) {
 		recordFailure("reflect", mcpinit.NoLLMBackendError)
 	}
 
@@ -281,6 +282,37 @@ func runLifecycle() int {
 		return 1
 	}
 	return 0
+}
+
+// projectHasConsolidatableInput reports whether projectName still has at least
+// one memory the reflect phase may consolidate. Any condition that prevents a
+// confident zero — a missing or unreadable store, an unresolved project, a
+// failed count — reports true, so the caller keeps its existing failure
+// record rather than treating an error as a frozen project.
+func projectHasConsolidatableInput(projectName string) bool {
+	dataDir, err := config.DataDirPath()
+	if err != nil {
+		return true
+	}
+	db, err := memory.OpenReadDB(filepath.Join(dataDir, "ghost.db"))
+	if err != nil {
+		return true
+	}
+	defer db.Close() //nolint:errcheck
+	store := memory.NewStore(db, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// A miss is an empty id with a nil error, and counting it would read as a
+	// confident zero.
+	projectID, _, err := store.ResolveProject(ctx, projectName)
+	if err != nil || projectID == "" {
+		return true
+	}
+	count, err := store.CountConsolidatableMemories(ctx, projectID)
+	if err != nil {
+		return true
+	}
+	return count > 0
 }
 
 // lifecyclePhaseOutcome is what one phase's iteration decided for the chain.
@@ -1578,6 +1610,58 @@ func runReflect() {
 		return
 	}
 
+	// Unconditional selection refusals stay ahead of the empty-input no-op:
+	// these combinations are rejected whatever the project holds.
+	if tierValue == "haiku" {
+		// Removed: Ghost's memory management no longer calls the Anthropic
+		// API. Use --tier auto (default), --tier cli, or --tier opencode.
+		fmt.Fprintln(os.Stderr, "error: haiku tier removed — Ghost's memory management no longer calls the Anthropic API; use --tier auto (default) or --tier cli")
+		os.Exit(1)
+	}
+	if tierValue == "sqlite" && requireLLM {
+		fmt.Fprintln(os.Stderr, "error: --require-llm conflicts with --tier sqlite")
+		os.Exit(1)
+	}
+
+	// Decide whether the project has any consolidatable input before selecting
+	// or refusing a backend. A project whose live rows are all frozen needs no
+	// model, so an unavailable CLI must not fail the run before the no-op is
+	// reached. The count is read before loading rows so an over-bound project
+	// is still refused from the count alone.
+	consolidatableCount, err := store.CountConsolidatableMemories(ctx, projectID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: count consolidatable memories: %v\n", err)
+		os.Exit(1)
+	}
+	if consolidatableCount == 0 {
+		existingMemories, err := store.GetAll(ctx, projectID, -1)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: get memories: %v\n", err)
+			os.Exit(1)
+		}
+		live := consolidatable(existingMemories)
+		if len(live) == 0 {
+			resolvedCount := 0
+			for _, m := range existingMemories {
+				if m.ResolvedAt != nil {
+					resolvedCount++
+				}
+			}
+			if !apply {
+				fmt.Println("DRY RUN (use --apply to save results)")
+				fmt.Println()
+			}
+			fmt.Println(reflectProjectHeader(projectName, projectID))
+			if resolvedCount > 0 {
+				fmt.Printf("Memories:     %d existing (%d resolved, excluded from consolidation)\n", len(existingMemories), resolvedCount)
+			} else {
+				fmt.Printf("Memories:     %d existing\n", len(existingMemories))
+			}
+			fmt.Printf("No consolidatable memories for project %s; skipping consolidation (no LLM call).\n", reflectProjectLabel(projectName))
+			return
+		}
+	}
+
 	// An explicit --source always wins; otherwise the auto tier needs the
 	// calling harness so consolidation runs through the session's own
 	// configured billing path. This runs after --restore, which is a pure DB
@@ -1621,11 +1705,6 @@ func runReflect() {
 	// to the standard tier switch.
 	if consolidator == nil {
 		switch tierValue {
-		case "haiku":
-			// Removed: Ghost's memory management no longer calls the Anthropic
-			// API. Use --tier auto (default), --tier cli, or --tier opencode.
-			fmt.Fprintln(os.Stderr, "error: haiku tier removed — Ghost's memory management no longer calls the Anthropic API; use --tier auto (default) or --tier cli")
-			os.Exit(1)
 		case "cli":
 			binary := "claude"
 			if cfg.CLI.ClaudeBinary != "" {
@@ -1655,10 +1734,6 @@ func runReflect() {
 			}
 			consolidator = gatedLLMTier(reflection.NewNamedConsolidator(ai.NewOpenCodeClientWithBinary(binary), "opencode"), logger)
 		case "sqlite":
-			if requireLLM {
-				fmt.Fprintln(os.Stderr, "error: --require-llm conflicts with --tier sqlite")
-				os.Exit(1)
-			}
 			consolidator = reflection.NewSQLiteConsolidator()
 		default: // "auto"
 			// Route through the calling harness resolved by detectPhaseSource
@@ -1711,16 +1786,11 @@ func runReflect() {
 		fmt.Fprintf(os.Stderr, "error: get timestamp: %v\n", err)
 		os.Exit(1)
 	}
-	// Check the consolidation bound from the count alone first, without
-	// loading row content: an over-bound project is skipped (or refused)
-	// here, and materialising every row's full content only to discard it is
-	// the cost the bound exists to make cheap. Rows are loaded only for a
-	// project that is within the bound.
-	consolidatableCount, err := store.CountConsolidatableMemories(ctx, projectID)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: count consolidatable memories: %v\n", err)
-		os.Exit(1)
-	}
+	// Check the consolidation bound from the count read before backend
+	// selection, without loading row content: an over-bound project is
+	// skipped (or refused) here, and materialising every row's full content
+	// only to discard it is the cost the bound exists to make cheap. Rows are
+	// loaded only for a project that is within the bound.
 	if line, refuse := consolidationBound(projectName, consolidatableCount, skipUnchanged, apply); line != "" {
 		if refuse {
 			fmt.Fprint(os.Stderr, line)
@@ -1786,6 +1856,15 @@ func runReflect() {
 		fmt.Printf("Memories:     %d existing (%d resolved, excluded from consolidation)\n", len(existingMemories), resolvedCount)
 	} else {
 		fmt.Printf("Memories:     %d existing\n", len(existingMemories))
+	}
+	// A project whose live rows are all frozen (pinned, persistent, manual,
+	// builtin or resolved) has nothing to consolidate. Calling the harness
+	// with an empty id list cannot succeed — the reader refuses an empty ops
+	// array — so the run is a successful no-op that spawns no harness and
+	// leaves no failure marker.
+	if len(live) == 0 {
+		fmt.Printf("No consolidatable memories for project %s; skipping consolidation (no LLM call).\n", reflectProjectLabel(projectName))
+		return
 	}
 	fmt.Println("Running consolidation...")
 

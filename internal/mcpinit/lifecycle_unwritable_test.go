@@ -115,6 +115,7 @@ func TestRecordReflectSkipMarker_ReportsTheMarkerItCouldNotWrite(t *testing.T) {
 	dataHome := isolatedHome(t)
 	projDir := t.TempDir()
 	seedProject(t, dataHome, "proj-skip", projDir, "proj")
+	seedHookMemory(t, dataHome, "proj-skip", "a consolidatable note", "mcp")
 	warmReadOnlyStore(t, filepath.Join(dataHome, "ghost"), projDir)
 	refuseDataDirWrites(t, filepath.Join(dataHome, "ghost"))
 

@@ -334,6 +334,12 @@ func recordReflectSkipMarker(cwd string, stderr io.Writer) {
 		}
 		return
 	}
+	// A project with nothing left for reflect to consolidate is a successful
+	// no-op, not a paused-maintenance failure: never leave a marker for it.
+	// A count error keeps the failure record rather than assuming zero.
+	if n, err := store.CountConsolidatableMemories(context.Background(), projectID); err == nil && n == 0 {
+		return
+	}
 	if err := WriteLifecycleFailure(projectID, []string{"reflect"}, NoLLMBackendError); err != nil && stderr != nil {
 		_, _ = fmt.Fprintf(stderr, "ghost hook: cannot record the reflect-skip marker: %s\n", withoutPath(err))
 	}
