@@ -439,14 +439,17 @@ func TestProjectContextAsOfRecordsEmptyOutcomeReasons(t *testing.T) {
 func TestTheProjectContextResourceRecordsBothOfItsReads(t *testing.T) {
 	st, _ := projectRecordStore(t)
 	srv, session := validityServerFor(t, st)
-	id := saveValidityRow(t, session, projectContextSentinel, nil)
+	projectID := saveValidityRow(t, session, projectContextSentinel, nil)
+	globalID := saveGlobalValidityRow(t, session, "global "+projectContextSentinel, nil)
 
 	text, err := srv.buildProjectContext(t.Context(), "vproj", "", searchResponseMaxBytes)
 	if err != nil {
 		t.Fatalf("buildProjectContext: %v", err)
 	}
-	if !strings.Contains(text, projectContextSentinel) {
-		t.Fatalf("the block did not render the fixture's memory, so nothing below is about a rendered row:\n%s", text)
+	for _, id := range []string{projectID, globalID} {
+		if !strings.Contains(text, id) {
+			t.Fatalf("the block did not render the fixture's memory %s, so nothing below is about a rendered row:\n%s", id, text)
+		}
 	}
 
 	records, err := st.RetrievalRecords(t.Context(), 10)
@@ -454,33 +457,33 @@ func TestTheProjectContextResourceRecordsBothOfItsReads(t *testing.T) {
 		t.Fatalf("RetrievalRecords: %v", err)
 	}
 	if len(records) != 2 {
-		t.Fatalf("the resource recorded %d rows, want 2 — the union window plus the Global section's own read at its own "+
-			"cap, and each is a retrieval with its own budget and verdicts. Recorded: %+v", len(records), records)
+		t.Fatalf("the resource recorded %d rows, want 2 — one for the project slice and one for the Global slice, "+
+			"each attributed to the bucket it read. Recorded: %+v", len(records), records)
+	}
+	byProject := map[string]memory.RetrievalRecord{}
+	for _, rec := range records {
+		byProject[rec.ProjectID] = rec
+	}
+	project, ok := byProject["vproj"]
+	if !ok {
+		t.Fatalf("no record was attributed to vproj: %+v", records)
+	}
+	if project.Source != "project_context" {
+		t.Errorf("the project slice's source = %q, want project_context", project.Source)
+	}
+	if len(project.Verdicts) != 1 || project.Verdicts[0].ID != projectID || !project.Verdicts[0].Kept {
+		t.Errorf("the project slice's verdicts = %+v, want only the project row %s kept", project.Verdicts, projectID)
 	}
 
-	union := records[len(records)-1]
-	if union.Source != "project_context" {
-		t.Errorf("the union read's source = %q, want project_context", union.Source)
+	globals, ok := byProject[memory.GlobalProjectID]
+	if !ok {
+		t.Fatalf("no record was attributed to %s: %+v", memory.GlobalProjectID, records)
 	}
-	if union.ProjectID != "vproj" {
-		t.Errorf("the union read's project_id = %q, want vproj", union.ProjectID)
-	}
-	if len(union.Verdicts) != 1 || union.Verdicts[0].ID != id || !union.Verdicts[0].Kept {
-		t.Errorf("the union read's verdicts = %+v, want the one rendered row %s kept", union.Verdicts, id)
-	}
-
-	globals := records[0]
 	if globals.Source != "project_context" {
-		t.Errorf("the Global section's row has source = %q, want project_context", globals.Source)
+		t.Errorf("the Global slice's source = %q, want project_context", globals.Source)
 	}
-	if globals.ProjectID != memory.GlobalProjectID {
-		t.Errorf("the Global section's row has project_id = %q, want %q — it read the global bucket, and attributing it "+
-			"to the requesting project would put a window of other projects' rows in that project's denominator",
-			globals.ProjectID, memory.GlobalProjectID)
-	}
-	if len(globals.Verdicts) != 0 {
-		t.Errorf("the Global section's row kept %d row(s) (%+v), want none: this fixture holds no `_global` memory",
-			len(globals.Verdicts), globals.Verdicts)
+	if len(globals.Verdicts) != 1 || globals.Verdicts[0].ID != globalID || !globals.Verdicts[0].Kept {
+		t.Errorf("the Global slice's verdicts = %+v, want only the global row %s kept", globals.Verdicts, globalID)
 	}
 }
 
@@ -537,7 +540,7 @@ func (s *refusingRecordStore) RecordRetrieval(context.Context, memory.RetrievalR
 	return errors.New("the audit is on fire")
 }
 
-// this file — the tool's union read, the resource's two reads, and (since #581) the
+// this file — the tool's union read, the resource's single two-slice read, and (since #581) the
 func TestTheProjectContextToolRecordsOneRowOnBothOfItsUnmatchedShapes(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -693,6 +696,44 @@ func TestAProjectContextWhoseRecordIsRefusedStillRendersTheSameBlock(t *testing.
 	}
 }
 
+func TestNarrowProjectContextResultAllCutReportsAllOverBudget(t *testing.T) {
+	res := assemble.Result{
+		Items: []assemble.Item{
+			{ID: "cut-a", ProjectID: "vproj"},
+			{ID: "cut-b", ProjectID: memory.GlobalProjectID},
+		},
+		Outcome: assemble.OutcomeAnswerable,
+		Reason:  assemble.ReasonNotApplicable,
+		Trace: &assemble.Trace{Decisions: []assemble.Decision{{
+			ID: "already-dropped", ProjectID: "vproj", Stage: assemble.StageValidity, Reason: "expired",
+		}}},
+	}
+	got := narrowProjectContextResult(res, map[string]bool{"cut-a": true, "cut-b": true})
+	if len(got.Items) != 0 {
+		t.Errorf("items = %+v, want none after every row was cut", got.Items)
+	}
+	if got.Outcome != assemble.OutcomeEmpty || got.Reason != assemble.ReasonAllOverBudget {
+		t.Errorf("outcome/reason = (%q, %q), want (%q, %q)",
+			got.Outcome, got.Reason, assemble.OutcomeEmpty, assemble.ReasonAllOverBudget)
+	}
+	if got.Trace == nil {
+		t.Fatal("trace = nil, want the existing decisions plus the response-fit drops")
+	}
+	if len(got.Trace.Decisions) != 3 {
+		t.Fatalf("decisions = %+v, want the original decision plus one response-fit drop per cut row", got.Trace.Decisions)
+	}
+	if got.Trace.Decisions[0].ID != "already-dropped" {
+		t.Errorf("first decision = %+v, want the original decision preserved", got.Trace.Decisions[0])
+	}
+	for i, id := range []string{"cut-a", "cut-b"} {
+		d := got.Trace.Decisions[i+1]
+		if d.ID != id || d.Stage != assemble.StageResponseFit || d.Reason != assemble.ReasonBudgetDropped {
+			t.Errorf("decision %d = %+v, want %s dropped at %s/%s",
+				i+1, d, id, assemble.StageResponseFit, assemble.ReasonBudgetDropped)
+		}
+	}
+}
+
 func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	seed := func(t *testing.T, st *memory.Store) []string {
@@ -721,10 +762,9 @@ func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 	}
 
 	cases := []struct {
-		name          string
-		records       int
-		wantEmptyRead bool
-		render        func(t *testing.T, srv *Server, session *mcp.ClientSession) string
+		name    string
+		records int
+		render  func(t *testing.T, srv *Server, session *mcp.ClientSession) string
 	}{
 		{
 			name: "project context tool", records: 1,
@@ -739,7 +779,7 @@ func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 			},
 		},
 		{
-			name: "project context resource", records: 2, wantEmptyRead: true,
+			name: "project context resource", records: 2,
 			render: func(t *testing.T, srv *Server, _ *mcp.ClientSession) string {
 				text, err := srv.buildProjectContext(context.Background(), "vproj", "", searchResponseMaxBytes)
 				if err != nil {
@@ -793,7 +833,6 @@ func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 
 			keptAnywhere := map[string]bool{}
 			responseFitDropped := 0
-			emptyRecords := 0
 			for i, rec := range records {
 				keptCount := 0
 				for _, v := range rec.Verdicts {
@@ -813,7 +852,6 @@ func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 					}
 				}
 				if keptCount == 0 {
-					emptyRecords++
 					if rec.Outcome == string(assemble.OutcomeAnswerable) || rec.Outcome != string(assemble.OutcomeEmpty) ||
 						rec.Reason != assemble.ReasonAllOverBudget {
 						t.Errorf("record %d has no kept verdict; outcome/reason = (%q, %q), want (%q, %q)",
@@ -828,9 +866,6 @@ func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 			}
 			if responseFitDropped == 0 {
 				t.Error("no row cut by the render-level response cap was recorded as dropped at response_fit")
-			}
-			if tc.wantEmptyRead && emptyRecords == 0 {
-				t.Errorf("no read had all its rows removed by the render cap; records: %+v", records)
 			}
 		})
 	}
