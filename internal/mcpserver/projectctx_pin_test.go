@@ -184,7 +184,7 @@ func TestTheGlobalSectionOfTheResourceCountsWhatItDoesNotShow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resource: %v", err)
 	}
-	if !strings.Contains(got, "20 pinned global memories cut") {
+	if !strings.Contains(got, "25 pinned global memories cut") {
 		t.Errorf("the resource does not report its global cut. Got:\n%s", got)
 	}
 }

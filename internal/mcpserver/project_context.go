@@ -27,9 +27,17 @@ const (
 )
 
 func projectContextBudget(projectID string, limit int) assemble.Budget {
+	return projectContextSliceBudget(projectID, limit, projectID != memory.GlobalProjectID)
+}
+
+func projectContextOwnBudget(projectID string, limit int) assemble.Budget {
+	return projectContextSliceBudget(projectID, limit, false)
+}
+
+func projectContextSliceBudget(projectID string, limit int, includeGlobal bool) assemble.Budget {
 	return assemble.Budget{Slices: []assemble.Slice{{
 		Bucket:        projectID,
-		IncludeGlobal: projectID != memory.GlobalProjectID,
+		IncludeGlobal: includeGlobal,
 		MaxItems:      limit,
 		OverFetch:     limit * 2,
 		Order:         memory.OrderDecay,
@@ -37,12 +45,14 @@ func projectContextBudget(projectID string, limit int) assemble.Budget {
 }
 
 func projectContextGlobalBudget(limit int) assemble.Budget {
-	return assemble.Budget{Slices: []assemble.Slice{{
-		Bucket:    memory.GlobalProjectID,
-		MaxItems:  limit,
-		OverFetch: limit * 2,
-		Order:     memory.OrderDecay,
-	}}}
+	return projectContextSliceBudget(memory.GlobalProjectID, limit, false)
+}
+
+func projectContextResourceBudget(projectID string, limit int) assemble.Budget {
+	project := projectContextOwnBudget(projectID, limit)
+	global := projectContextGlobalBudget(projectContextGlobalsCap)
+	project.Slices = append(project.Slices, global.Slices...)
+	return project
 }
 
 // recordAsOfProjectContext writes the retrieval record for the historical
@@ -102,6 +112,13 @@ func projectContextRecordRequest(s *Server, projectID string) assemble.Request {
 		Record:    s.recordSink(),
 		Logger:    s.logger,
 	}
+}
+
+// projectContextBucketResult narrows one passive request's combined result to
+// the rows and decisions of a single bucket, so its retrieval record is
+// attributed to the bucket that produced those verdicts.
+func projectContextBucketResult(res assemble.Result, bucket string) assemble.Result {
+	return assemble.BucketResult(res, bucket)
 }
 
 // narrowProjectContextResult records the rows a render-level response cap
@@ -255,37 +272,16 @@ func projectNotRegisteredAsOf(asked string, asOf time.Time) string {
 		memory.RefusalArg("project_id", asked), asOf.Format(time.RFC3339))
 }
 
-func (s *Server) projectContextGlobalRows(ctx context.Context, limit int, alreadyShown, carried []assemble.Item, carriedLine string) (rows []assemble.Item, line string, res assemble.Result, err error) {
+func (s *Server) projectContextGlobalRows(ctx context.Context, limit int) (rows []assemble.Item, line string, res assemble.Result, err error) {
 	globals, err := s.projectContextGlobals(ctx, limit)
 	if err != nil {
 		return nil, "", assemble.Result{}, err
 	}
-	seen := make(map[string]bool, len(alreadyShown))
-	for _, it := range alreadyShown {
-		seen[it.ID] = true
-	}
-	inSecond := make(map[string]bool, len(globals.Items))
-	for _, g := range globals.Items {
-		inSecond[g.ID] = true
-	}
-	rows = make([]assemble.Item, 0, len(carried)+len(globals.Items))
-	rows = append(rows, carried...)
-	shownElsewhere := 0
-	for _, c := range carried {
-		if c.Pinned && !inSecond[c.ID] {
-			shownElsewhere++
-		}
-	}
-	for _, g := range globals.Items {
-		if !seen[g.ID] {
-			rows = append(rows, g)
-		}
-	}
 	cut := 0
 	if globals.Trace != nil {
-		cut = globals.Trace.PinnedCut[memory.GlobalProjectID] - shownElsewhere
+		cut = globals.Trace.PinnedCut[memory.GlobalProjectID]
 	}
-	return rows, projectContextPinnedLine(cut, "global ", len(rows)), globals, nil
+	return globals.Items, projectContextPinnedLine(cut, "global ", len(globals.Items)), globals, nil
 }
 
 func projectContextEmptyNote(res assemble.Result) string {
@@ -463,7 +459,8 @@ func ProjectContextAt(ctx context.Context, store provider.MemoryStore, projectID
 
 // ProjectResourceAt is ProjectContextAt for the `ghost://project/{id}/context`
 // resource, which the recall_project prompt shares: the same memory read at the
-// resource's fixed cap, and a second request for the Global section.
+// resource's fixed caps, one passive request carrying the project-only and
+// `_global`-only slices.
 func ProjectResourceAt(ctx context.Context, store provider.MemoryStore, projectID string, now time.Time) (string, error) {
 	s := newMeasuredServer(store, now)
 	return s.buildProjectContext(ctx, projectID, "", s.searchResponseCap())

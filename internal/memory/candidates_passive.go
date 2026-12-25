@@ -129,6 +129,12 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 				return nil, err
 			}
 			set.ValidityExcluded += excluded
+			if excluded > 0 {
+				if set.ValidityExcludedByBucket == nil {
+					set.ValidityExcludedByBucket = map[string]int{}
+				}
+				set.ValidityExcludedByBucket[pol.Bucket] += excluded
+			}
 			set.ValidityCensusCapped = set.ValidityCensusCapped || capped
 		}
 		beyond, err := s.passivePinnedBeyond(ctx, req, pol, cols, window)

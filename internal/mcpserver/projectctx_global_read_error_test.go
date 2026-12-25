@@ -11,9 +11,8 @@ import (
 	"github.com/wcatz/ghost/internal/memory"
 )
 
-// globalReadErrorStore fails the candidate read of the cross-project bucket
-// only, so the project window still assembles and the second read is the one
-// that breaks.
+// globalReadErrorStore fails any candidate read that asks for the cross-project
+// bucket, whether as a request's project or as one of its passive slices.
 type globalReadErrorStore struct {
 	*memory.Store
 	err error
@@ -22,6 +21,11 @@ type globalReadErrorStore struct {
 func (g globalReadErrorStore) Candidates(ctx context.Context, req memory.CandidateRequest) (*memory.CandidateSet, error) {
 	if req.ProjectID == memory.GlobalProjectID {
 		return nil, g.err
+	}
+	for _, p := range req.Passive {
+		if p.Bucket == memory.GlobalProjectID {
+			return nil, g.err
+		}
 	}
 	return g.Store.Candidates(ctx, req)
 }

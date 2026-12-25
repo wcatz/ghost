@@ -1679,7 +1679,7 @@ func (s *Server) registerTools() {
 		}
 
 		if args.ProjectID == "" && asOf == nil {
-			rows, globalLine, globalRead, err := s.projectContextGlobalRows(ctx, args.Limit, nil, nil, "")
+			rows, globalLine, globalRead, err := s.projectContextGlobalRows(ctx, args.Limit)
 			if err != nil {
 				return nil, nil, fmt.Errorf("get global memories: %w", err)
 			}
@@ -3489,7 +3489,11 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 	var foldedOwn, globalLine string
 	if projectID != "" {
 		var err error
-		memories, err = s.projectContextMemories(ctx, projectID, projectContextMemoriesCap)
+		if projectID == memory.GlobalProjectID {
+			memories, err = s.projectContextMemories(ctx, projectID, projectContextMemoriesCap)
+		} else {
+			memories, err = s.projectContextResourceMemories(ctx, projectID, projectContextMemoriesCap)
+		}
 		if err != nil {
 			return "", fmt.Errorf("get memories for %s: %w", memory.RefusalArg("project_id", projectID), err)
 		}
@@ -3538,20 +3542,18 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 		}
 	}
 
-	if projectID == memory.GlobalProjectID {
+	switch projectID {
+	case memory.GlobalProjectID:
 		parts = append(parts, responseItemSection(responsePartsLen(parts), globalSectionHeading, globals, foldedOwn+globalLine)...)
-	} else {
-		limit := projectContextGlobalsCap
-		if projectID == "" {
-			limit = projectContextMemoriesCap
-		}
-		rows, line, res, err := s.projectContextGlobalRows(ctx, limit, memories.Items, globals, globalLine)
+	case "":
+		rows, line, res, err := s.projectContextGlobalRows(ctx, projectContextMemoriesCap)
 		if err != nil {
 			return "", fmt.Errorf("get global memories: %w", err)
 		}
 		globalRead = res
-		sectionNotes := foldedOwn + line
-		parts = append(parts, responseItemSection(responsePartsLen(parts), globalSectionHeading, rows, sectionNotes)...)
+		parts = append(parts, responseItemSection(responsePartsLen(parts), globalSectionHeading, rows, line)...)
+	default:
+		parts = append(parts, responseItemSection(responsePartsLen(parts), globalSectionHeading, globals, foldedOwn+globalLine)...)
 	}
 
 	ownNoted := false
@@ -3592,7 +3594,14 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 	text, _, cutSet := capResponsePartsTracked(parts, budget, projectContextCutAdvice)
 	cutIDs := cutResponseItemIDs(parts, cutSet)
 	if memories.Trace != nil {
-		assemble.RecordResult(ctx, projectContextRecordRequest(s, projectID), narrowProjectContextResult(memories, cutIDs))
+		if projectID != "" && projectID != memory.GlobalProjectID {
+			assemble.RecordResult(ctx, projectContextRecordRequest(s, projectID),
+				narrowProjectContextResult(projectContextBucketResult(memories, projectID), cutIDs))
+			assemble.RecordResult(ctx, projectContextRecordRequest(s, memory.GlobalProjectID),
+				narrowProjectContextResult(projectContextBucketResult(memories, memory.GlobalProjectID), cutIDs))
+		} else {
+			assemble.RecordResult(ctx, projectContextRecordRequest(s, projectID), narrowProjectContextResult(memories, cutIDs))
+		}
 	}
 	if globalRead.Trace != nil {
 		assemble.RecordResult(ctx, projectContextRecordRequest(s, memory.GlobalProjectID), narrowProjectContextResult(globalRead, cutIDs))
@@ -3604,7 +3613,15 @@ func (s *Server) projectContextMemories(ctx context.Context, projectID string, l
 	return assembleProjectContextTo(ctx, s, assemble.Request{
 		ProjectID: projectID,
 		Query:     "",
-		Budget:    projectContextBudget(projectID, limit),
+		Budget:    projectContextOwnBudget(projectID, limit),
+	})
+}
+
+func (s *Server) projectContextResourceMemories(ctx context.Context, projectID string, limit int) (assemble.Result, error) {
+	return assembleProjectContextTo(ctx, s, assemble.Request{
+		ProjectID: projectID,
+		Query:     "",
+		Budget:    projectContextResourceBudget(projectID, limit),
 	})
 }
 

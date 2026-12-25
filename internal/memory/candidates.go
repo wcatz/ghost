@@ -124,6 +124,10 @@ type CandidateSet struct {
 	Widened          bool
 	Unrecorded       int
 	ValidityExcluded int
+	// ValidityExcludedByBucket is ValidityExcluded per passive bucket, so a
+	// caller splitting a multi-bucket result can key each bucket's empty reason
+	// to the rows its own fetch withheld.
+	ValidityExcludedByBucket map[string]int
 	// ScopeExcluded counts the fused candidates scope narrowing withheld when
 	// the eligible pool it produced was empty, so a scope-emptied search reports
 	// all_out_of_scope rather than no_candidates.

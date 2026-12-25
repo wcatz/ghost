@@ -4,14 +4,17 @@ package bench
 // `ghost context`, which is the same render), ghost_project_context, and the
 // project-context resource the recall_project prompt shares.
 //
-// Everything they render comes out of assemble.Run in passive mode. The two
-// entry points differ — session start selects through mcpinit's
-// sessionPassiveBudget (a project slice plus a `_global` slice, each with its own
-// policy), project context through mcpserver's projectContextBudget (one union
-// bucket at the caller's limit) — so each is measured separately and each is
-// called through the function production calls, at the production budget, with a
-// fixed clock. Nothing in this file selects, orders, filters or renders a row; it
-// reads rendered text and compares it with the corpus's own grades.
+// Everything they render comes out of assemble.Run in passive mode. The entry
+// points differ — session start selects through mcpinit's sessionPassiveBudget
+// (a project slice plus a `_global` slice, each with its own policy), the
+// ghost_project_context tool through mcpserver's projectContextBudget (one union
+// bucket at the caller's limit), and the project-context resource the
+// recall_project prompt shares through projectContextResourceBudget (one passive
+// request with a project-only slice and a `_global`-only slice at fixed caps) —
+// so each is measured separately and each is called through the function
+// production calls, at the production budget, with a fixed clock. Nothing in this
+// file selects, orders, filters or renders a row; it reads rendered text and
+// compares it with the corpus's own grades.
 //
 // The measurement is of the RENDERED block, by id, and not of assemble.Result: the
 // session-start header counts rows and the surface prints what the renderer chose,
@@ -80,8 +83,10 @@ type PassiveSurfaceSpec struct {
 	ProjectCap, GlobalCap int
 	Union                 bool
 	// CutLowestLiveOK grades each project's lowest-importance live row optional:
-	// the two project-context surfaces share one row cap between the project, the
-	// globals and the pinned rows, so a budget cut of that row is expected there.
+	// a surface with one shared row cap between the project, the globals and the
+	// pinned rows may cut that row, and a budget cut there is expected. The
+	// project resource reads its two sections under independent caps, so it is
+	// not such a surface.
 	CutLowestLiveOK bool
 	// Header is whether the block prints "N shown of M total" counts for the
 	// honesty check to read.
@@ -125,7 +130,7 @@ func PassiveSurfaces() []PassiveSurfaceSpec {
 			},
 		},
 		{
-			Name: "project resource / recall_project", CutLowestLiveOK: true, ProjectCap: passiveResourceCap, GlobalCap: passiveResourceGlobalCap,
+			Name: "project resource / recall_project", ProjectCap: passiveResourceCap, GlobalCap: passiveResourceGlobalCap,
 			Read: func(ctx context.Context, e *PassiveEnv, p string) (string, error) {
 				return mcpserver.ProjectResourceAt(ctx, e.Store, p, e.At)
 			},

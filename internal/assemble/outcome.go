@@ -139,23 +139,48 @@ func (p *pipeline) removalReason() string {
 	return reason
 }
 
+type removalCounts struct {
+	validity, predicates, conflicts, dedup, diversity, budget, responseFit int
+	category, retention, scope, hostInstructions                           int
+}
+
+func (p *pipeline) removalCounts() removalCounts {
+	return removalCounts{
+		validity:         p.droppedBy[stageValidity],
+		predicates:       p.droppedBy[stagePredicates],
+		conflicts:        p.droppedBy[stageConflicts],
+		dedup:            p.droppedBy[stageDedup],
+		diversity:        p.droppedBy[stageDiversity],
+		budget:           p.droppedBy[stageBudget],
+		responseFit:      p.droppedBy[stageResponseFit],
+		category:         p.droppedBy[dropCategory],
+		retention:        p.droppedBy[dropRetention],
+		scope:            p.droppedBy[dropScope],
+		hostInstructions: p.droppedBy[dropHostInstructions],
+	}
+}
+
 func (p *pipeline) dominantRemoval() (string, string) {
+	return p.removalCounts().dominantRemoval()
+}
+
+func (c removalCounts) dominantRemoval() (string, string) {
 	type cause struct {
 		stage, reason string
 		count         int
 	}
 	candidates := []cause{
-		{stage: stageValidity, reason: reasonAllInvalid},
-		{stage: stagePredicates, reason: p.predicateReason()},
-		{stage: stageDedup, reason: reasonAllDedupDropped},
-		{stage: stageDiversity, reason: reasonAllDiversity},
-		{stage: stageBudget, reason: reasonAllOverBudget},
+		{stage: stageValidity, reason: reasonAllInvalid, count: c.validity},
+		{stage: stagePredicates, reason: c.predicateReason(), count: c.predicates},
+		{stage: stageDedup, reason: reasonAllDedupDropped, count: c.dedup},
+		{stage: stageDiversity, reason: reasonAllDiversity, count: c.diversity},
+		{stage: stageBudget, reason: reasonAllOverBudget, count: c.budget},
+		{stage: stageConflicts, reason: reasonContradictionSeparated, count: c.conflicts},
 	}
 	best := cause{}
-	for _, c := range candidates {
-		c.count = p.droppedBy[c.stage]
-		if c.count > best.count {
-			best = c
+	for _, candidate := range candidates {
+		if candidate.count > best.count {
+			best = candidate
 		}
 	}
 	if best.reason == "" {
@@ -164,12 +189,12 @@ func (p *pipeline) dominantRemoval() (string, string) {
 	return best.stage, best.reason
 }
 
-func (p *pipeline) predicateReason() string {
+func (c removalCounts) predicateReason() string {
 	cause, _ := dominantPredicate(map[string]int{
-		causeCategory:          p.droppedBy[dropCategory],
-		causeRetention:         p.droppedBy[dropRetention],
-		causeScope:             p.droppedBy[dropScope],
-		ReasonHostInstructions: p.droppedBy[dropHostInstructions],
+		causeCategory:          c.category,
+		causeRetention:         c.retention,
+		causeScope:             c.scope,
+		ReasonHostInstructions: c.hostInstructions,
 	})
 	switch cause {
 	case causeCategory:
