@@ -3088,7 +3088,9 @@ func (s *Store) ClearResolved(ctx context.Context, projectID string, ids []strin
 			WHERE id IN (`+strings.Join(placeholders, ",")+`)
 			  AND project_id = ?
 			  AND resolved_at IS NOT NULL
-			  AND pinned = 0`, args...)
+			  AND pinned = 0
+			  AND category NOT IN ('convention', 'preference')
+			  AND `+retentionExemptSQL, args...)
 		if err != nil {
 			return 0, fmt.Errorf("select rows to unresolve: %w", err)
 		}
@@ -3099,7 +3101,9 @@ func (s *Store) ClearResolved(ctx context.Context, projectID string, ids []strin
 		      WHERE id IN (` + strings.Join(placeholders, ",") + `)
 		        AND project_id = ?
 		        AND resolved_at IS NOT NULL
-		        AND pinned = 0`
+		        AND pinned = 0
+		        AND category NOT IN ('convention', 'preference')
+		        AND ` + retentionExemptSQL
 		result, err := tx.ExecContext(ctx, q, args...)
 		if err != nil {
 			return 0, fmt.Errorf("clear resolved: %w", err)
