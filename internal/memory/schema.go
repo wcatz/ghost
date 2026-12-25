@@ -905,6 +905,19 @@ func OpenDB(dbPath string) (*sql.DB, error) {
 		return nil, err
 	}
 
+	if tableCount > 0 && version < schemaVersion {
+		if err := refuseForeignProvenanceTable(db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		fresh, err := backupBeforeMigrate(db, dbPath)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("pre-migration backup: %w", err)
+		}
+		prunePreMigrateBackups(dbPath, fresh)
+	}
+
 	if _, err := db.Exec(initSQL); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
@@ -923,16 +936,6 @@ func OpenDB(dbPath string) (*sql.DB, error) {
 	}
 
 	if version < schemaVersion {
-		if err := refuseForeignProvenanceTable(db); err != nil {
-			_ = db.Close()
-			return nil, err
-		}
-		fresh, err := backupBeforeMigrate(db, dbPath)
-		if err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("pre-migration backup: %w", err)
-		}
-		prunePreMigrateBackups(dbPath, fresh)
 		if err := migrate(db, version); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("migrate schema v%d→v%d: %w", version, schemaVersion, err)

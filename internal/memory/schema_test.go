@@ -84,6 +84,74 @@ func TestOpenDBRefusesNewerSchema(t *testing.T) {
 	}
 }
 
+// TestOpenDBBacksUpLaggingStoreBeforeInitSQL: the pre-migration copy is taken
+// before initSQL runs, so it holds no schema object this build would create on
+// the way to migrating, and it keeps the lagging store's own stamp.
+func TestOpenDBBacksUpLaggingStoreBeforeInitSQL(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "ghost.db")
+	db, err := OpenDB(dbPath)
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO projects (id, path, name) VALUES ('lag-p', '/lag-p', 'lag-p')`,
+		`INSERT INTO memories (id, project_id, category, content, source) VALUES ('lag-m', 'lag-p', 'fact', 'a row from the lagging store', 'mcp')`,
+		`DROP TABLE session_handoff`,
+		`CREATE TABLE memory_history_move_v31 (id TEXT PRIMARY KEY)`,
+		`PRAGMA user_version = 17`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			_ = db.Close()
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	if opened, err := OpenDB(dbPath); err == nil {
+		_ = opened.Close()
+		t.Fatal("expected OpenDB to fail on the colliding migration table")
+	}
+
+	backups, err := filepath.Glob(dbPath + ".pre-migrate-*")
+	if err != nil {
+		t.Fatalf("glob backups: %v", err)
+	}
+	if len(backups) != 1 {
+		t.Fatalf("expected exactly one pre-migration backup, got %v", backups)
+	}
+	bdb, err := sql.Open("sqlite", "file:"+filepath.ToSlash(backups[0]))
+	if err != nil {
+		t.Fatalf("open backup: %v", err)
+	}
+	defer func() { _ = bdb.Close() }()
+	var version int
+	if err := bdb.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatalf("read backup version: %v", err)
+	}
+	if version != 17 {
+		t.Errorf("backup user_version = %d, want 17", version)
+	}
+	var handoffs int
+	if err := bdb.QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='session_handoff'`,
+	).Scan(&handoffs); err != nil {
+		t.Fatalf("look for session_handoff in backup: %v", err)
+	}
+	if handoffs != 0 {
+		t.Error("the pre-migration backup already holds session_handoff, an object from the newer build")
+	}
+	var memories int
+	if err := bdb.QueryRow(`SELECT count(*) FROM memories WHERE id = 'lag-m'`).Scan(&memories); err != nil {
+		t.Fatalf("count backup memories: %v", err)
+	}
+	if memories != 1 {
+		t.Errorf("backup memories = %d, want 1", memories)
+	}
+}
+
 // TestBackupBeforeMigrate: the pre-migration copy must exist and contain the
 // data as it was before any migration step.
 func TestBackupBeforeMigrate(t *testing.T) {
