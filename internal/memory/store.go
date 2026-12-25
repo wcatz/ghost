@@ -3949,7 +3949,7 @@ func (g *fedGuard) dropReasonFor(m Memory) dropReason {
 	if len(fails) == 0 {
 		return dropNone
 	}
-	for _, replaced := range m.ReplacesIDs {
+	for _, replaced := range claimedSourceIDs(m) {
 		if _, stored := g.candidateByID[replaced]; stored {
 			g.concurrent[replaced] = true
 		}
@@ -3974,7 +3974,7 @@ func (g *fedGuard) claimFailures(m Memory) []string {
 			fails = append(fails, fid)
 		}
 	}
-	for _, replaced := range m.ReplacesIDs {
+	for _, replaced := range claimedSourceIDs(m) {
 		if _, stored := g.candidateByID[replaced]; !stored || g.concurrent[replaced] {
 			fails = append(fails, replaced)
 		}
@@ -3983,7 +3983,7 @@ func (g *fedGuard) claimFailures(m Memory) []string {
 }
 
 func emissionClaimIDs(candidates []replaceCandidate, m Memory) []string {
-	ids := append([]string(nil), m.ReplacesIDs...)
+	ids := append([]string(nil), claimedSourceIDs(m)...)
 	for _, c := range candidates {
 		if c.content == m.Content {
 			ids = append(ids, c.id)
@@ -4001,8 +4001,8 @@ func EmissionClaimsRow(named map[string]bool, content, rowID, rowContent string)
 }
 
 func keepEmissionClaims(candidates []replaceCandidate, concurrent map[string]bool, m Memory) []string {
-	named := make(map[string]bool, len(m.ReplacesIDs))
-	for _, id := range m.ReplacesIDs {
+	named := make(map[string]bool, len(m.ReplacesIDs)+1)
+	for _, id := range claimedSourceIDs(m) {
 		named[id] = true
 	}
 	var kept []string
