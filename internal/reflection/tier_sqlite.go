@@ -54,13 +54,17 @@ func (s *SQLiteConsolidator) Consolidate(_ context.Context, input ReflectionInpu
 			}
 		}
 
-		result = append(result, ReflectMemory{
+		emitted := ReflectMemory{
 			Category:   best.Category,
 			Content:    best.Content,
 			Importance: best.Importance,
 			Tags:       best.Tags,
 			Scope:      inferGlobalScope(best.Category, best.Content),
-		})
+		}
+		if len(cluster) == 1 {
+			emitted.RestatesID = best.ID
+		}
+		result = append(result, emitted)
 		if len(cluster) > 1 {
 			ids := make([]string, len(cluster))
 			for i, idx := range cluster {

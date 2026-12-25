@@ -61,6 +61,7 @@ type Memory struct {
 	ExpiresAt *string `json:"expires_at,omitempty"`
 
 	ReplacesIDs []string `json:"-"`
+	RestatesID  string   `json:"-"`
 }
 
 // Project represents a registered project.
@@ -4712,8 +4713,38 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		reusable[c.content] = append(reusable[c.content], c)
 	}
 	reuseFor := make(map[int]replaceCandidate, len(memories))
+	// A keep or pass-through claims the row it restates by id before text-keyed
+	// reuse runs for the rest, so a rewrite or merge cannot take a kept row.
+	reusableByID := make(map[string]string, len(candidates))
+	for content, bucket := range reusable {
+		for _, c := range bucket {
+			reusableByID[c.id] = content
+		}
+	}
+	for i, m := range memories {
+		if dropEmission[i] || m.RestatesID == "" {
+			continue
+		}
+		content, ok := reusableByID[m.RestatesID]
+		if !ok {
+			continue
+		}
+		bucket := reusable[content]
+		for j, c := range bucket {
+			if c.id != m.RestatesID {
+				continue
+			}
+			reuseFor[i] = c
+			reusable[content] = append(bucket[:j:j], bucket[j+1:]...)
+			delete(reusableByID, c.id)
+			break
+		}
+	}
 	for i, m := range memories {
 		if dropEmission[i] {
+			continue
+		}
+		if _, ok := reuseFor[i]; ok {
 			continue
 		}
 		if chosen, rest, ok := takeReusableRow(reusable[m.Content], m); ok {
@@ -4842,6 +4873,16 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 				}
 				reflected = append(reflected, id)
 			default:
+				if stored.content != m.Content {
+					if _, err := tx.ExecContext(ctx,
+						`DELETE FROM memory_embeddings WHERE memory_id = ?`, id); err != nil {
+						return nil, EmissionDrops{}, 0, nil, fmt.Errorf("invalidate embedding for reused memory: %w", err)
+					}
+					if _, err := tx.ExecContext(ctx,
+						`DELETE FROM link_scans WHERE memory_id = ?`, id); err != nil {
+						return nil, EmissionDrops{}, 0, nil, fmt.Errorf("invalidate link scan for reused memory: %w", err)
+					}
+				}
 				if _, err := tx.ExecContext(ctx, `
 					UPDATE memories
 					SET category = ?, content = ?, importance = ?, source = 'reflection', tags = ?,

@@ -80,14 +80,17 @@ type claimCandidate struct {
 type emission struct {
 	content  string
 	category string
+	restates string
 }
 
 func claimedRows(input []memory.Memory, emitted []emission) map[string]bool {
 	reusable := make(map[string][]claimCandidate, len(input))
+	rowContent := make(map[string]string, len(input))
 	for _, m := range input {
 		reusable[m.Content] = append(reusable[m.Content], claimCandidate{
 			id: m.ID, category: m.Category, created: m.CreatedAt,
 		})
+		rowContent[memIDKey(m.ID)] = m.Content
 	}
 	for content, bucket := range reusable {
 		sorted := append([]claimCandidate(nil), bucket...)
@@ -100,15 +103,41 @@ func claimedRows(input []memory.Memory, emitted []emission) map[string]bool {
 		reusable[content] = sorted
 	}
 	claimed := make(map[string]bool, len(input))
-	for _, e := range emitted {
+	handled := make([]bool, len(emitted))
+	// A keep or pass-through claims the row it restates by id before text-keyed
+	// reuse runs for the rest, as the replace does.
+	for i, e := range emitted {
+		if e.restates == "" {
+			continue
+		}
+		key := memIDKey(e.restates)
+		content, ok := rowContent[key]
+		if !ok || claimed[key] {
+			continue
+		}
+		bucket := reusable[content]
+		for j, c := range bucket {
+			if memIDKey(c.id) != key {
+				continue
+			}
+			claimed[key] = true
+			handled[i] = true
+			reusable[content] = append(bucket[:j:j], bucket[j+1:]...)
+			break
+		}
+	}
+	for i, e := range emitted {
+		if handled[i] {
+			continue
+		}
 		bucket := reusable[e.content]
 		if len(bucket) == 0 {
 			continue
 		}
 		pick := 0
-		for i, c := range bucket {
+		for j, c := range bucket {
 			if c.category == e.category {
-				pick = i
+				pick = j
 				break
 			}
 		}
@@ -204,7 +233,7 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 			refusedText[m.Content]--
 			continue
 		}
-		emitted = append(emitted, emission{content: m.Content, category: m.Category})
+		emitted = append(emitted, emission{content: m.Content, category: m.Category, restates: m.RestatesID})
 	}
 	claimed := claimedRows(rows, emitted)
 
