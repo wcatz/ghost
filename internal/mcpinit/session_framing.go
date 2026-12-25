@@ -71,12 +71,12 @@ func fitFraming(projectID string, frame *sessionFrame) {
 		tally := sessionTally{project: worst, globals: worst, cut: frame.cut}
 		return framingSlackBytes + len(formatSessionContext(projectID, frame.project, nil, nil, frame.learned, frame.tasks, frame.decisions, frame.interactionCount, nil, tally, frame.cwd))
 	}
-	oversized := len(frame.project) > clampedNameBytes
-	if _, withheld := memory.TokenGuardPlaceholder("project", frame.project); withheld &&
-		len(sessionProjectArg(projectID, frame.cwd)) > clampedHandleBytes {
-		oversized = true
+	handleTooLong := false
+	if _, withheld := memory.TokenGuardPlaceholder("project", frame.project); withheld {
+		handleTooLong = len(sessionProjectArg(projectID, frame.cwd)) > clampedHandleBytes
 	}
-	if oversized && framing() > sessionStartByteCap-frame.budgetReserve {
+	oversized := len(frame.project) > clampedNameBytes || handleTooLong
+	if oversized && (handleTooLong || framing() > sessionStartByteCap-frame.budgetReserve) {
 		frame.cut.clampName = true
 	}
 	limit := SessionHostLimit - frame.budgetReserve
