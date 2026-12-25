@@ -49,7 +49,7 @@ func TestReassessRechecksEligibilityAtClearTime(t *testing.T) {
 				return err
 			}}
 
-			res, _, err := Reassess(ctx, s, cls, project, true, Scope{}, nil)
+			res, reKept, err := Reassess(ctx, s, cls, project, true, Scope{}, nil)
 			if err != nil {
 				t.Fatalf("Reassess: %v", err)
 			}
@@ -61,6 +61,9 @@ func TestReassessRechecksEligibilityAtClearTime(t *testing.T) {
 			}
 			if res.Cleared != 0 {
 				t.Errorf("Cleared = %d, want 0: the row left the repair pool during classification", res.Cleared)
+			}
+			if res.ReKept != 0 || len(reKept) != 0 {
+				t.Errorf("ReKept=%d len(reKept)=%d, want 0: a row not actually cleared must not be reported as cleared", res.ReKept, len(reKept))
 			}
 			rows, err := s.GetByIDs(ctx, []string{id})
 			if err != nil || len(rows) != 1 {

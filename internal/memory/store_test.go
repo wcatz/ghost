@@ -3022,12 +3022,12 @@ func TestResolvedCandidatesAndClearResolved(t *testing.T) {
 	}
 
 	// Clearing is project-scoped and only touches already-resolved rows.
-	n, err := s.ClearResolved(ctx, testProject, []string{resolved, active, pinned})
+	cleared, err := s.ClearResolved(ctx, testProject, []string{resolved, active, pinned})
 	if err != nil {
 		t.Fatalf("ClearResolved: %v", err)
 	}
-	if n != 1 {
-		t.Errorf("ClearResolved returned %d, want 1 (only the stamped, unpinned row)", n)
+	if len(cleared) != 1 || cleared[0] != resolved {
+		t.Errorf("ClearResolved returned %v, want only [%s]", cleared, resolved)
 	}
 	cands, err := s.ResolveCandidates(ctx, testProject)
 	if err != nil {
@@ -3042,8 +3042,8 @@ func TestResolvedCandidatesAndClearResolved(t *testing.T) {
 	if !found {
 		t.Error("a cleared memory must be a resolve candidate again")
 	}
-	if empty, err := s.ClearResolved(ctx, testProject, nil); err != nil || empty != 0 {
-		t.Errorf("ClearResolved(nil) = (%d, %v), want a no-op", empty, err)
+	if empty, err := s.ClearResolved(ctx, testProject, nil); err != nil || len(empty) != 0 {
+		t.Errorf("ClearResolved(nil) = (%v, %v), want a no-op", empty, err)
 	}
 }
 
@@ -3086,12 +3086,12 @@ func TestClearResolvedRechecksEligibilityAtWriteTime(t *testing.T) {
 		}
 	}
 
-	n, err := s.ClearResolved(ctx, testProject, []string{persistent, convention, preference, eligible})
+	cleared, err := s.ClearResolved(ctx, testProject, []string{persistent, convention, preference, eligible})
 	if err != nil {
 		t.Fatalf("ClearResolved: %v", err)
 	}
-	if n != 1 {
-		t.Errorf("ClearResolved returned %d, want 1 (only the still-eligible row)", n)
+	if len(cleared) != 1 || cleared[0] != eligible {
+		t.Errorf("ClearResolved returned %v, want only [%s]", cleared, eligible)
 	}
 	rows, err := s.GetByIDs(ctx, []string{persistent, convention, preference, eligible})
 	if err != nil {

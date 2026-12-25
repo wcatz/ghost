@@ -449,8 +449,9 @@ func TestHistoryCompactNamesTheStampsItCouldNotRestore(t *testing.T) {
 	if _, err := db.Exec(`UPDATE memories SET resolved_at = '2025-12-01 09:00:00' WHERE id = ?`, id); err != nil {
 		t.Fatalf("resolve it: %v", err)
 	}
-	if n, err := s.ClearResolved(ctx, "alpha", []string{id}); err != nil || n != 1 {
-		t.Fatalf("ClearResolved: %d rows (err %v), want 1", n, err)
+	cleared, err := s.ClearResolved(ctx, "alpha", []string{id})
+	if err != nil || len(cleared) != 1 {
+		t.Fatalf("ClearResolved: %d rows (err %v), want 1", len(cleared), err)
 	}
 	for range 3 {
 		if _, err := db.Exec(

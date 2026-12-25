@@ -18,7 +18,7 @@ type reassessStore interface {
 	GetByIDs(ctx context.Context, ids []string) ([]memory.Memory, error)
 	LinksByRelationSource(ctx context.Context, projectID, relation, source string) ([]memory.Link, error)
 	ResolveKeptHashes(ctx context.Context, projectID string) (map[string]string, error)
-	ClearResolved(ctx context.Context, projectID string, ids []string) (int, error)
+	ClearResolved(ctx context.Context, projectID string, ids []string) ([]string, error)
 	MarkResolveKept(ctx context.Context, projectID string, hashes map[string]string) error
 	FlagsByMemory(ctx context.Context, projectID string) (map[string]memory.FlagEvidence, error)
 }
@@ -223,6 +223,31 @@ func Reassess(ctx context.Context, store reassessStore, cls Classifier, projectI
 			}
 		}
 	}
+	if len(reKept) > 0 {
+		ids := make([]string, len(reKept))
+		for i, m := range reKept {
+			ids[i] = m.ID
+		}
+		current, err := store.GetByIDs(ctx, ids)
+		if err != nil {
+			return res, nil, fmt.Errorf("reload reassess candidates: %w", err)
+		}
+		eligible := make(map[string]bool, len(current))
+		for _, m := range current {
+			if m.ProjectID == projectID && m.ResolvedAt != nil && !m.Pinned && !memory.StandingCategory(m.Category) && !memory.RetentionExempt(m) {
+				eligible[m.ID] = true
+			}
+		}
+		filtered := reKept[:0]
+		for _, m := range reKept {
+			if eligible[m.ID] {
+				filtered = append(filtered, m)
+				continue
+			}
+			delete(newKept, m.ID)
+		}
+		reKept = filtered
+	}
 	res.ReKept = len(reKept)
 	byID := make(map[string]memory.Memory, len(loaded))
 	for _, m := range loaded {
@@ -250,11 +275,25 @@ func Reassess(ctx context.Context, store reassessStore, cls Classifier, projectI
 		for i, m := range reKept {
 			ids[i] = m.ID
 		}
-		n, err := store.ClearResolved(ctx, projectID, ids)
+		cleared, err := store.ClearResolved(ctx, projectID, ids)
 		if err != nil {
 			return res, nil, fmt.Errorf("clear resolved: %w", err)
 		}
-		res.Cleared = n
+		clearedSet := make(map[string]bool, len(cleared))
+		for _, id := range cleared {
+			clearedSet[id] = true
+		}
+		filtered := reKept[:0]
+		for _, m := range reKept {
+			if clearedSet[m.ID] {
+				filtered = append(filtered, m)
+				continue
+			}
+			delete(newKept, m.ID)
+		}
+		reKept = filtered
+		res.ReKept = len(reKept)
+		res.Cleared = len(cleared)
 		if logger != nil {
 			logger.Info("reassess applied", "cleared", res.Cleared)
 		}
