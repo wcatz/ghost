@@ -626,25 +626,24 @@ func reportGlobalNearDuplicates(w io.Writer, store *memory.Store) {
 		_, _ = fmt.Fprintf(w, "  ! Near duplicates: _global could not be read: %v\n", err)
 		return
 	}
-	if len(pairs) == 0 {
-		return
+	if len(pairs) > 0 {
+		sample := pairs
+		more := 0
+		if len(sample) > maxStatusGlobalNearDuplicatePairs {
+			more = len(sample) - maxStatusGlobalNearDuplicatePairs
+			sample = sample[:maxStatusGlobalNearDuplicatePairs]
+		}
+		var parts []string
+		for _, pr := range sample {
+			parts = append(parts, fmt.Sprintf("%s and %s", memory.RefusalArg("memory_id", pr[0]), memory.RefusalArg("memory_id", pr[1])))
+		}
+		line := fmt.Sprintf("  ! Near duplicates: %d live near-duplicate pair(s) in _global: %s", len(pairs), strings.Join(parts, ", "))
+		if more > 0 {
+			line += fmt.Sprintf(" ... and %d more", more)
+		}
+		line += " — run `ghost reflect _global --apply` to consolidate"
+		_, _ = fmt.Fprintln(w, line)
 	}
-	sample := pairs
-	more := 0
-	if len(sample) > maxStatusGlobalNearDuplicatePairs {
-		more = len(sample) - maxStatusGlobalNearDuplicatePairs
-		sample = sample[:maxStatusGlobalNearDuplicatePairs]
-	}
-	var parts []string
-	for _, pr := range sample {
-		parts = append(parts, fmt.Sprintf("%s and %s", memory.RefusalArg("memory_id", pr[0]), memory.RefusalArg("memory_id", pr[1])))
-	}
-	line := fmt.Sprintf("  ! Near duplicates: %d live near-duplicate pair(s) in _global: %s", len(pairs), strings.Join(parts, ", "))
-	if more > 0 {
-		line += fmt.Sprintf(" ... and %d more", more)
-	}
-	line += " — run `ghost reflect _global --apply` to consolidate"
-	_, _ = fmt.Fprintln(w, line)
 	if capped {
 		_, _ = fmt.Fprintf(w, "  ! near-duplicate scan capped at %d rows for _global; rows beyond the bound were not considered (scan capped/cut)\n", memory.MaxNearDuplicateScanRows)
 	}

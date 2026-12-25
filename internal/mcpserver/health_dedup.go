@@ -40,12 +40,19 @@ func (s *Server) writeNearDuplicateBlock(ctx context.Context, sb *strings.Builde
 		stats = append(stats, projStat{name: p.Name, id: p.ID, pairs: pairs})
 	}
 	if totalPairs == 0 {
-		sb.WriteString("**Near duplicates:** no live near-duplicate pairs\n")
+		line := "**Near duplicates:** no live near-duplicate pairs"
+		if scanCapped {
+			line += " in the scanned rows (scan capped)"
+		}
+		sb.WriteString(line + "\n")
+		if scanCapped {
+			fmt.Fprintf(sb, "  _near-duplicate scan capped at %d rows for at least one project; rows beyond the bound were not considered (scan capped/cut)\n", memory.MaxNearDuplicateScanRows)
+		}
 		return
 	}
 	fmt.Fprintf(sb, "**Near duplicates:** %d live near-duplicate pair(s) across %d project(s) — these pairs read as duplicates and each loser costs a candidate slot before it is cut; `ghost reflect <project> --apply` merges them (grounded, drop-guarded)\n", totalPairs, len(stats))
 	if scanCapped {
-		sb.WriteString("  _near-duplicate scan capped at 2000 rows for at least one project; rows beyond the bound were not considered (scan capped/cut)\n")
+		fmt.Fprintf(sb, "  _near-duplicate scan capped at %d rows for at least one project; rows beyond the bound were not considered (scan capped/cut)\n", memory.MaxNearDuplicateScanRows)
 	}
 	shownProjects := 0
 	for _, st := range stats {
