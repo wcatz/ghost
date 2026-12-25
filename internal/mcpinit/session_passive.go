@@ -45,8 +45,10 @@ type sessionFrame struct {
 	covered          func(memory.Candidate) bool
 	// budgetReserve is the byte length of the handoff and separator a compact
 	// session-start puts ahead of this block. The block is fitted to the same
-	// cap minus that prefix, so the two together still fit the host's limit.
+	// cap minus that prefix. The handoff keeps its share: fitFraming first
+	// shrinks fixed text that would not fit beside it, recording that in cut.
 	budgetReserve int
+	cut           framingCut
 }
 
 func sessionGlobalReserve() map[string]int {
@@ -143,6 +145,7 @@ type sessionTally struct {
 	globals      assemble.BucketTally
 	emptyNote    string
 	asOfWithheld int
+	cut          framingCut
 }
 
 func sessionRowsFrom(items []assemble.Item) (memories, globals []sessionMemory) {
@@ -261,6 +264,7 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	tallyFor := func(trace *assemble.Trace, nProject, nGlobals int) sessionTally {
 		t := sessionTally{
 			globals: assemble.CountsFor(trace, memory.GlobalProjectID, nGlobals),
+			cut:     frame.cut,
 		}
 		if projectID != "" && projectID != memory.GlobalProjectID {
 			t.project = assemble.CountsFor(trace, projectID, nProject)
@@ -299,7 +303,7 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	})
 	if err != nil {
 		slog.Warn("ghost: session-start assembly failed, so the block has no memory rows", "error", err)
-		return nil, nil, sessionTally{}
+		return nil, nil, sessionTally{cut: frame.cut}
 	}
 	memories, globals = sessionRowsFrom(res.Items)
 	tally = tallyFor(res.Trace, len(memories), len(globals))
