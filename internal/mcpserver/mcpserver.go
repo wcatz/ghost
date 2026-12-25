@@ -1618,7 +1618,7 @@ func (s *Server) registerTools() {
 	type contextArgs struct {
 		ProjectID string `json:"project_id" jsonschema:"Project name (e.g. 'ghost', 'platform-ops')"`
 		Limit     int    `json:"limit,omitempty" jsonschema:"Max memories to return (default 20)"`
-		AsOf      string `json:"as_of,omitempty" jsonschema:"Show the project as it stood at this instant, RFC 3339 (e.g. '2026-09-20T09:00:00Z'): the wording each memory held then, including memories deleted since, and without memories that did not exist yet. Omit it for the present. Learned context, tasks and decisions are not historical — they are omitted rather than shown as they are now. A project name Ghost has never been registered is refused for as_of rather than read from the present, and the answer names the instant."`
+		AsOf      string `json:"as_of,omitempty" jsonschema:"Show the project as it stood at this instant, RFC 3339 (e.g. '2026-09-20T09:00:00Z'): the wording each memory held then, including memories deleted since, and without memories that did not exist yet. Omit it for the present. Learned context, tasks and decisions are not historical — they are omitted rather than shown as they are now. For a project name Ghost has never registered, the cross-project memories are read as they stood at that instant and the answer reports the project not registered, naming the instant."`
 	}
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -1678,12 +1678,7 @@ func (s *Server) registerTools() {
 			}
 		}
 
-		if args.ProjectID == "" {
-			if asOf != nil {
-				return &mcp.CallToolResult{
-					Content: []mcp.Content{&mcp.TextContent{Text: projectNotRegisteredAsOf(asked, *asOf)}},
-				}, nil, nil
-			}
+		if args.ProjectID == "" && asOf == nil {
 			rows, globalLine, globalRead, err := s.projectContextGlobalRows(ctx, args.Limit, nil, nil, "")
 			if err != nil {
 				return nil, nil, fmt.Errorf("get global memories: %w", err)
@@ -1707,7 +1702,12 @@ func (s *Server) registerTools() {
 		}
 
 		if asOf != nil {
-			set, err := historyReader.MemoriesAsOf(ctx, args.ProjectID, *asOf)
+			unknownProject := args.ProjectID == ""
+			readID := args.ProjectID
+			if unknownProject {
+				readID = memory.GlobalProjectID
+			}
+			set, err := historyReader.MemoriesAsOf(ctx, readID, *asOf)
 			if err != nil {
 				return nil, nil, fmt.Errorf("read memories as of %s: %w", asOf.Format(time.RFC3339), err)
 			}
@@ -1738,6 +1738,9 @@ func (s *Server) registerTools() {
 				parts = append(parts, responsePart{text: "\n(" + memory.AsOfValidityNote(*asOf, withheldAtT) + ")\n"})
 			}
 			parts = append(parts, responsePart{text: "\n(" + memory.AsOfUnversionedNote() + ")\n"})
+			if unknownProject {
+				parts = append(parts, responsePart{text: "\n" + projectNotRegisteredAsOf(asked, *asOf)})
+			}
 			text, cut := capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
 			if cut > 0 {
 				cutRows := rendered[len(rendered)-cut:]
@@ -1748,7 +1751,11 @@ func (s *Server) registerTools() {
 					})
 				}
 			}
-			s.recordAsOfProjectContext(ctx, args.ProjectID, *asOf, len(inScope), rendered, decisions)
+			recordID := args.ProjectID
+			if unknownProject {
+				recordID = memory.GlobalProjectID
+			}
+			s.recordAsOfProjectContext(ctx, recordID, *asOf, len(inScope), rendered, decisions)
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{&mcp.TextContent{Text: text}},
 			}, nil, nil

@@ -156,6 +156,55 @@ func TestProjectContextAsOfRecordsTheCallItRendered(t *testing.T) {
 	}
 }
 
+func TestProjectContextAsOfRecordsTheGlobalReadForAnUnresolvedProject(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	st, _ := projectRecordStore(t)
+	_, session := validityServerFor(t, st)
+	res := callTool(t, session, "ghost_save_global", map[string]any{
+		"content": "a cross-project preference", "category": "preference",
+	})
+	if res.IsError {
+		t.Fatalf("save_global: %s", resultText(res))
+	}
+	id, ok := extractID(resultText(res))
+	if !ok {
+		t.Fatalf("save_global carried no memory id: %q", resultText(res))
+	}
+
+	const instant = "2035-01-01T00:00:00Z"
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "no-such-project-record",
+		"as_of":      instant,
+	}))
+	if !strings.Contains(out, "a cross-project preference") || !strings.Contains(out, "as_of "+instant) {
+		t.Fatalf("the historical block did not render the global row at %s:\n%s", instant, out)
+	}
+
+	records, err := st.RetrievalRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("one historical call for an unresolved project recorded %d rows, want exactly 1. Recorded: %+v", len(records), records)
+	}
+	got := records[0]
+	if got.Source != "project_context" {
+		t.Errorf("source = %q, want project_context", got.Source)
+	}
+	if got.ProjectID != memory.GlobalProjectID {
+		t.Errorf("project_id = %q, want %q — the record names the bucket the read answered from", got.ProjectID, memory.GlobalProjectID)
+	}
+	if got.AsOf != instant {
+		t.Errorf("as_of = %q, want %q", got.AsOf, instant)
+	}
+	if got.Outcome != "answerable" || got.Reason != "not_applicable" {
+		t.Errorf("outcome/reason = (%q, %q), want (answerable, not_applicable)", got.Outcome, got.Reason)
+	}
+	if len(got.Verdicts) != 1 || got.Verdicts[0].ID != id || !got.Verdicts[0].Kept {
+		t.Errorf("verdicts = %+v, want the one rendered global row %s kept", got.Verdicts, id)
+	}
+}
+
 func TestProjectContextAsOfRecordsWithheldAndCutRowsAsDropped(t *testing.T) {
 	st, _ := projectRecordStore(t)
 	_, session := validityServerFor(t, st)
