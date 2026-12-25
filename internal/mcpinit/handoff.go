@@ -3,6 +3,8 @@ package mcpinit
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -432,6 +434,18 @@ func handoffHoldsSecret(field, text string) bool {
 	return memory.RejectSecret(field, text) != nil
 }
 
+// handoffSessionKey is the session_handoff identity for a session id. An
+// ordinary id is its own key; a token-shaped id becomes a fixed marker plus a
+// digest of the id, so the raw value is never stored or replayed and two such
+// sessions still keep distinct rows.
+func handoffSessionKey(sessionID string) string {
+	if !handoffHoldsSecret("session id", sessionID) {
+		return sessionID
+	}
+	sum := sha256.Sum256([]byte(sessionID))
+	return "withheld-session-sha256:" + hex.EncodeToString(sum[:])
+}
+
 // collectHandoffFiles takes paths only from structured tool-call fields, never
 // from prose that happens to mention a path-shaped string.
 func collectHandoffFiles(obj map[string]any, out *handoffScan, seen map[string]bool) {
@@ -443,6 +457,9 @@ func collectHandoffFiles(obj map[string]any, out *handoffScan, seen map[string]b
 				switch k {
 				case "file_path", "filepath", "filename", "path":
 					if s, ok := val.(string); ok && strings.ContainsAny(s, `/\`) && len(s) < 500 {
+						if handoffHoldsSecret("file path", s) {
+							continue
+						}
 						key := "file:" + s
 						if !seen[key] && len(out.Files) < maxHandoffFiles {
 							seen[key] = true
@@ -485,8 +502,30 @@ func formatHandoff(scan handoffScan, sessionID, transcriptPath string) string {
 		fmt.Fprintf(&b, "- Files in play: %s\n", strings.Join(fs, ", "))
 	}
 	fmt.Fprintf(&b, "- Raw history: session `%s`, transcript position %d of %s\n",
-		assemble.Token(sessionID), scan.Position, assemble.Data(transcriptPath))
+		memory.GuardedToken("session id", sessionID), scan.Position,
+		assemble.Data(memory.GuardedText("transcript path", transcriptPath)))
 	return b.String()
+}
+
+// withholdHandoffTokenLines drops the token-shaped lines of a handoff stored
+// before the write-side guard, so replay never hands the value to a new
+// session. Clean lines survive; a value the line pass still detects withholds
+// the whole handoff.
+func withholdHandoffTokenLines(content string) string {
+	if !handoffHoldsSecret("handoff", content) {
+		return content
+	}
+	lines := strings.Split(content, "\n")
+	for i, line := range lines {
+		if label, withheld := memory.WithheldLabel("handoff line", line); withheld {
+			lines[i] = label
+		}
+	}
+	redacted := strings.Join(lines, "\n")
+	if handoffHoldsSecret("handoff", redacted) {
+		return ""
+	}
+	return redacted
 }
 
 // runPreCompact is the pre-compact hook. It saves durable facts the same way a
@@ -541,8 +580,8 @@ func runPreCompact(p hostevent.Payload, stderr io.Writer) {
 	defer closeWrite()
 	if err := writeStore.SaveHandoff(context.Background(), memory.SessionHandoff{
 		ProjectID:          projectID,
-		SessionID:          p.SessionID,
-		TranscriptPath:     p.TranscriptPath,
+		SessionID:          handoffSessionKey(p.SessionID),
+		TranscriptPath:     memory.GuardedText("transcript path", p.TranscriptPath),
 		TranscriptPosition: scan.Position,
 		Content:            content,
 	}); err != nil {
@@ -598,9 +637,9 @@ func latestHandoffFor(projectID, sessionID string, now time.Time) string {
 	}
 	defer func() { _ = db.Close() }()
 	store := sessionStore(db)
-	h, ok, err := store.HandoffForSession(context.Background(), projectID, sessionID, now)
+	h, ok, err := store.HandoffForSession(context.Background(), projectID, handoffSessionKey(sessionID), now)
 	if err != nil || !ok {
 		return ""
 	}
-	return h.Content
+	return withholdHandoffTokenLines(h.Content)
 }
