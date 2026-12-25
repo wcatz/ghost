@@ -513,6 +513,11 @@ const ReasonSliceBudget = reasonSliceBudget
 // the response byte cap.
 const ReasonBudgetDropped = reasonBudgetDropped
 
+// ReasonAllOverBudget is the empty reason for a block whose every row was cut
+// to fit the response byte cap. It is exported beside the other reasons so a
+// surface filling its own record names the token from the one definition.
+const ReasonAllOverBudget = reasonAllOverBudget
+
 // StageValidity is the trace stage token for a row withheld by its validity
 // window.
 const StageValidity = stageValidity

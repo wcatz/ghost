@@ -26,9 +26,17 @@ type responsePart struct {
 	// row left. Without it a sole oversized row is kept whole so the caller
 	// still receives the one row it asked for.
 	dropSole bool
+	// itemID identifies the memory row this part renders, when it is one, so a
+	// render-level cut can be recorded as a response-fit drop.
+	itemID string
 }
 
 func capResponseParts(parts []responsePart, budget int, advice string) (string, int) {
+	text, cut, _ := capResponsePartsTracked(parts, budget, advice)
+	return text, cut
+}
+
+func capResponsePartsTracked(parts []responsePart, budget int, advice string) (string, int, []bool) {
 	total := 0
 	framing := 0
 	var unpinned, pinned []int
@@ -44,10 +52,10 @@ func capResponseParts(parts []responsePart, budget int, advice string) (string, 
 		}
 	}
 	if budget <= 0 || total <= budget {
-		return joinResponseParts(parts), 0
+		return joinResponseParts(parts), 0, nil
 	}
 	if framing >= budget {
-		return joinResponseParts(parts), 0
+		return joinResponseParts(parts), 0, nil
 	}
 	order := make([]int, 0, len(parts))
 	for i := len(unpinned) - 1; i >= 0; i-- {
@@ -57,7 +65,7 @@ func capResponseParts(parts []responsePart, budget int, advice string) (string, 
 		order = append(order, pinned[i])
 	}
 	if len(order) == 0 {
-		return joinResponseParts(parts), 0
+		return joinResponseParts(parts), 0, nil
 	}
 	cutSet := make([]bool, len(parts))
 	pinnedCut := 0
@@ -94,7 +102,7 @@ func capResponseParts(parts []responsePart, budget int, advice string) (string, 
 		notice := cutNotice(cut)
 		kept := trimmedParts(parts, cutSet)
 		if textsLen(kept)+len(notice) <= budget {
-			return strings.Join(kept, "") + notice, cut
+			return strings.Join(kept, "") + notice, cut, cutSet
 		}
 	}
 	cut := len(order) - 1
@@ -103,11 +111,26 @@ func capResponseParts(parts []responsePart, budget int, advice string) (string, 
 		mark(at)
 		n := cut + 1
 		notice := cutNotice(n)
-		return strings.Join(trimmedParts(parts, cutSet), "") + notice, n
+		return strings.Join(trimmedParts(parts, cutSet), "") + notice, n, cutSet
 	}
 	rowAlone := len(parts[at].text) > budget
 	notice := responseCapNoticeFirstKept(cut, budget, len(pinned) > 0, rowAlone) + responseCapPinnedNotice(pinnedCut, budget) + cutNotes
-	return strings.Join(trimmedParts(parts, cutSet), "") + notice, cut
+	return strings.Join(trimmedParts(parts, cutSet), "") + notice, cut, cutSet
+}
+
+// cutResponseItemIDs returns the memory rows removed by a render-level cap.
+func cutResponseItemIDs(parts []responsePart, cutSet []bool) map[string]bool {
+	var ids map[string]bool
+	for i, p := range parts {
+		if i >= len(cutSet) || !cutSet[i] || p.itemID == "" {
+			continue
+		}
+		if ids == nil {
+			ids = map[string]bool{}
+		}
+		ids[p.itemID] = true
+	}
+	return ids
 }
 
 func trimmedParts(parts []responsePart, cutSet []bool) []string {
@@ -219,6 +242,20 @@ func responseSection(priorLen int, heading string, rows []string, pinned []bool,
 		parts = append(parts, responsePart{text: notes})
 	}
 	parts[0].section = len(parts) - 1
+	return parts
+}
+
+// responseItemSection is responseSection for memory items, tagging each row
+// part with its id so a render-level cut can be recorded against that row.
+func responseItemSection(priorLen int, heading string, items []assemble.Item, notes string) []responsePart {
+	parts := responseSection(priorLen, heading, itemLines(items), itemPins(items), notes)
+	if len(items) > 0 && len(parts) > 0 {
+		for i := range items {
+			if i+1 < len(parts) {
+				parts[i+1].itemID = items[i].ID
+			}
+		}
+	}
 	return parts
 }
 

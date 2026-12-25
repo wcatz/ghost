@@ -13,7 +13,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wcatz/ghost/internal/assemble"
 	"github.com/wcatz/ghost/internal/memory"
 )
 
@@ -306,6 +309,32 @@ func TestProjectContextAsOfRecordsSoleOversizedRowAsKept(t *testing.T) {
 	}
 }
 
+func TestRecordAsOfProjectContextReportsAllOverBudgetWhenCapCutEveryRow(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	st, _ := projectRecordStore(t)
+	srv := New(st, recordTestLogger(), "test")
+	const cutID = "cutbycap"
+	srv.recordAsOfProjectContext(t.Context(), "vproj", time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC), 1, nil,
+		[]assemble.Decision{{
+			ID: cutID, ProjectID: "vproj", Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
+		}})
+
+	records, err := st.RetrievalRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("recorded %d rows, want exactly 1. Recorded: %+v", len(records), records)
+	}
+	if records[0].Outcome != string(assemble.OutcomeEmpty) || records[0].Reason != assemble.ReasonAllOverBudget {
+		t.Errorf("outcome/reason = (%q, %q), want (empty, all_over_budget)", records[0].Outcome, records[0].Reason)
+	}
+	if len(records[0].Verdicts) != 1 || records[0].Verdicts[0].ID != cutID || records[0].Verdicts[0].Kept ||
+		records[0].Verdicts[0].Stage != assemble.StageResponseFit || records[0].Verdicts[0].Reason != assemble.ReasonBudgetDropped {
+		t.Errorf("verdicts = %+v, want one response_fit drop for %s", records[0].Verdicts, cutID)
+	}
+}
+
 func TestProjectContextAsOfRecordsEmptyOutcomeReasons(t *testing.T) {
 	t.Run("no memories", func(t *testing.T) {
 		st, _ := projectRecordStore(t)
@@ -430,7 +459,7 @@ func TestTheGlobalMemoriesResourceRecordsItsRead(t *testing.T) {
 	got := records[0]
 	if got.Source != "project_context" {
 		t.Errorf("source = %q, want project_context — this surface reaches the assembler through "+
-			"assembleProjectContext, and the audit splits its denominators by this column", got.Source)
+			"assembleProjectContextTo and writes its record after the render cap, and the audit splits its denominators by this column", got.Source)
 	}
 	if got.ProjectID != memory.GlobalProjectID {
 		t.Errorf("project_id = %q, want %q — it read the cross-project bucket, so that is what the row is a statement about",
@@ -612,5 +641,148 @@ func TestAProjectContextWhoseRecordIsRefusedStillRendersTheSameBlock(t *testing.
 	if len(records) != 1 {
 		t.Errorf("the table holds %d row(s) after a refused record, want the control run's 1 — a refused write must "+
 			"leave nothing behind. Recorded: %+v", len(records), records)
+	}
+}
+
+func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	seed := func(t *testing.T, st *memory.Store) []string {
+		t.Helper()
+		ctx := context.Background()
+		ids := make([]string, 0, 40)
+		for i := 0; i < 20; i++ {
+			pid := fmt.Sprintf("projrow%02d", i)
+			if _, err := st.CreateWithIDFromCorpus(ctx, "vproj", pid, memory.Memory{
+				Category: "fact", Content: fmt.Sprintf("project row %02d %s", i, strings.Repeat("p", 7900)),
+				Source: "mcp", Importance: 0.6,
+			}); err != nil {
+				t.Fatalf("seed project row %s: %v", pid, err)
+			}
+			ids = append(ids, pid)
+			gid := fmt.Sprintf("globrow%02d", i)
+			if _, err := st.CreateWithIDFromCorpus(ctx, memory.GlobalProjectID, gid, memory.Memory{
+				Category: "fact", Content: fmt.Sprintf("global row %02d %s", i, strings.Repeat("g", 7900)),
+				Source: "mcp", Importance: 0.5,
+			}); err != nil {
+				t.Fatalf("seed global row %s: %v", gid, err)
+			}
+			ids = append(ids, gid)
+		}
+		return ids
+	}
+
+	cases := []struct {
+		name          string
+		records       int
+		wantEmptyRead bool
+		render        func(t *testing.T, srv *Server, session *mcp.ClientSession) string
+	}{
+		{
+			name: "project context tool", records: 1,
+			render: func(t *testing.T, _ *Server, session *mcp.ClientSession) string {
+				return resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "vproj"}))
+			},
+		},
+		{
+			name: "project context tool unknown project", records: 1,
+			render: func(t *testing.T, _ *Server, session *mcp.ClientSession) string {
+				return resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "nosuchproject"}))
+			},
+		},
+		{
+			name: "project context resource", records: 2, wantEmptyRead: true,
+			render: func(t *testing.T, srv *Server, _ *mcp.ClientSession) string {
+				text, err := srv.buildProjectContext(context.Background(), "vproj", "", searchResponseMaxBytes)
+				if err != nil {
+					t.Fatalf("buildProjectContext: %v", err)
+				}
+				return text
+			},
+		},
+		{
+			name: "project context resource global bucket", records: 1,
+			render: func(t *testing.T, srv *Server, _ *mcp.ClientSession) string {
+				text, err := srv.buildProjectContext(context.Background(), memory.GlobalProjectID, "", searchResponseMaxBytes)
+				if err != nil {
+					t.Fatalf("buildProjectContext: %v", err)
+				}
+				return text
+			},
+		},
+		{
+			name: "global memories resource", records: 1,
+			render: func(t *testing.T, srv *Server, _ *mcp.ClientSession) string {
+				return renderGlobalMemoriesResource(t, srv)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, _ := projectRecordStore(t)
+			ids := seed(t, st)
+			srv, session := validityServerFor(t, st)
+			out := tc.render(t, srv, session)
+
+			rendered := map[string]bool{}
+			for _, id := range ids {
+				if strings.Contains(out, id) {
+					rendered[id] = true
+				}
+			}
+			if len(rendered) == 0 || len(rendered) == len(ids) {
+				t.Fatalf("fixture did not overflow the response cap: %d of %d rows rendered", len(rendered), len(ids))
+			}
+
+			records, err := st.RetrievalRecords(t.Context(), 10)
+			if err != nil {
+				t.Fatalf("RetrievalRecords: %v", err)
+			}
+			if len(records) != tc.records {
+				t.Fatalf("recorded %d rows, want %d. Recorded: %+v", len(records), tc.records, records)
+			}
+
+			keptAnywhere := map[string]bool{}
+			responseFitDropped := 0
+			emptyRecords := 0
+			for i, rec := range records {
+				keptCount := 0
+				for _, v := range rec.Verdicts {
+					if v.Kept {
+						keptCount++
+						keptAnywhere[v.ID] = true
+						if _, ok := rendered[v.ID]; !ok {
+							t.Errorf("record %d keeps %s, but the answer does not render it", i, v.ID)
+						}
+						continue
+					}
+					if v.Stage == "response_fit" && v.Reason == "response_budget" {
+						responseFitDropped++
+						if _, ok := rendered[v.ID]; ok {
+							t.Errorf("record %d dropped %s at response_fit, but the answer renders it", i, v.ID)
+						}
+					}
+				}
+				if keptCount == 0 {
+					emptyRecords++
+					if rec.Outcome == string(assemble.OutcomeAnswerable) || rec.Outcome != string(assemble.OutcomeEmpty) ||
+						rec.Reason != assemble.ReasonAllOverBudget {
+						t.Errorf("record %d has no kept verdict; outcome/reason = (%q, %q), want (%q, %q)",
+							i, rec.Outcome, rec.Reason, assemble.OutcomeEmpty, assemble.ReasonAllOverBudget)
+					}
+				}
+			}
+			for id := range rendered {
+				if !keptAnywhere[id] {
+					t.Errorf("rendered row %s is not recorded as kept in any record: %+v", id, records)
+				}
+			}
+			if responseFitDropped == 0 {
+				t.Error("no row cut by the render-level response cap was recorded as dropped at response_fit")
+			}
+			if tc.wantEmptyRead && emptyRecords == 0 {
+				t.Errorf("no read had all its rows removed by the render cap; records: %+v", records)
+			}
+		})
 	}
 }
