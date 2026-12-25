@@ -184,7 +184,7 @@ func TestHealthNearDuplicateScanCappedWithoutPair(t *testing.T) {
 	if nearLine != wantNear {
 		t.Fatalf("capped no-pairs line = %q, want %q:\n%s", nearLine, wantNear, text)
 	}
-	if !strings.Contains(text, "near-duplicate scan capped at 2000 rows for at least one project") {
+	if !strings.Contains(text, fmt.Sprintf("near-duplicate scan capped at %d rows for at least one project", memory.MaxNearDuplicateScanRows)) {
 		t.Fatalf("capped scan without a scanned pair must disclose the row bound:\n%s", text)
 	}
 }
