@@ -203,22 +203,6 @@ func runCompactSessionStart(input sessionStartInput, host hostevent.Source, stdo
 	cfg := config.LoadForHook()
 	projectID, project, memories, globals, learned, tasks, decisions, interactionCount, tally := loadSessionContextForWithHandoff(cwd, cfg, input.SessionID, hostInstructionCover(host, cwd), handoff)
 	block := formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally, cwd)
-	if len(handoff)+len(block) > SessionHostLimit {
-		// The block already claims its all-cut framing, so the handoff is
-		// trimmed to the remaining budget to keep handoff+block inside the
-		// host's output limit. When the block alone exceeds the host limit,
-		// keep a bounded handoff and trim the block to the remainder.
-		room := SessionHostLimit - len(block)
-		if room > 0 {
-			handoff = boundedHandoff(handoff, room)
-		} else {
-			handoff = boundedHandoff(handoff, handoffByteCap)
-			if len(handoff) > SessionHostLimit {
-				handoff = boundedHandoff(handoff, SessionHostLimit)
-			}
-			block = memory.TruncateUTF8(block, SessionHostLimit-len(handoff))
-		}
-	}
 	out := handoff + block
 	_, _ = fmt.Fprint(stdout, out)
 
@@ -367,9 +351,17 @@ func formatSessionContext(projectID, project string, asOf *time.Time, memories [
 		name = placeholder
 		projectArg = sessionProjectArg(projectID, cwd)
 	}
+	noArg := sessionProjectArgNone
+	if tally.cut.clampName {
+		name, projectArg = clampedProjectHeading(projectID, project, cwd)
+		if placeholder, withheld := memory.TokenGuardPlaceholder("project", project); withheld {
+			name = placeholder
+		}
+		noArg = sessionProjectArgTooLong
+	}
 	fmt.Fprintf(&sb, "## Ghost context: %s\n", name)
 	if projectArg == "" {
-		fmt.Fprintln(&sb, sessionProjectArgNone)
+		fmt.Fprintln(&sb, noArg)
 	} else {
 		fmt.Fprintf(&sb, "Use project_id: %s for all ghost_* tool calls.\n", projectArg)
 	}
@@ -427,6 +419,9 @@ func formatSessionContext(projectID, project string, asOf *time.Time, memories [
 	}
 
 	sb.WriteString(globalSection)
+	if notice := tally.cut.notice(); notice != "" {
+		sb.WriteString("\n" + notice)
+	}
 
 	if interactionCount > 0 {
 		fmt.Fprintf(&sb, "\n**Session #%d** with this project.\n", interactionCount)
@@ -1004,12 +999,16 @@ func loadSessionContextFrom(dbPath, cwd string, cfg *config.Config, clock func()
 		`SELECT interaction_count FROM ghost_state WHERE project_id = ?`, projectID,
 	).Scan(&interactionCount)
 
-	record, closeRecord := sessionRecordSink(dbPath)
-	memories, globals, tally = loadSessionPassive(context.Background(), store, cfg, projectID, now, record, sessionID, sessionFrame{
+	frame := sessionFrame{
 		covered: covered,
 		project: project, cwd: cwd, learned: learned, tasks: tasks, decisions: decisions, interactionCount: interactionCount,
 		budgetReserve: handoffReserve(handoff),
-	})
+	}
+	fitFraming(projectID, &frame)
+	learned, tasks, decisions = frame.learned, frame.tasks, frame.decisions
+
+	record, closeRecord := sessionRecordSink(dbPath)
+	memories, globals, tally = loadSessionPassive(context.Background(), store, cfg, projectID, now, record, sessionID, frame)
 	closeRecord()
 
 	return
