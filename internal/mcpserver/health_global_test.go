@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,89 @@ import (
 	"github.com/wcatz/ghost/internal/memory"
 	"github.com/wcatz/ghost/internal/reflection"
 )
+
+// TestHealthNearDuplicatesAlwaysListsGlobalUnderCap: _global has no
+// unattended consolidation path, so its pair line is never one the
+// per-project detail cap omits, even when ten other projects fill the list.
+// The cap still holds the detail list at maxHealthNearDuplicateProjects.
+func TestHealthNearDuplicatesAlwaysListsGlobalUnderCap(t *testing.T) {
+	store, _ := testStoreWithPath(t)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	srv := New(store, logger, "test")
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		t.Fatalf("EnsureProject _global: %v", err)
+	}
+	other := maxHealthNearDuplicateProjects + 1
+	for i := 0; i < other; i++ {
+		p := fmt.Sprintf("proj%02d", i)
+		if err := store.EnsureProject(ctx, p, filepath.Join(t.TempDir(), p), fmt.Sprintf("a%02d", i)); err != nil {
+			t.Fatalf("EnsureProject %s: %v", p, err)
+		}
+		for _, content := range []string{
+			fmt.Sprintf("project%02d alpha beta gamma delta epsilon", i),
+			fmt.Sprintf("project%02d alpha beta gamma delta zeta", i),
+		} {
+			if _, err := store.Create(ctx, p, memory.Memory{
+				Category: "fact", Content: content, Importance: 0.5, Source: "mcp",
+			}); err != nil {
+				t.Fatalf("Create in %s: %v", p, err)
+			}
+		}
+	}
+	var globalIDs []string
+	for _, content := range []string{
+		"global alpha beta gamma delta epsilon",
+		"global alpha beta gamma delta zeta",
+	} {
+		id, err := store.Create(ctx, memory.GlobalProjectID, memory.Memory{
+			Category: "fact", Content: content, Importance: 0.5, Source: "mcp",
+		})
+		if err != nil {
+			t.Fatalf("Create in _global: %v", err)
+		}
+		globalIDs = append(globalIDs, id)
+	}
+
+	out := ghostHealthText(t, srv)
+	if !strings.Contains(out, fmt.Sprintf("**Near duplicates:** %d live near-duplicate pair(s) across %d project(s)",
+		other+1, other+1)) {
+		t.Fatalf("ghost_health near-duplicate header wrong:\n%s", out)
+	}
+	_, near, ok := strings.Cut(out, "**Near duplicates:**")
+	if !ok {
+		t.Fatalf("ghost_health missing Near duplicates section:\n%s", out)
+	}
+	var globalLine string
+	details := 0
+	for _, line := range strings.Split(near, "\n")[1:] {
+		if !strings.HasPrefix(line, "  ") {
+			break
+		}
+		if !strings.HasPrefix(line, "  - ") {
+			continue
+		}
+		details++
+		if strings.Contains(line, "global (_global):") {
+			globalLine = line
+		}
+	}
+	if globalLine == "" {
+		t.Fatalf("ghost_health near-duplicate block omitted _global:\n%s", out)
+	}
+	for _, id := range globalIDs {
+		if !strings.Contains(globalLine, id) {
+			t.Errorf("_global near-duplicate line missing pair id %s:\n%s", id, globalLine)
+		}
+	}
+	if details != maxHealthNearDuplicateProjects {
+		t.Errorf("near-duplicate detail lines = %d, want cap %d:\n%s", details, maxHealthNearDuplicateProjects, out)
+	}
+	wantMore := fmt.Sprintf("... and %d more project(s) with pairs", other+1-maxHealthNearDuplicateProjects)
+	if !strings.Contains(near, wantMore) {
+		t.Errorf("near-duplicate block missing %q:\n%s", wantMore, out)
+	}
+}
 
 // TestHealthReportsGlobal seeds a sandbox store with _global near-duplicate
 // reflection rows and asserts ghost_health renders the _global section with the

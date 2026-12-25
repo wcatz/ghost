@@ -54,6 +54,18 @@ func (s *Server) writeNearDuplicateBlock(ctx context.Context, sb *strings.Builde
 	if scanCapped {
 		fmt.Fprintf(sb, "  _near-duplicate scan capped at %d rows for at least one project; rows beyond the bound were not considered (scan capped/cut)\n", memory.MaxNearDuplicateScanRows)
 	}
+	// _global has no unattended consolidation path, so its line is never one
+	// the per-project detail cap omits: list it first and let the cap hold the
+	// whole detail list, _global included, at maxHealthNearDuplicateProjects.
+	for i, st := range stats {
+		if st.id != memory.GlobalProjectID || i == 0 {
+			continue
+		}
+		global := stats[i]
+		copy(stats[1:i+1], stats[0:i])
+		stats[0] = global
+		break
+	}
 	shownProjects := 0
 	for _, st := range stats {
 		if shownProjects >= maxHealthNearDuplicateProjects {
