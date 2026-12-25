@@ -234,9 +234,17 @@ func Reassess(ctx context.Context, store reassessStore, cls Classifier, projectI
 		}
 		eligible := make(map[string]bool, len(current))
 		for _, m := range current {
-			if m.ProjectID == projectID && m.ResolvedAt != nil && !m.Pinned && !memory.StandingCategory(m.Category) && !memory.RetentionExempt(m) {
+			if m.ProjectID != "" {
+				if m.ProjectID != projectID || m.ResolvedAt == nil || m.Pinned || memory.StandingCategory(m.Category) || memory.RetentionExempt(m) {
+					continue
+				}
 				eligible[m.ID] = true
+				continue
 			}
+			if m.Pinned || memory.StandingCategory(m.Category) || memory.RetentionExempt(m) {
+				continue
+			}
+			eligible[m.ID] = true
 		}
 		filtered := reKept[:0]
 		for _, m := range reKept {
