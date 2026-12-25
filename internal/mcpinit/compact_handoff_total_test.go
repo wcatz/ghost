@@ -187,7 +187,7 @@ func TestCompactSessionStartIssue2296Fixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 
 	// Project name padded to 2600 bytes.
 	name := strings.Repeat("p", 2600)
