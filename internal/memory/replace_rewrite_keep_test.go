@@ -94,3 +94,52 @@ func TestReplaceNonManualRewriteDoesNotClaimKeptRow(t *testing.T) {
 		})
 	}
 }
+
+// TestReplaceNonManualRestatedRowWithChangedContentInvalidatesCaches pins that a
+// keep/pass-through emission can restate a row by id while carrying different
+// content (for example after clamping). Reusing the row must not leave derived
+// caches computed for the old content behind.
+func TestReplaceNonManualRestatedRowWithChangedContentInvalidatesCaches(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	oldContent := "the queue backend is redis lists and this is the original long note"
+	newContent := "the queue backend is redis lists and this is the clamped note"
+	id, err := s.Create(ctx, testProject, Memory{
+		Category: "fact", Content: oldContent, Source: "mcp", Importance: 0.5,
+		Tags: []string{"queue"}, Agent: "codex",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	vec := []float32{1, 0, 0}
+	if err := s.StoreEmbedding(ctx, id, vec, "test-model"); err != nil {
+		t.Fatalf("StoreEmbedding: %v", err)
+	}
+	if err := s.MarkLinkScanned(ctx, id, vec); err != nil {
+		t.Fatalf("MarkLinkScanned: %v", err)
+	}
+
+	_, _, _, _, err = s.ReplaceNonManual(ctx, testProject, []Memory{{
+		Category: "fact", Content: newContent, Importance: 0.5, Tags: []string{"queue"},
+		RestatesID: id,
+	}}, "", nil)
+	if err != nil {
+		t.Fatalf("ReplaceNonManual: %v", err)
+	}
+
+	got := getOne(t, s, id)
+	if got.Content != newContent {
+		t.Fatalf("content = %q, want %q", got.Content, newContent)
+	}
+	if _, err := s.GetEmbedding(ctx, id); err == nil {
+		t.Error("embedding should be deleted after content change during restated reuse")
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM link_scans WHERE memory_id = ?`, id).Scan(&n); err != nil {
+		t.Fatalf("count link_scans: %v", err)
+	}
+	if n != 0 {
+		t.Error("link_scans row should be deleted after content change during restated reuse")
+	}
+}

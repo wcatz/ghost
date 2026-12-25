@@ -4873,6 +4873,16 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 				}
 				reflected = append(reflected, id)
 			default:
+				if stored.content != m.Content {
+					if _, err := tx.ExecContext(ctx,
+						`DELETE FROM memory_embeddings WHERE memory_id = ?`, id); err != nil {
+						return nil, EmissionDrops{}, 0, nil, fmt.Errorf("invalidate embedding for reused memory: %w", err)
+					}
+					if _, err := tx.ExecContext(ctx,
+						`DELETE FROM link_scans WHERE memory_id = ?`, id); err != nil {
+						return nil, EmissionDrops{}, 0, nil, fmt.Errorf("invalidate link scan for reused memory: %w", err)
+					}
+				}
 				if _, err := tx.ExecContext(ctx, `
 					UPDATE memories
 					SET category = ?, content = ?, importance = ?, source = 'reflection', tags = ?,
