@@ -363,6 +363,43 @@ func TestLifecycleNoBackendWithInputStillRecordsFailure(t *testing.T) {
 	}
 }
 
+func TestLifecycleNoBackendUnresolvedProjectStillRecordsFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the ghost binary")
+	}
+	bin := buildGhostForBoundTest(t)
+	dataHome := isolatedLifecycleEnv(t)
+	home := filepath.Dir(dataHome)
+	// The store exists and is readable, but holds no project by this name.
+	seedFrozenOnlyProject(t, dataHome, "someotherproject")
+	const project = "nosuchproject"
+
+	cmd := exec.Command(bin, "lifecycle", "--project", project, "--source", "claude-code")
+	cmd.Env = frozenReflectEnv(home, dataHome, filepath.Join(home, "no-such-claude"))
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	if err == nil {
+		t.Fatalf("lifecycle with no CLI backend over an unresolved project exited 0:\n%s", out.String())
+	}
+	ee, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("run lifecycle: %v", err)
+	}
+	if ee.ExitCode() != 1 {
+		t.Errorf("exit = %d, want 1; output:\n%s", ee.ExitCode(), out.String())
+	}
+	marker := filepath.Join(dataHome, "ghost", mcpinit.LifecycleFailureMarkerFile(project))
+	b, err := os.ReadFile(marker) //nolint:gosec // a path this test chose
+	if err != nil {
+		t.Fatalf("lifecycle with no CLI backend over an unresolved project recorded no marker: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(string(b), mcpinit.NoLLMBackendError) {
+		t.Errorf("marker %q does not record the missing backend", b)
+	}
+}
+
 func TestReflectFrozenNoOpWithholdsTokenShapedProjectOperand(t *testing.T) {
 	dataHome := isolatedLifecycleEnv(t)
 	if err := os.MkdirAll(filepath.Join(dataHome, "ghost"), 0o700); err != nil {

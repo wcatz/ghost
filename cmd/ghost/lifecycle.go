@@ -302,8 +302,10 @@ func projectHasConsolidatableInput(projectName string) bool {
 	store := memory.NewStore(db, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	// A miss is an empty id with a nil error, and counting it would read as a
+	// confident zero.
 	projectID, _, err := store.ResolveProject(ctx, projectName)
-	if err != nil {
+	if err != nil || projectID == "" {
 		return true
 	}
 	count, err := store.CountConsolidatableMemories(ctx, projectID)
