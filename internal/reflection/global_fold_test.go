@@ -170,6 +170,12 @@ func TestPlanGlobalFoldChecksIdenticalRowsLinearly(t *testing.T) {
 // and self-opposed wording, the grouped plan is the ungrouped one.
 func TestDuplicateClustersGroupingDoesNotChangeThePlan(t *testing.T) {
 	variants := []string{"tabs spaces", "use tabs avoid spaces", "use spaces avoid tabs", "use tabs spaces", "avoid tabs spaces", "prefer tabs spaces", "prefer spaces tabs", "never tabs spaces"}
+	scopes := []map[string]string{
+		nil,
+		{"environment": "production"},
+		{"environment": "staging"},
+		{"environment": "production", "region": "us"},
+	}
 	rng := rand.New(rand.NewPCG(1, 2))
 	for round := 0; round < 500; round++ {
 		mems := make([]memory.Memory, 12)
@@ -178,7 +184,8 @@ func TestDuplicateClustersGroupingDoesNotChangeThePlan(t *testing.T) {
 		groups := map[string]int{}
 		for i := range mems {
 			mems[i].Content = "indentation go source files: " + variants[rng.IntN(len(variants))]
-			profiles[i] = newPolarityProfile(mems[i].Content)
+			mems[i].Scope = scopes[rng.IntN(len(scopes))]
+			profiles[i] = newPolarityProfile(mems[i].Content, mems[i].Scope)
 			key := profiles[i].groupKey()
 			if _, ok := groups[key]; !ok {
 				groups[key] = len(groups)
@@ -191,5 +198,40 @@ func TestDuplicateClustersGroupingDoesNotChangeThePlan(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("round %d: grouped %v, ungrouped %v for %+v", round, got, want, mems)
 		}
+	}
+}
+
+func TestPlanGlobalFoldKeepsConflictingScopesApart(t *testing.T) {
+	mems := []memory.Memory{
+		{
+			ID:         "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+			Category:   "fact",
+			Content:    "the api url is https://api.internal",
+			Importance: 0.5,
+			Scope:      map[string]string{"environment": "production"},
+		},
+		{
+			ID:         "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+			Category:   "fact",
+			Content:    "the api url is https://api.internal",
+			Importance: 0.9,
+			Scope:      map[string]string{"environment": "staging"},
+		},
+	}
+	clusters := PlanGlobalFold(mems)
+	if len(clusters) != 0 {
+		t.Fatalf("conflicting scopes must not fold, got %+v", clusters)
+	}
+
+	// A same-scoped duplicate may fold, but a conflicting-scope row in the same
+	// near-duplicate group must not be absorbed by the group shortcut.
+	three := []memory.Memory{
+		{ID: "A", Category: "fact", Content: "the api url is https://api.internal", Importance: 0.5, Scope: map[string]string{"environment": "production"}},
+		{ID: "B", Category: "fact", Content: "the api url is https://api.internal", Importance: 0.9, Scope: map[string]string{"environment": "production"}},
+		{ID: "C", Category: "fact", Content: "the api url is https://api.internal", Importance: 0.8, Scope: map[string]string{"environment": "staging"}},
+	}
+	got := PlanGlobalFold(three)
+	if len(got) != 1 || got[0].Survivor.ID != "A" || len(got[0].Folded) != 1 || got[0].Folded[0].ID != "B" {
+		t.Fatalf("want production pair folded and staging kept apart, got %+v", got)
 	}
 }

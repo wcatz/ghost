@@ -4231,7 +4231,7 @@ func inheritedScope(ctx context.Context, tx *sql.Tx, projectID string, m Memory)
 	}
 
 	var fold scopeFold
-	for _, id := range m.ReplacesIDs {
+	for _, id := range claimedSourceIDs(m) {
 		if id == "" {
 			continue
 		}
@@ -4258,6 +4258,15 @@ func inheritedScope(ctx context.Context, tx *sql.Tx, projectID string, m Memory)
 		}
 	}
 	return fold.result()
+}
+
+// claimedSourceIDs is every stored row an emission speaks for: the row it
+// restates, if any, and the rows it replaces.
+func claimedSourceIDs(m Memory) []string {
+	if m.RestatesID == "" {
+		return m.ReplacesIDs
+	}
+	return append([]string{m.RestatesID}, m.ReplacesIDs...)
 }
 
 type scopeFold struct {
@@ -4626,7 +4635,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		}
 	}
 	keepRefusedSources := func(m Memory) {
-		for _, replaced := range m.ReplacesIDs {
+		for _, replaced := range claimedSourceIDs(m) {
 			if _, stored := candidatesByID[replaced]; stored {
 				concurrent[replaced] = true
 				scopeKept[replaced] = true
@@ -4738,6 +4747,24 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			reusable[content] = append(bucket[:j:j], bucket[j+1:]...)
 			delete(reusableByID, c.id)
 			break
+		}
+	}
+	// An emission takes a row among its own sources first: two clusters can emit
+	// one text in different scopes, and each must reuse a row of its own.
+	for i, m := range memories {
+		if _, ok := reuseFor[i]; ok || dropEmission[i] {
+			continue
+		}
+		bucket := reusable[m.Content]
+		var own []replaceCandidate
+		for _, c := range bucket {
+			if slices.Contains(m.ReplacesIDs, c.id) {
+				own = append(own, c)
+			}
+		}
+		if chosen, _, ok := takeReusableRow(own, m); ok {
+			reuseFor[i] = chosen
+			reusable[m.Content] = slices.DeleteFunc(slices.Clone(bucket), func(c replaceCandidate) bool { return c.id == chosen.id })
 		}
 	}
 	for i, m := range memories {

@@ -118,9 +118,10 @@ type polarityProfile struct {
 	stems     map[string]bool
 	preferred string
 	negated   bool
+	scope     map[string]string
 }
 
-func newPolarityProfile(content string) polarityProfile {
+func newPolarityProfile(content string, scope map[string]string) polarityProfile {
 	stems, preferred := stanceInfo(content)
 	return polarityProfile{
 		tokens:    tokenize(content),
@@ -128,6 +129,7 @@ func newPolarityProfile(content string) polarityProfile {
 		stems:     stems,
 		preferred: preferred,
 		negated:   negatesText(content),
+		scope:     scope,
 	}
 }
 
@@ -141,7 +143,7 @@ func newPolarityProfile(content string) polarityProfile {
 // is the generic catch and a harmless paraphrase that swaps a word is left as
 // two rows.
 func (p polarityProfile) samePolarity(q polarityProfile) bool {
-	if p.negated != q.negated || swappedSets(p.swap, q.swap) {
+	if memory.ScopesConflict(p.scope, q.scope) || p.negated != q.negated || swappedSets(p.swap, q.swap) {
 		return false
 	}
 	for _, pair := range opposedStances {
@@ -153,11 +155,11 @@ func (p polarityProfile) samePolarity(q polarityProfile) bool {
 }
 
 // groupKey identifies profiles that answer every near-duplicate and polarity
-// question identically: same token set, same negation, same "on" token and same
-// preferred object. Answering alike does not make two members compatible with
-// each other: a row that names both sides of an opposed pair ("use tabs avoid
-// spaces") is not compatible with its own twin, and the planner reuses an
-// acceptance only for a group that is.
+// question identically: same token set, same negation, same "on" token, same
+// preferred object and same scope. Answering alike does not make two members
+// compatible with each other: a row that names both sides of an opposed pair
+// ("use tabs avoid spaces") is not compatible with its own twin, and the
+// planner reuses an acceptance only for a group that is.
 func (p polarityProfile) groupKey() string {
 	toks := make([]string, 0, len(p.tokens))
 	for t := range p.tokens {
@@ -183,6 +185,27 @@ func (p polarityProfile) groupKey() string {
 	}
 	b.WriteByte(0)
 	b.WriteString(p.preferred)
+	b.WriteByte(0)
+	b.WriteString(scopeGroupKey(p.scope))
+	return b.String()
+}
+
+func scopeGroupKey(scope map[string]string) string {
+	if len(scope) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(scope))
+	for k := range scope {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k)
+		b.WriteByte(0)
+		b.WriteString(scope[k])
+		b.WriteByte(0)
+	}
 	return b.String()
 }
 
@@ -301,7 +324,7 @@ func planGlobalFold(mems []memory.Memory, onCheck func()) []GlobalFoldCluster {
 	groupOf := make([]int, len(mems))
 	groups := make(map[string]int, len(mems))
 	for i := range mems {
-		profiles[i] = newPolarityProfile(mems[i].Content)
+		profiles[i] = newPolarityProfile(mems[i].Content, mems[i].Scope)
 		key := profiles[i].groupKey()
 		id, ok := groups[key]
 		if !ok {

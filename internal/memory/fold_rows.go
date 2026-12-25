@@ -58,21 +58,23 @@ func (s *Store) FoldRows(ctx context.Context, projectID string, clusters []FoldC
 	type stored struct {
 		importance float64
 		tags       []string
+		scope      map[string]string
 	}
 	check := func(r FoldRow) (stored, string, error) {
 		var (
 			st                                stored
 			project, source, content, updated string
 			created, tagsJSON                 string
+			scopeJSON                         sql.NullString
 			pinned                            bool
 			resolved                          sql.NullString
 			retention                         string
 		)
 		err := tx.QueryRowContext(ctx, `
 			SELECT project_id, source, content, updated_at, created_at, tags, pinned,
-			       resolved_at, COALESCE(retention, 'project'), importance
+			       resolved_at, COALESCE(retention, 'project'), importance, scope
 			FROM memories WHERE id = ?`, r.ID).
-			Scan(&project, &source, &content, &updated, &created, &tagsJSON, &pinned, &resolved, &retention, &st.importance)
+			Scan(&project, &source, &content, &updated, &created, &tagsJSON, &pinned, &resolved, &retention, &st.importance, &scopeJSON)
 		if errors.Is(err, sql.ErrNoRows) {
 			return st, "no longer exists", nil
 		}
@@ -98,6 +100,7 @@ func (s *Store) FoldRows(ctx context.Context, projectID string, clusters []FoldC
 			return st, "changed since the plan", nil
 		}
 		_ = json.Unmarshal([]byte(tagsJSON), &st.tags)
+		st.scope = parseScope(scopeJSON)
 		return st, "", nil
 	}
 
@@ -140,6 +143,10 @@ func (s *Store) FoldRows(ctx context.Context, projectID string, clusters []FoldC
 			}
 			if why != "" {
 				res.Skipped = append(res.Skipped, FoldSkip{ID: f.ID, Reason: why})
+				continue
+			}
+			if ScopesConflict(surv.scope, st.scope) {
+				res.Skipped = append(res.Skipped, FoldSkip{ID: f.ID, Reason: "scope conflicts with survivor"})
 				continue
 			}
 			p.ids = append(p.ids, f.ID)

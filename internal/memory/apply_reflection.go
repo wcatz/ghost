@@ -130,7 +130,7 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 			if !errors.Is(scopeErr, errScopeConflict) {
 				return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, fmt.Errorf("resolve cross-project scope: %w", scopeErr)
 			}
-			for _, id := range m.ReplacesIDs {
+			for _, id := range claimedSourceIDs(m) {
 				if candidateIDs[id] {
 					if !view.concurrent[id] {
 						view.scopeKept[id] = true
