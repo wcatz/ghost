@@ -129,7 +129,7 @@ func TestTheGlobalProjectContextRendersItsOwnWindow(t *testing.T) {
 	}
 }
 
-func TestTheProjectContextSplitMovesRowsWithoutChangingTheBlock(t *testing.T) {
+func TestTheProjectResourceKeepsOwnAndGlobalSectionsApart(t *testing.T) {
 	srv, session := newValiditySession(t)
 	ctx := context.Background()
 
@@ -178,9 +178,9 @@ func TestTheProjectContextSplitMovesRowsWithoutChangingTheBlock(t *testing.T) {
 			cut++
 		}
 	}
-	if n := strings.Count(text, "\n- ["); n != projectContextMemoriesCap {
-		t.Errorf("the block holds %d memory rows, want the %d the mixed window's cap admits: the split moved "+
-			"rows between sections, it did not add or drop any\n%s", n, projectContextMemoriesCap, text)
+	if n := strings.Count(text, "\n- ["); n != 1+projectContextGlobalsCap {
+		t.Errorf("the block holds %d memory rows, want 1 own + %d globals from the separate global read\n%s",
+			n, projectContextGlobalsCap, text)
 	}
 	if cut == 0 {
 		t.Errorf("every one of the %d global rows reached the block, so the window did not cut and this test "+

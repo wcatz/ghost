@@ -80,8 +80,10 @@ type PassiveSurfaceSpec struct {
 	ProjectCap, GlobalCap int
 	Union                 bool
 	// CutLowestLiveOK grades each project's lowest-importance live row optional:
-	// the two project-context surfaces share one row cap between the project, the
-	// globals and the pinned rows, so a budget cut of that row is expected there.
+	// a surface with one shared row cap between the project, the globals and the
+	// pinned rows may cut that row, and a budget cut there is expected. The
+	// project resource reads its two sections under independent caps, so it is
+	// not such a surface.
 	CutLowestLiveOK bool
 	// Header is whether the block prints "N shown of M total" counts for the
 	// honesty check to read.
@@ -125,7 +127,7 @@ func PassiveSurfaces() []PassiveSurfaceSpec {
 			},
 		},
 		{
-			Name: "project resource / recall_project", CutLowestLiveOK: true, ProjectCap: passiveResourceCap, GlobalCap: passiveResourceGlobalCap,
+			Name: "project resource / recall_project", ProjectCap: passiveResourceCap, GlobalCap: passiveResourceGlobalCap,
 			Read: func(ctx context.Context, e *PassiveEnv, p string) (string, error) {
 				return mcpserver.ProjectResourceAt(ctx, e.Store, p, e.At)
 			},

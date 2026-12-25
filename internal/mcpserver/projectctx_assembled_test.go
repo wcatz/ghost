@@ -537,9 +537,10 @@ func TestAResolvedOwnRowIsNotBlamedForAnExpiredGlobalsRow(t *testing.T) {
 	if len(res.Items) != 0 {
 		t.Fatalf("fixture: %d rows were admitted", len(res.Items))
 	}
-	if res.Outcome != assemble.OutcomeEmpty || res.Reason != "all_invalid" {
-		t.Fatalf("fixture: got outcome %q reason %q, want empty/all_invalid — the aged-out globals are in the "+
-			"window and stage 2 drops them, which is what makes the abstention reachable", res.Outcome, res.Reason)
+	if res.Outcome != assemble.OutcomeEmpty || res.Reason != assemble.ReasonNoMemories {
+		t.Fatalf("fixture: got outcome %q reason %q, want empty/no_memories — the project window holds its own rows "+
+			"and the resolved row is filtered by the fetch, while the aged-out globals are in the separate Global read",
+			res.Outcome, res.Reason)
 	}
 	if n, err := st.CountMemories(ctx, "vproj"); err != nil || n != 1 {
 		t.Fatalf("fixture: CountMemories says %d (err %v), want 1 — the count has no resolved_at predicate", n, err)

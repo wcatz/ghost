@@ -3597,7 +3597,7 @@ func (s *Server) projectContextMemories(ctx context.Context, projectID string, l
 	return assembleProjectContextTo(ctx, s, assemble.Request{
 		ProjectID: projectID,
 		Query:     "",
-		Budget:    projectContextBudget(projectID, limit),
+		Budget:    projectContextOwnBudget(projectID, limit),
 	})
 }
 

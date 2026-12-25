@@ -135,8 +135,8 @@ type PassiveRow struct {
 	// contradicting. The pair is separated by stage 5, and the corpus's grades
 	// say which side must survive.
 	Contradicts string
-	// BudgetCutOK marks a live row that a surface with a shared row cap may leave
-	// out: the project-context surfaces fit the project's rows, the globals and the
+	// BudgetCutOK marks a live row that the tool's shared union row cap may leave
+	// out: the project-context tool fits the project's rows, the globals and the
 	// pinned rows under one 20-row cap, so the lowest-ranked live row losing its
 	// slot there is the budget working, not a miss.
 	BudgetCutOK bool
@@ -304,7 +304,7 @@ func projectRows(p string) []PassiveRow {
 	cat := func(i int) string { return passiveCategories[i%len(passiveCategories)] }
 
 	// Ten live rows, importance 0.95 down to 0.50, newest first. One of them
-	// is optional on the union surfaces (see BudgetCutOK). Two of them carry
+	// is optional on the tool's union surface (see BudgetCutOK). Two of them carry
 	// the production scope and two an open window that contains the clock, so a
 	// block under the production scope still has them and the validity reader sees
 	// `valid` as well as `unset`.
@@ -314,10 +314,10 @@ func projectRows(p string) []PassiveRow {
 			Content:    fmt.Sprintf("%s: the %s rule is settled and current (live %02d)", p, themes[i], i),
 			Importance: imp(95 - 5*i), AgeDays: 2 + i,
 		}
-		// The live row the shared 20-row cap ranks last on the union surfaces:
+		// The live row the tool's shared 20-row union cap ranks last:
 		// live-08, not live-09, because decay ranks live-09's category above it.
 		// TestBudgetCutOKRowsAreAbsentOnTheUnionSurfaces holds the grade to what
-		// the surfaces render, so it cannot drift from the cap or the ranking.
+		// the surface renders, so it cannot drift from the cap or the ranking.
 		r.BudgetCutOK = sh.filler > 0 && i == sh.live-2
 		switch i {
 		case 1, 2:
