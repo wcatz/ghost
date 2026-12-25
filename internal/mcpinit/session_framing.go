@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/wcatz/ghost/internal/assemble"
+	"github.com/wcatz/ghost/internal/memory"
 )
 
 const (
@@ -32,8 +33,18 @@ func (c framingCut) notice() string {
 	if len(c.omitted) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("(%s omitted to keep this block under the host's output limit; use ghost_project_context to read them.)\n",
-		strings.Join(c.omitted, ", "))
+	parts := make([]string, 0, len(c.omitted))
+	for _, section := range c.omitted {
+		tool := "ghost_project_context"
+		switch section {
+		case "Recent Decisions":
+			tool = "ghost_decisions_list"
+		case "Open Tasks":
+			tool = "ghost_task_list"
+		}
+		parts = append(parts, fmt.Sprintf("%s omitted to keep this block under the host's output limit; use %s to read them", section, tool))
+	}
+	return fmt.Sprintf("(%s.)\n", strings.Join(parts, "; "))
 }
 
 // clampedProjectHeading is the heading name and project_id handle for a name
@@ -60,7 +71,12 @@ func fitFraming(projectID string, frame *sessionFrame) {
 		tally := sessionTally{project: worst, globals: worst, cut: frame.cut}
 		return framingSlackBytes + len(formatSessionContext(projectID, frame.project, nil, nil, frame.learned, frame.tasks, frame.decisions, frame.interactionCount, nil, tally, frame.cwd))
 	}
-	if len(frame.project) > clampedNameBytes && framing() > sessionStartByteCap-frame.budgetReserve {
+	oversized := len(frame.project) > clampedNameBytes
+	if _, withheld := memory.TokenGuardPlaceholder("project", frame.project); withheld &&
+		len(sessionProjectArg(projectID, frame.cwd)) > clampedHandleBytes {
+		oversized = true
+	}
+	if oversized && framing() > sessionStartByteCap-frame.budgetReserve {
 		frame.cut.clampName = true
 	}
 	limit := SessionHostLimit - frame.budgetReserve

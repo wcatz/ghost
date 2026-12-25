@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -163,6 +164,55 @@ func TestCompactSessionStartOmitsWholeSectionsThatCannotFit(t *testing.T) {
 	}
 	if !strings.Contains(got, "Open Tasks omitted to keep this block under the host's output limit") {
 		t.Errorf("nothing says the tasks were omitted:\n%s", got)
+	}
+}
+
+// Each omitted section's notice names a surface that can actually return it.
+func TestFramingCutNoticeNamesTheSectionSurface(t *testing.T) {
+	cases := []struct{ section, want string }{
+		{"Summary", "ghost_project_context"},
+		{"Recent Decisions", "ghost_decisions_list"},
+		{"Open Tasks", "ghost_task_list"},
+	}
+	for _, tc := range cases {
+		notice := framingCut{omitted: []string{tc.section}}.notice()
+		if !strings.Contains(notice, tc.want) {
+			t.Errorf("notice for %s is %q, want it to name %s", tc.section, notice, tc.want)
+		}
+	}
+}
+
+// A short stored name withheld by the token guard still prints the project_id
+// handle, so an unbounded handle must be clamped like an oversized name.
+func TestCompactSessionStartClampsALongHandleWhenTheStoredNameIsWithheld(t *testing.T) {
+	token := "ghp_" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	dataHome := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	if err := os.MkdirAll(filepath.Join(dataHome, "ghost"), 0o700); err != nil {
+		t.Fatalf("mkdir data dir: %v", err)
+	}
+	db, err := memory.OpenDB(filepath.Join(dataHome, "ghost", "ghost.db"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	longID := strings.Repeat("i", 8000)
+	insertProject(t, db, longID, dir, token)
+	if err := testStore(db).SaveHandoff(context.Background(), memory.SessionHandoff{
+		ProjectID: longID, SessionID: "s1",
+		Content: "**Handoff from the session before compaction:**\n" + strings.Repeat("- Current task: «work»\n", 120),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	runCompactSessionStart(sessionStartInput{SessionID: "s1", CWD: dir, Source: "compact"}, hostevent.SourceClaudeCode, &out)
+	got := out.String()
+	if len(got) > SessionHostLimit {
+		t.Errorf("compact session-start output of %d bytes exceeds the %d-byte host limit", len(got), SessionHostLimit)
 	}
 }
 
