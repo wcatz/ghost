@@ -113,6 +113,7 @@ func TestResolveAndSupersedeReportsWithholdTokenShapedProject(t *testing.T) {
 				// Some lines (like reassessConsensusNote) may only contain the command placeholder.
 				t.Errorf("%s did not withhold the token-shaped project operand:\n%s", tc.name, tc.got)
 			}
+			assertPlaceholderQuoted(t, tc.name, tc.got)
 		})
 	}
 }
@@ -155,5 +156,26 @@ func TestPrintReassessFollowupWithholdsTokenShapedProject(t *testing.T) {
 	}
 	if !strings.Contains(got, "<project-withheld>") {
 		t.Fatalf("follow-up text did not show a withheld project marker:\n%s", got)
+	}
+	assertPlaceholderQuoted(t, "printReassessFollowup", got)
+}
+
+// assertPlaceholderQuoted checks every printed withheld-project placeholder is
+// single-quoted so pasting a report line into a POSIX shell cannot turn <...>
+// into redirections.
+func assertPlaceholderQuoted(t *testing.T, name, out string) {
+	t.Helper()
+	const marker = "<project-withheld>"
+	idx := 0
+	for {
+		i := strings.Index(out[idx:], marker)
+		if i < 0 {
+			return
+		}
+		i += idx
+		if i == 0 || out[i-1] != '\'' || i+len(marker) >= len(out) || out[i+len(marker)] != '\'' {
+			t.Errorf("%s printed an unquoted project placeholder around byte %d:\n%s", name, i, out)
+		}
+		idx = i + len(marker)
 	}
 }

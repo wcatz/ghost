@@ -2886,7 +2886,7 @@ func reassessConsensusNote(projectName string, apply bool, consensus, byVerdict 
 	note := fmt.Sprintf("  note: that withdrew %d edge(s) on ONE classifier verdict each; `%s` withdraws one only when all %d passes agree on it, at %dx the classify calls\n",
 		byVerdict, followup.ReassessCommand(projectName, supersedeConsensusRecommended), supersedeConsensusRecommended, supersedeConsensusRecommended)
 	if _, withheld := memory.TokenGuardPlaceholder("project", projectName); withheld {
-		note += "  (name the project in place of <project-withheld>; the stored project id was withheld)\n"
+		note += "  (name the project in place of '<project-withheld>'; the stored project id was withheld)\n"
 	}
 	return note
 }
@@ -4939,7 +4939,7 @@ func resolveMarkReport(projectName string, res resolve.MarkResult, apply bool) s
 			if cmd != "" {
 				fmt.Fprintf(&b, "\nTo put any of these back into session injection, clear the stamp on exactly them:\n  %s\n", cmd)
 				if _, withheld := memory.TokenGuardPlaceholder("project", projectName); withheld {
-					b.WriteString("  (name the project in place of <project-withheld>; the stored project id was withheld)\n")
+					b.WriteString("  (name the project in place of '<project-withheld>'; the stored project id was withheld)\n")
 				}
 			}
 			if len(viaFileOnly) > 0 {

@@ -38,7 +38,7 @@ func withdrawOperandNameable(id string) bool {
 
 func projectArg(projectName string) string {
 	if _, withheld := memory.WithheldLabel("project", projectName); withheld {
-		return "--project <project-withheld>"
+		return "--project " + shellQuote("<project-withheld>")
 	}
 	if bareShellWord.MatchString(projectName) {
 		return projectName
