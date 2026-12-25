@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/wcatz/ghost/internal/assemble"
+	"github.com/wcatz/ghost/internal/memory"
 )
 
 var bareShellWord = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]*$`)
@@ -36,6 +37,9 @@ func withdrawOperandNameable(id string) bool {
 }
 
 func projectArg(projectName string) string {
+	if _, withheld := memory.WithheldLabel("project", projectName); withheld {
+		return "--project <project-withheld>"
+	}
 	if bareShellWord.MatchString(projectName) {
 		return projectName
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/wcatz/ghost/internal/assemble"
 	"github.com/wcatz/ghost/internal/followup"
+	"github.com/wcatz/ghost/internal/memory"
 	"github.com/wcatz/ghost/internal/scratch"
 	"github.com/wcatz/ghost/internal/supersede"
 )
@@ -56,8 +57,13 @@ func supersedeReassessFollowup(projectName string, ids []string, path string) st
 	}
 	fileHoldsSomething := path != "" && !containsLineBreak(path) && len(unnameable) < len(ids)
 	if fileHoldsSomething {
-		fmt.Fprintf(&b, "  (the same ids are in %s, for `ghost resolve --project %s --reassess --only-file %s --apply`)\n",
-			assemble.Label(path), shellQuote(projectName), shellQuote(path))
+		if _, withheld := memory.WithheldLabel("project", projectName); withheld {
+			fmt.Fprintf(&b, "  (the same ids are in %s; name the project in place of <project-withheld> when running --only-file)\n",
+				assemble.Label(path))
+		} else {
+			fmt.Fprintf(&b, "  (the same ids are in %s, for `ghost resolve --project %s --reassess --only-file %s --apply`)\n",
+				assemble.Label(path), shellQuote(projectName), shellQuote(path))
+		}
 	}
 	viaFileText, unnameableText := followup.RenderUncarriedIDs(viaFileOnly, unnameable)
 	switch {
@@ -161,6 +167,12 @@ func writeReassessTargets(projectName string, ids []string, writtenBy string) (s
 
 const reassessTargetsAttempts = 3
 
-var defaultReassessTargetsName = scratch.ReassessTargetsName
+func defaultReassessTargetsName(projectName string) (string, error) {
+	name := projectName
+	if _, withheld := memory.WithheldLabel("project", projectName); withheld {
+		name = "project"
+	}
+	return scratch.ReassessTargetsName(name)
+}
 
 var reassessTargetsName = defaultReassessTargetsName

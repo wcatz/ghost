@@ -1311,14 +1311,14 @@ const maxConsolidationInput = reflection.MaxConsolidationInput
 //
 // What to do names only actions that shrink the consolidatable set: a
 // resolved memory and an expired session memory removed by a prune are no
-// longer in it. The project operand renders through reflectProjectLabel so a
+// longer in it. The project operand renders through lifecycleProjectLabel so a
 // token-shaped value is withheld rather than printed. A pure function, because
 // runReflect exits the process.
 func consolidationBound(projectName string, n int, skipUnchanged, apply bool) (line string, refuse bool) {
 	if n <= maxConsolidationInput {
 		return "", false
 	}
-	projectLabel := reflectProjectLabel(projectName)
+	projectLabel := lifecycleProjectLabel(projectName)
 	fix := fmt.Sprintf("consolidate it, bring it to at most %d: `ghost resolve <project> --apply` marks resolved-evidence memories and `ghost prune --project <project> --apply` removes expired session ones (pinned, manual and persistent memories do not count)",
 		maxConsolidationInput)
 	if skipUnchanged && apply {
@@ -1553,12 +1553,12 @@ func reflectProjectHeader(projectName, projectID string) string {
 	if placeholder, withheld := memory.TokenGuardPlaceholder("project", projectID); withheld {
 		renderedProjectID = placeholder
 	}
-	return fmt.Sprintf("Project:      %s (%s)", reflectProjectLabel(projectName), renderedProjectID)
+	return fmt.Sprintf("Project:      %s (%s)", lifecycleProjectLabel(projectName), renderedProjectID)
 }
 
-// reflectProjectLabel renders the reflect project operand as a line label: the
+// lifecycleProjectLabel renders a project operand as a line label: the
 // guard placeholder when it is token-shaped, otherwise assemble.Label.
-func reflectProjectLabel(projectName string) string {
+func lifecycleProjectLabel(projectName string) string {
 	if placeholder, withheld := memory.TokenGuardPlaceholder("project", projectName); withheld {
 		return placeholder
 	}
@@ -1598,7 +1598,7 @@ func runReflect() {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("Restored %d memories from snapshot for %s\n", res.Restored, reflectProjectLabel(projectName))
+		fmt.Printf("Restored %d memories from snapshot for %s\n", res.Restored, lifecycleProjectLabel(projectName))
 		// An undo the snapshot cannot complete is said so, not assumed: a
 		// snapshot taken before the retention column recorded no tier, so
 		// those rows keep the tier they had rather than the one they were
@@ -1657,7 +1657,7 @@ func runReflect() {
 			} else {
 				fmt.Printf("Memories:     %d existing\n", len(existingMemories))
 			}
-			fmt.Printf("No consolidatable memories for project %s; skipping consolidation (no LLM call).\n", reflectProjectLabel(projectName))
+			fmt.Printf("No consolidatable memories for project %s; skipping consolidation (no LLM call).\n", lifecycleProjectLabel(projectName))
 			return
 		}
 	}
@@ -1863,7 +1863,7 @@ func runReflect() {
 	// array — so the run is a successful no-op that spawns no harness and
 	// leaves no failure marker.
 	if len(live) == 0 {
-		fmt.Printf("No consolidatable memories for project %s; skipping consolidation (no LLM call).\n", reflectProjectLabel(projectName))
+		fmt.Printf("No consolidatable memories for project %s; skipping consolidation (no LLM call).\n", lifecycleProjectLabel(projectName))
 		return
 	}
 	fmt.Println("Running consolidation...")
@@ -2883,8 +2883,12 @@ func reassessConsensusNote(projectName string, apply bool, consensus, byVerdict 
 	if !apply || byVerdict <= 0 || consensus >= supersede.MinConsensus {
 		return ""
 	}
-	return fmt.Sprintf("  note: that withdrew %d edge(s) on ONE classifier verdict each; `%s` withdraws one only when all %d passes agree on it, at %dx the classify calls\n",
+	note := fmt.Sprintf("  note: that withdrew %d edge(s) on ONE classifier verdict each; `%s` withdraws one only when all %d passes agree on it, at %dx the classify calls\n",
 		byVerdict, followup.ReassessCommand(projectName, supersedeConsensusRecommended), supersedeConsensusRecommended, supersedeConsensusRecommended)
+	if _, withheld := memory.TokenGuardPlaceholder("project", projectName); withheld {
+		note += "  (name the project in place of <project-withheld>; the stored project id was withheld)\n"
+	}
+	return note
 }
 
 // supersedeConsensusRecommended is the N the CLI names when it tells an operator
@@ -2931,7 +2935,7 @@ func supersedeWithdrawReport(projectName string, res supersede.WithdrawResult, a
 	// "2 supersedes edge(s) named" over two 'causes' rows is a claim about edges
 	// the operator never named, and it is the number they quote when they ask
 	// why a 'causes' pair could not be withdrawn.
-	fmt.Fprintf(&b, "%s: %d %s edge(s) named, %s %d\n", assemble.Label(projectName), res.Resolved, relationsNamed(res.Links), verb, count)
+	fmt.Fprintf(&b, "%s: %d %s edge(s) named, %s %d\n", lifecycleProjectLabel(projectName), res.Resolved, relationsNamed(res.Links), verb, count)
 	for _, l := range res.Links {
 		marker := "would withdraw"
 		if apply {
@@ -3101,7 +3105,7 @@ func supersedeReassessReport(projectName string, res supersede.ReassessResult, a
 		gateNote = fmt.Sprintf(", consensus %d", res.Consensus)
 	}
 	fmt.Fprintf(&b, "%s: %d live supersedes edge(s), %d not judged, %d vetoed, %d still supersedes, %d neither, %d causes, %d reversed, %d UNKNOWN%s%s, %s %d, %s %d causes edge(s)%s (%d classify call(s)%s)\n",
-		assemble.Label(projectName), res.Loaded, res.Skipped, res.Vetoed, res.Confirmed, res.Neither, res.Causes, res.Reversed,
+		lifecycleProjectLabel(projectName), res.Loaded, res.Skipped, res.Vetoed, res.Confirmed, res.Neither, res.Causes, res.Reversed,
 		res.Unclassified, unjudgedNote, gateNote, verb, count, causesVerb, res.CausesWithdrawn, sweptNote, calls, retryNote(retries))
 	for _, w := range withdrawn {
 		// Three markers, because under --apply a row can be neither of the two
@@ -3242,7 +3246,7 @@ func supersedeReassessReport(projectName string, res supersede.ReassessResult, a
 				fmt.Fprintf(&b, "      %s -> %s  [not nameable from the CLI: an id beginning with a dash is a flag to the\n"+
 					"       argument parser, so no --withdraw command can carry it. Withdraw it with the MCP tool\n"+
 					"       ghost_link_withdraw, which parses no flags: project_id %s, source_id %s, target_id %s]\n",
-					shortID(e.SourceID), shortID(e.TargetID), assemble.Label(projectName),
+					shortID(e.SourceID), shortID(e.TargetID), lifecycleProjectLabel(projectName),
 					assemble.Token(e.SourceID), assemble.Token(e.TargetID))
 			}
 		}
@@ -3362,7 +3366,7 @@ func supersedeReport(projectName string, res supersede.Result, verb string, appl
 		supersedesCount, causesCount = res.Created, res.CausesWritten
 	}
 	out := fmt.Sprintf("%s: %d candidate pairs in %d classify call(s)%s, %d cached, %d supersedes, %d causes, %d reclassified, %s\n",
-		assemble.Label(projectName), res.Candidates, calls, retryNote(retries), res.Skipped, supersedesCount, causesCount, res.Reclassified, verb)
+		lifecycleProjectLabel(projectName), res.Candidates, calls, retryNote(retries), res.Skipped, supersedesCount, causesCount, res.Reclassified, verb)
 	// The gate's own line, and it is printed BEFORE the not-agreed rows because
 	// it is what makes those rows readable: without the multiplier on the page, a
 	// reader cannot tell an empty consensus result from a pass that found nothing
@@ -4880,7 +4884,7 @@ func resolveMarkReport(projectName string, res resolve.MarkResult, apply bool) s
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s: %d named, %s %d, %d already resolved, %d pinned, %d in a standing category, %d persistent tier, %d declined\n",
-		assemble.Label(projectName), res.Resolved, verb, count, res.AlreadyResolved, res.Pinned, res.ExemptCategory, res.PersistentTier, res.Declined)
+		lifecycleProjectLabel(projectName), res.Resolved, verb, count, res.AlreadyResolved, res.Pinned, res.ExemptCategory, res.PersistentTier, res.Declined)
 	for _, m := range res.Memories {
 		// The default is the CLAIM, not the absence of one, and that ordering is
 		// deliberate: a state this switch does not know about must fall through
@@ -4934,6 +4938,9 @@ func resolveMarkReport(projectName string, res resolve.MarkResult, apply bool) s
 			viaFileText, unnameableText := followup.RenderUncarriedIDs(viaFileOnly, unnameable)
 			if cmd != "" {
 				fmt.Fprintf(&b, "\nTo put any of these back into session injection, clear the stamp on exactly them:\n  %s\n", cmd)
+				if _, withheld := memory.TokenGuardPlaceholder("project", projectName); withheld {
+					b.WriteString("  (name the project in place of <project-withheld>; the stored project id was withheld)\n")
+				}
 			}
 			if len(viaFileOnly) > 0 {
 				// Named rather than dropped, for internal/followup's reason: `--only`
@@ -4982,7 +4989,7 @@ func resolveSummaryLine(projectName string, res resolve.Result, apply bool, conf
 		count = res.Resolved
 	}
 	line := fmt.Sprintf("%s: %d loaded, %d after prefilter, %d confirmed evidence, %d KEEP vetoed, %d KEEP cached, %d UNKNOWN, %s %d (%d classify call(s))",
-		assemble.Label(projectName), res.Loaded, res.Candidates, res.Confirmed+res.Superseded+res.Corrected,
+		lifecycleProjectLabel(projectName), res.Loaded, res.Candidates, res.Confirmed+res.Superseded+res.Corrected,
 		res.Vetoed, res.Skipped, res.Unknown, verb, count, calls)
 	// A confirmed row another writer rewrote while it was being classified is not
 	// stamped (#1052). It is named here rather than silently missing from the
@@ -5019,7 +5026,7 @@ func reassessSummaryLine(projectName string, res resolve.ReassessResult, apply b
 		scoped = fmt.Sprintf("%d already resolved", res.Loaded)
 	}
 	return fmt.Sprintf("%s: %s, %d KEEP vetoed, %d KEEP cached, %d still RESOLVED, %d still asserted by a link or correction, %d UNKNOWN, %s %d (%d classify call(s))\n",
-		assemble.Label(projectName), scoped, res.Vetoed, res.Cached, res.StillResolved, res.Demoted, res.Unknown, verb, count, calls)
+		lifecycleProjectLabel(projectName), scoped, res.Vetoed, res.Cached, res.StillResolved, res.Demoted, res.Unknown, verb, count, calls)
 }
 
 // reassessMissLines renders one line per selector that named no memory the
@@ -5252,7 +5259,7 @@ func staleReportID(id string, whole bool) string {
 // because ghost_memory_update looks an id up exactly.
 func resolveStaleReportText(projectName, projectID string, res resolve.StaleReport) string {
 	var b strings.Builder
-	label := assemble.Label(projectName)
+	label := lifecycleProjectLabel(projectName)
 	fmt.Fprintf(&b, "%s: stale-status candidates older than %s (cutoff %s): %d\n",
 		label, res.OlderThan, res.Cutoff.UTC().Format("2006-01-02"), len(res.Candidates))
 	if projectID == memory.GlobalProjectID {
