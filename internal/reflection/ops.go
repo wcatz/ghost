@@ -365,7 +365,9 @@ func executeOps(resp opResponse, input ReflectionInput, logger *slog.Logger) (Re
 				})
 				break
 			}
-			result.Memories = append(result.Memories, mergedMemory(sources, op.text))
+			proposal := mergedMemory(sources, op.text)
+			proposal.SourceIDs = append([]string(nil), op.ids...)
+			result.Memories = append(result.Memories, proposal)
 			for _, id := range op.ids {
 				emitted[memIDKey(id)] = op.text
 			}

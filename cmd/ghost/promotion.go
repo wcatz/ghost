@@ -130,13 +130,19 @@ func reflectMemoriesToMemory(projectID string, mems []reflection.ReflectMemory, 
 	}
 	rows := make([]memory.Memory, len(mems))
 	for i, m := range mems {
-		var replaces []string
-		if len(m.SourceIDs) > 0 {
-			replaces = m.SourceIDs
-		} else if m.RestatesID == "" {
-			replaces = replaced[replacedKey{text: m.Content}]
-		} else {
-			replaces = replaced[replacedKey{id: m.RestatesID}]
+		var replaces, carriers []string
+		switch {
+		case len(m.SourceIDs) > 0:
+			replaces = append(replaces, m.SourceIDs...)
+			carriers = m.SourceIDs
+		case m.RestatesID == "":
+			replaces = append(replaces, replaced[replacedKey{text: m.Content}]...)
+			carriers = replaces
+		default:
+			replaces = append(replaces, replaced[replacedKey{id: m.RestatesID}]...)
+		}
+		for _, id := range carriers {
+			replaces = append(replaces, replaced[replacedKey{id: id}]...)
 		}
 		rows[i] = memory.Memory{
 			ProjectID:   projectID,
@@ -157,11 +163,21 @@ func replacedIDsFor(result *reflection.ReflectionResult) map[replacedKey][]strin
 	if result == nil {
 		return out
 	}
+	// A superseded drop also records a synthetic Replacement carrying the
+	// successor's text; its claim belongs to the successor by id, not to every
+	// other emission that happens to produce the same text.
+	dropIDs := make(map[string]bool, len(result.Drops))
+	for _, d := range result.Drops {
+		dropIDs[strings.ToUpper(strings.TrimSpace(d.ID))] = true
+	}
 	for _, m := range result.Merges {
 		key, _ := memory.ClampContent(m.Text)
 		out[replacedKey{text: key}] = append(out[replacedKey{text: key}], m.IDs...)
 	}
 	for _, r := range result.Replacements {
+		if dropIDs[strings.ToUpper(strings.TrimSpace(r.ID))] {
+			continue
+		}
 		key, _ := memory.ClampContent(r.Text)
 		out[replacedKey{text: key}] = append(out[replacedKey{text: key}], r.ID)
 	}
