@@ -173,11 +173,30 @@ func TestHealthNearDuplicateScanCappedWithoutPair(t *testing.T) {
 	}
 
 	text := ghostHealthText(t, srv)
-	if !strings.Contains(text, "**Near duplicates:** no live near-duplicate pairs") {
-		t.Fatalf("ghost_health missing no-pairs line:\n%s", text)
+	const wantNear = "**Near duplicates:** no live near-duplicate pairs in the scanned rows (scan capped)"
+	var nearLine string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "**Near duplicates:**") {
+			nearLine = line
+			break
+		}
+	}
+	if nearLine != wantNear {
+		t.Fatalf("capped no-pairs line = %q, want %q:\n%s", nearLine, wantNear, text)
 	}
 	if !strings.Contains(text, "near-duplicate scan capped at 2000 rows for at least one project") {
 		t.Fatalf("capped scan without a scanned pair must disclose the row bound:\n%s", text)
+	}
+}
+
+func TestHealthNearDuplicateNoPairsUncapped(t *testing.T) {
+	store, _ := testStoreWithPath(t)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	srv := New(store, logger, "test")
+
+	text := ghostHealthText(t, srv)
+	if !strings.Contains(text, "**Near duplicates:** no live near-duplicate pairs\n") {
+		t.Fatalf("uncapped no-pairs line must stay unqualified:\n%s", text)
 	}
 }
 
