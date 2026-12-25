@@ -121,8 +121,7 @@ func sessionPassiveBudget(cfg *config.Config, projectID string) assemble.Budget 
 			Order:     memory.OrderDecay, TwoPass: floor > 0,
 			BehaviorFloor: floor, BehaviorCategories: sessionRuleBehaviorCategories(),
 			CategoryWeights: inj.CategoryWeights, CategoryCaps: sessionCategoryCaps(inj.CategoryCaps),
-			DemotionThreshold:     cfg.Linking.DemotionThreshold,
-			DemoteOnlyWhenOverCap: true,
+			DemotionThreshold: cfg.Linking.DemotionThreshold,
 		})
 	}
 	slices = append(slices, assemble.Slice{

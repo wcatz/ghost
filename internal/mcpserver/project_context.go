@@ -28,22 +28,20 @@ const (
 
 func projectContextBudget(projectID string, limit int) assemble.Budget {
 	return assemble.Budget{Slices: []assemble.Slice{{
-		Bucket:                projectID,
-		IncludeGlobal:         projectID != memory.GlobalProjectID,
-		MaxItems:              limit,
-		OverFetch:             limit * 2,
-		Order:                 memory.OrderDecay,
-		DemoteOnlyWhenOverCap: true,
+		Bucket:        projectID,
+		IncludeGlobal: projectID != memory.GlobalProjectID,
+		MaxItems:      limit,
+		OverFetch:     limit * 2,
+		Order:         memory.OrderDecay,
 	}}}
 }
 
 func projectContextGlobalBudget(limit int) assemble.Budget {
 	return assemble.Budget{Slices: []assemble.Slice{{
-		Bucket:                memory.GlobalProjectID,
-		MaxItems:              limit,
-		OverFetch:             limit * 2,
-		Order:                 memory.OrderDecay,
-		DemoteOnlyWhenOverCap: true,
+		Bucket:    memory.GlobalProjectID,
+		MaxItems:  limit,
+		OverFetch: limit * 2,
+		Order:     memory.OrderDecay,
 	}}}
 }
 

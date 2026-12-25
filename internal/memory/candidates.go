@@ -75,17 +75,20 @@ type Fetch struct {
 // loser is dropped rather than demoted. The buckets differ by policy, not by
 // accident, so each carries its own.
 type SlicePolicy struct {
-	Bucket                string
-	Order                 string // decay or pinned_importance_updated
-	TwoPass               bool
-	BehaviorFloor         int
-	BehaviorCategories    []string
-	CategoryWeights       map[string]float64
-	CategoryCaps          map[string]int
-	OverFetch             int
-	DemotionThreshold     float64
-	IncludeGlobal         bool
-	ItemCap               int
+	Bucket             string
+	Order              string // decay or pinned_importance_updated
+	TwoPass            bool
+	BehaviorFloor      int
+	BehaviorCategories []string
+	CategoryWeights    map[string]float64
+	CategoryCaps       map[string]int
+	OverFetch          int
+	DemotionThreshold  float64
+	IncludeGlobal      bool
+	ItemCap            int
+	// DemoteOnlyWhenOverCap is deprecated and ignored: a passive set under
+	// ItemCap can still be cut by a response byte cap after selection, so the
+	// near-duplicate demotion runs on every selected set.
 	DemoteOnlyWhenOverCap bool
 	// ExcludeSeen is reserved for the project-context bucket, which must not
 	// repeat a row the project bucket already showed. It is deliberately unread
