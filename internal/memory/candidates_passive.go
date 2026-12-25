@@ -1228,9 +1228,8 @@ func (s *Store) passiveDemote(rows []passiveRow, observed []string, prior passiv
 		ids[i] = r.mem.ID
 		nearDupProtected[r.mem.ID] = r.mem.Pinned || RetentionExempt(r.mem)
 	}
-	if pol.DemoteOnlyWhenOverCap && len(rows) <= pol.ItemCap {
-		return rows, nil
-	}
+	// A passive set under ItemCap can still be cut by the surface's response
+	// byte cap, so the demotion runs on every set.
 	threshold := pol.DemotionThreshold
 	if threshold <= 0 {
 		s.mu.RLock()

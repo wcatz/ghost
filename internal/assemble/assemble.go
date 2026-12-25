@@ -46,11 +46,12 @@ const (
 // for the agent and source_ref display caps (MaxRenderedAgentLen,
 // MaxRenderedSourceRefLen), which are applied to the raw value before folding.
 type Slice struct {
-	Bucket                string
-	MaxItems              int // 0 = unbounded within this slice
-	MaxBytes              int // item-content bytes; 0 = unbounded within this slice
-	ClampBytes            int // 0 = no per-item presentation clamp
-	DropDemotedLosers     bool
+	Bucket            string
+	MaxItems          int // 0 = unbounded within this slice
+	MaxBytes          int // item-content bytes; 0 = unbounded within this slice
+	ClampBytes        int // 0 = no per-item presentation clamp
+	DropDemotedLosers bool
+	// DemoteOnlyWhenOverCap is deprecated and ignored; see memory.SlicePolicy.
 	DemoteOnlyWhenOverCap bool
 
 	OverFetch          int

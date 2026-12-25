@@ -391,22 +391,11 @@ func TestCandidatesPassiveRejectsAnUnknownOrder(t *testing.T) {
 	}
 }
 
-// TestCandidatesPassiveNearDuplicateDemotionIsSkippedUnderTheCap is the
-// over-cap gate, and it is observable in the ORDER.
-//
-// Both shipped loaders gate their near-duplicate demotion on the selected set
-// being wider than the cap — loadSessionContext on `len(memories) > 15`,
-// GetTopMemories on `len(results) > limit` — and the reason is that a demotion is
-// a REORDER. On a set that fits entirely under the cap it can only shuffle rows
-// the answer shows in full, so the loaders skip it. Applying it anyway produces a
-// different order for the same rows: a golden comparison against the old loader
-// reads that as a regression on a small store and as nothing at all on a large
-// one, which is the worst failure mode a baseline can have.
-//
-// The fixture makes it observable by pinning the LOSER's counterpart: with a
-// pinned row on one side, nearDuplicatePenaltyRows makes the loser the EARLIER
-// row, so the demotion moves it down rather than up.
-func TestCandidatesPassiveNearDuplicateDemotionIsSkippedUnderTheCap(t *testing.T) {
+// TestCandidatesPassiveNearDuplicateDemotionRunsUnderTheCap: the demotion is
+// not gated on the selected set being wider than the item cap. A passive set
+// under the cap can still be cut by the surface's response byte cap, so the
+// near-duplicate loser must be ranked behind the unpaired rows in every window.
+func TestCandidatesPassiveNearDuplicateDemotionRunsUnderTheCap(t *testing.T) {
 	st := passiveFixture(t)
 	ctx := context.Background()
 	// pp_non_b is the later-ranked end of the pair, so it is the loser and the
@@ -417,7 +406,7 @@ func TestCandidatesPassiveNearDuplicateDemotionIsSkippedUnderTheCap(t *testing.T
 		t.Fatalf("link: %v", err)
 	}
 
-	// Under the cap: the gate is off, so the pair keeps its selection order.
+	// Under the cap: the demotion runs, so the loser moves to the back.
 	under := projectPassivePolicy()
 	under.OverFetch = 6
 	under.ItemCap = 15 // every row in the window fits under the cap
@@ -428,11 +417,11 @@ func TestCandidatesPassiveNearDuplicateDemotionIsSkippedUnderTheCap(t *testing.T
 		t.Fatalf("under the cap: %v", err)
 	}
 	underIDs := passiveIDs(set)
-	if underIDs[len(underIDs)-1] == "pp_non_b" {
-		t.Errorf("under the cap the demotion must be skipped, but the loser moved to the back: %v", underIDs)
+	if underIDs[len(underIDs)-1] != "pp_non_b" {
+		t.Errorf("under the cap the loser did not move to the back: %v", underIDs)
 	}
 
-	// Over the cap: the gate is on, and the same pair reorders.
+	// Over the cap: the same pair reorders.
 	over := under
 	over.ItemCap = 3
 	set, err = st.Candidates(ctx, passiveRequest("proj", over))
@@ -448,45 +437,29 @@ func TestCandidatesPassiveNearDuplicateDemotionIsSkippedUnderTheCap(t *testing.T
 	}
 }
 
-// TestTheOverCapGateIsExactAtTheItemCap is the boundary the near-duplicate gate
-// above never reached: a selected set of EXACTLY ItemCap rows.
-//
-// The shipped loaders skip the reorder on `len(memories) > cap` — WIDER than the
-// cap, not "at or wider" — and the passive gate is `<=`, so a set that fills the
-// cap to the row is still a set the answer shows in full and the reorder is still
-// the specification to skip. Relaxing `<=` to `<` runs it there, which is a
-// different ORDER for the same rows: a golden comparison against the old loader
-// would read it as a regression, and on a store whose cap happens to equal its
-// memory count there is no other evidence at all.
-//
-// The fixture is `passiveFixture`'s, whose six unresolved project rows are the
-// window, and the cap is set to that six so the comparison is on the boundary
-// itself rather than near it. The three arms are the whole statement: at the cap
-// the pair keeps its selection order, one row under it does too, and one row over
-// it reorders. Without the third arm a gate that never fired would pass the first
-// two.
-func TestTheOverCapGateIsExactAtTheItemCap(t *testing.T) {
+// TestNearDuplicateDemotionRunsAtEveryItemCap: the boundary is not at the cap.
+// A selected set of exactly ItemCap rows can still be cut by the response byte
+// cap, so the reorder runs at, under and over the item cap alike.
+func TestNearDuplicateDemotionRunsAtEveryItemCap(t *testing.T) {
 	st := passiveFixture(t)
 	ctx := context.Background()
 	// pp_non_b is the later-ranked end of an unpinned pair, so it is the loser and
-	// the demotion has something real to move. A pinned row is reserved ahead of
-	// ranking (#924) and cannot show whether the gate ran.
+	// the demotion has something real to move.
 	if err := st.CreateLink(ctx, "pp_beh_b", "pp_non_b", "duplicate", 1, "manual"); err != nil {
 		t.Fatalf("link: %v", err)
 	}
 	pol := projectPassivePolicy()
 	pol.OverFetch = 6   // the fixture's whole project window
-	pol.TwoPass = false // the pool IS the window here, so the gate sees all six rows
+	pol.TwoPass = false // the pool IS the window here, so all six rows are selected
 	pol.DemoteOnlyWhenOverCap = true
 
 	for _, tc := range []struct {
-		name      string
-		itemCap   int
-		wantMoved bool
+		name    string
+		itemCap int
 	}{
-		{"one row under the cap", 7, false},
-		{"exactly at the cap", 6, false},
-		{"one row over the cap", 5, true},
+		{"one row under the cap", 7},
+		{"exactly at the cap", 6},
+		{"one row over the cap", 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := pol
@@ -497,16 +470,15 @@ func TestTheOverCapGateIsExactAtTheItemCap(t *testing.T) {
 			}
 			ids := passiveIDs(set)
 			if len(ids) != p.OverFetch {
-				t.Fatalf("ItemCap %d: window rows = %d, want the over-fetch of %d; the gate is decided on the "+
-					"SELECTED set and the fixture is what sizes it", tc.itemCap, len(ids), p.OverFetch)
+				t.Fatalf("ItemCap %d: window rows = %d, want the over-fetch of %d; the fixture is what sizes it",
+					tc.itemCap, len(ids), p.OverFetch)
 			}
 			if indexOf(ids, "pp_beh_b") < 0 || indexOf(ids, "pp_non_b") < 0 {
 				t.Fatalf("both endpoints must be in the window: %v", ids)
 			}
-			if moved := ids[len(ids)-1] == "pp_non_b"; moved != tc.wantMoved {
-				t.Errorf("the near-duplicate loser moved = %v, want %v: on a set of %d selected rows against a cap "+
-					"of %d the reorder runs only when the set is WIDER than the cap, and %v is the order either way",
-					moved, tc.wantMoved, len(ids), tc.itemCap, ids)
+			if ids[len(ids)-1] != "pp_non_b" {
+				t.Errorf("the near-duplicate loser did not move to the back on a set of %d selected rows against "+
+					"an item cap of %d: %v", len(ids), tc.itemCap, ids)
 			}
 		})
 	}
