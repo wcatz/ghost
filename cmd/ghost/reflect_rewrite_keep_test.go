@@ -210,91 +210,113 @@ func TestReflectRewriteWithKeptDropSuccessorDoesNotReuseThatRow(t *testing.T) {
 }
 
 // TestReflectMergeAndIdenticalKeptRowKeepTheirOwnRows pins identity claiming
-// against text-keyed reuse: the kept row keeps its own row and the merge reuses
-// the older identical row it names.
+// against text-keyed reuse in both operation orders: the kept row keeps its own
+// row and the merge reuses the older identical row it names.
 func TestReflectMergeAndIdenticalKeptRowKeepTheirOwnRows(t *testing.T) {
 	const (
 		project = "p1"
 		shared  = "the queue backend is redis lists"
 		other   = "the queue backend is valkey lists"
 	)
-	s, dbPath := reflectReuseStore(t)
-	aID := createAgedRow(t, s, dbPath, project, shared, "claude-code", "2026-01-01 00:00:00")
-	bID := createAgedRow(t, s, dbPath, project, shared, "codex", "2026-01-02 00:00:00")
-	cID := createAgedRow(t, s, dbPath, project, other, "opencode", "2026-01-03 00:00:00")
+	for _, tc := range []struct {
+		name       string
+		mergeFirst bool
+	}{
+		{name: "merge before keep", mergeFirst: true},
+		{name: "keep before merge", mergeFirst: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, dbPath := reflectReuseStore(t)
+			aID := createAgedRow(t, s, dbPath, project, shared, "claude-code", "2026-01-01 00:00:00")
+			bID := createAgedRow(t, s, dbPath, project, shared, "codex", "2026-01-02 00:00:00")
+			cID := createAgedRow(t, s, dbPath, project, other, "opencode", "2026-01-03 00:00:00")
 
-	input := reflectInputFor(t, s, project)
-	result := consolidateForTest(t, input, func() string {
-		return reflectOpsReply(
-			fmt.Sprintf("merge %s,%s -> %s", aID, cID, shared),
-			fmt.Sprintf("keep %s", bID),
-		)
-	})
-	applyReflectResult(t, s, project, result)
+			input := reflectInputFor(t, s, project)
+			merge := fmt.Sprintf("merge %s,%s -> %s", aID, cID, shared)
+			keep := fmt.Sprintf("keep %s", bID)
+			ops := []string{merge, keep}
+			if !tc.mergeFirst {
+				ops = []string{keep, merge}
+			}
+			result := consolidateForTest(t, input, func() string { return reflectOpsReply(ops...) })
+			applyReflectResult(t, s, project, result)
 
-	all, err := s.GetAll(context.Background(), project, -1)
-	if err != nil {
-		t.Fatalf("GetAll: %v", err)
-	}
-	if len(all) != 2 {
-		t.Fatalf("project holds %d rows, want merge survivor and kept row: %+v", len(all), all)
-	}
-	kept := getOne(t, s, bID)
-	if kept.Source != "mcp" || kept.UpdatedAt != "2026-01-02 00:00:00" || kept.Agent != "codex" {
-		t.Errorf("kept row = {source %q, updated %q, agent %q}, want mcp, 2026-01-02 00:00:00 and codex",
-			kept.Source, kept.UpdatedAt, kept.Agent)
-	}
-	merged := getOne(t, s, aID)
-	if merged.Source != "reflection" || merged.Content != shared {
-		t.Errorf("merge survivor = {source %q, content %q}, want reflection and %q", merged.Source, merged.Content, shared)
-	}
-	if rowExistsCmd(t, s, cID) {
-		t.Errorf("merge source %s survived", cID)
+			all, err := s.GetAll(context.Background(), project, -1)
+			if err != nil {
+				t.Fatalf("GetAll: %v", err)
+			}
+			if len(all) != 2 {
+				t.Fatalf("project holds %d rows, want merge survivor and kept row: %+v", len(all), all)
+			}
+			kept := getOne(t, s, bID)
+			if kept.Source != "mcp" || kept.UpdatedAt != "2026-01-02 00:00:00" || kept.Agent != "codex" {
+				t.Errorf("kept row = {source %q, updated %q, agent %q}, want mcp, 2026-01-02 00:00:00 and codex",
+					kept.Source, kept.UpdatedAt, kept.Agent)
+			}
+			merged := getOne(t, s, aID)
+			if merged.Source != "reflection" || merged.Content != shared {
+				t.Errorf("merge survivor = {source %q, content %q}, want reflection and %q", merged.Source, merged.Content, shared)
+			}
+			if rowExistsCmd(t, s, cID) {
+				t.Errorf("merge source %s survived", cID)
+			}
+		})
 	}
 }
 
 // TestReflectPassedThroughDuplicateDoesNotTakeSuccessorsRow pins that an
 // unnamed duplicate claims its own row, leaving the named drop successor's row
-// to absorb the dropped row.
+// to absorb the dropped row, whichever of the two duplicate rows is older.
 func TestReflectPassedThroughDuplicateDoesNotTakeSuccessorsRow(t *testing.T) {
 	const (
 		project = "p1"
 		shared  = "the queue backend is redis lists"
 		other   = "the queue backend is valkey lists"
 	)
-	s, dbPath := reflectReuseStore(t)
-	bID := createAgedRow(t, s, dbPath, project, shared, "codex", "2026-01-01 00:00:00")
-	dID := createAgedRow(t, s, dbPath, project, shared, "opencode", "2026-01-02 00:00:00")
-	cID := createAgedRow(t, s, dbPath, project, other, "claude-code", "2026-01-03 00:00:00")
+	for _, tc := range []struct {
+		name     string
+		bCreated string
+		dCreated string
+	}{
+		{name: "kept row older", bCreated: "2026-01-01 00:00:00", dCreated: "2026-01-02 00:00:00"},
+		{name: "duplicate older", bCreated: "2026-01-02 00:00:00", dCreated: "2026-01-01 00:00:00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, dbPath := reflectReuseStore(t)
+			bID := createAgedRow(t, s, dbPath, project, shared, "codex", tc.bCreated)
+			dID := createAgedRow(t, s, dbPath, project, shared, "opencode", tc.dCreated)
+			cID := createAgedRow(t, s, dbPath, project, other, "claude-code", "2026-01-03 00:00:00")
 
-	input := reflectInputFor(t, s, project)
-	result := consolidateForTest(t, input, func() string {
-		return reflectOpsReply(
-			fmt.Sprintf("keep %s", bID),
-			fmt.Sprintf("drop %s reason: superseded by %s", cID, bID),
-		)
-	})
-	applyReflectResult(t, s, project, result)
+			input := reflectInputFor(t, s, project)
+			result := consolidateForTest(t, input, func() string {
+				return reflectOpsReply(
+					fmt.Sprintf("keep %s", bID),
+					fmt.Sprintf("drop %s reason: superseded by %s", cID, bID),
+				)
+			})
+			applyReflectResult(t, s, project, result)
 
-	all, err := s.GetAll(context.Background(), project, -1)
-	if err != nil {
-		t.Fatalf("GetAll: %v", err)
-	}
-	if len(all) != 2 {
-		t.Fatalf("project holds %d rows, want successor and passed-through duplicate: %+v", len(all), all)
-	}
-	successor := getOne(t, s, bID)
-	if successor.Source != "reflection" || successor.Agent != "codex" {
-		t.Errorf("named successor = {source %q, agent %q}, want reflection and codex",
-			successor.Source, successor.Agent)
-	}
-	passed := getOne(t, s, dID)
-	if passed.Source != "mcp" || passed.UpdatedAt != "2026-01-02 00:00:00" || passed.Agent != "opencode" {
-		t.Errorf("passed-through duplicate = {source %q, updated %q, agent %q}, want mcp, 2026-01-02 00:00:00 and opencode",
-			passed.Source, passed.UpdatedAt, passed.Agent)
-	}
-	if rowExistsCmd(t, s, cID) {
-		t.Errorf("dropped row %s survived", cID)
+			all, err := s.GetAll(context.Background(), project, -1)
+			if err != nil {
+				t.Fatalf("GetAll: %v", err)
+			}
+			if len(all) != 2 {
+				t.Fatalf("project holds %d rows, want successor and passed-through duplicate: %+v", len(all), all)
+			}
+			successor := getOne(t, s, bID)
+			if successor.Source != "reflection" || successor.Agent != "codex" {
+				t.Errorf("named successor = {source %q, agent %q}, want reflection and codex",
+					successor.Source, successor.Agent)
+			}
+			passed := getOne(t, s, dID)
+			if passed.Source != "mcp" || passed.UpdatedAt != tc.dCreated || passed.Agent != "opencode" {
+				t.Errorf("passed-through duplicate = {source %q, updated %q, agent %q}, want mcp, %s and opencode",
+					passed.Source, passed.UpdatedAt, passed.Agent, tc.dCreated)
+			}
+			if rowExistsCmd(t, s, cID) {
+				t.Errorf("dropped row %s survived", cID)
+			}
+		})
 	}
 }
 
