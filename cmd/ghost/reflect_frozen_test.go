@@ -205,6 +205,52 @@ func TestReflectWithInputStillRefusesAnUnavailableBackend(t *testing.T) {
 	}
 }
 
+func TestReflectFrozenProjectStillRefusesInvalidSelections(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the ghost binary")
+	}
+	bin := buildGhostForBoundTest(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"removed haiku tier", []string{"--tier", "haiku", "--apply"}, "haiku tier removed"},
+		{"sqlite with require-llm", []string{"--tier", "sqlite", "--require-llm", "--apply"}, "--require-llm conflicts with --tier sqlite"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataHome := isolatedLifecycleEnv(t)
+			home := filepath.Dir(dataHome)
+			const project = "frozeninvalid"
+			seedFrozenOnlyProject(t, dataHome, project)
+
+			cmd := exec.Command(bin, append([]string{"reflect", project}, tc.args...)...)
+			cmd.Env = frozenReflectEnv(home, dataHome, filepath.Join(home, "no-such-claude"))
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			cmd.Stderr = &out
+			err := cmd.Run()
+			if err == nil {
+				t.Fatalf("reflect accepted invalid selection over a frozen-only project:\n%s", out.String())
+			}
+			ee, ok := err.(*exec.ExitError)
+			if !ok {
+				t.Fatalf("run reflect: %v", err)
+			}
+			if ee.ExitCode() != 1 {
+				t.Errorf("exit = %d, want 1; output:\n%s", ee.ExitCode(), out.String())
+			}
+			got := out.String()
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("the refusal does not say %q:\n%s", tc.want, got)
+			}
+			if strings.Contains(got, "No consolidatable memories") {
+				t.Errorf("the no-op swallowed the invalid-selection refusal:\n%s", got)
+			}
+		})
+	}
+}
+
 func TestLifecycleReflectWithNoConsolidatableMemoriesIsANoOp(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the ghost binary")

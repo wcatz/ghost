@@ -1578,6 +1578,19 @@ func runReflect() {
 		return
 	}
 
+	// Unconditional selection refusals stay ahead of the empty-input no-op:
+	// these combinations are rejected whatever the project holds.
+	if tierValue == "haiku" {
+		// Removed: Ghost's memory management no longer calls the Anthropic
+		// API. Use --tier auto (default), --tier cli, or --tier opencode.
+		fmt.Fprintln(os.Stderr, "error: haiku tier removed — Ghost's memory management no longer calls the Anthropic API; use --tier auto (default) or --tier cli")
+		os.Exit(1)
+	}
+	if tierValue == "sqlite" && requireLLM {
+		fmt.Fprintln(os.Stderr, "error: --require-llm conflicts with --tier sqlite")
+		os.Exit(1)
+	}
+
 	// Decide whether the project has any consolidatable input before selecting
 	// or refusing a backend. A project whose live rows are all frozen needs no
 	// model, so an unavailable CLI must not fail the run before the no-op is
@@ -1660,11 +1673,6 @@ func runReflect() {
 	// to the standard tier switch.
 	if consolidator == nil {
 		switch tierValue {
-		case "haiku":
-			// Removed: Ghost's memory management no longer calls the Anthropic
-			// API. Use --tier auto (default), --tier cli, or --tier opencode.
-			fmt.Fprintln(os.Stderr, "error: haiku tier removed — Ghost's memory management no longer calls the Anthropic API; use --tier auto (default) or --tier cli")
-			os.Exit(1)
 		case "cli":
 			binary := "claude"
 			if cfg.CLI.ClaudeBinary != "" {
@@ -1694,10 +1702,6 @@ func runReflect() {
 			}
 			consolidator = gatedLLMTier(reflection.NewNamedConsolidator(ai.NewOpenCodeClientWithBinary(binary), "opencode"), logger)
 		case "sqlite":
-			if requireLLM {
-				fmt.Fprintln(os.Stderr, "error: --require-llm conflicts with --tier sqlite")
-				os.Exit(1)
-			}
 			consolidator = reflection.NewSQLiteConsolidator()
 		default: // "auto"
 			// Route through the calling harness resolved by detectPhaseSource
