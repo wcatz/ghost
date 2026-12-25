@@ -566,7 +566,7 @@ func runPreCompact(p hostevent.Payload, stderr io.Writer) {
 	defer closeWrite()
 	if err := writeStore.SaveHandoff(context.Background(), memory.SessionHandoff{
 		ProjectID:          projectID,
-		SessionID:          p.SessionID,
+		SessionID:          memory.GuardedText("session id", p.SessionID),
 		TranscriptPath:     memory.GuardedText("transcript path", p.TranscriptPath),
 		TranscriptPosition: scan.Position,
 		Content:            content,
@@ -623,7 +623,7 @@ func latestHandoffFor(projectID, sessionID string, now time.Time) string {
 	}
 	defer func() { _ = db.Close() }()
 	store := sessionStore(db)
-	h, ok, err := store.HandoffForSession(context.Background(), projectID, sessionID, now)
+	h, ok, err := store.HandoffForSession(context.Background(), projectID, memory.GuardedText("session id", sessionID), now)
 	if err != nil || !ok {
 		return ""
 	}

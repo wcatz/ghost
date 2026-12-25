@@ -394,8 +394,8 @@ func TestPreCompactWithholdsTokenShapedFilePaths(t *testing.T) {
 
 // TestPreCompactWithholdsTokenShapedPointerValues pins the token guard on the
 // handoff's pointer fields: a token-shaped session id or transcript path is
-// withheld from the stored content and the compact replay, and the transcript
-// path column does not carry it either.
+// withheld from the stored content and columns and from the compact replay,
+// and the clean task still reaches both.
 func TestPreCompactWithholdsTokenShapedPointerValues(t *testing.T) {
 	dbPath := compactTestDB(t)
 	token := "ghp_" + strings.Repeat("a1B2c3D4e5F6", 3) + "AbCd"
@@ -417,13 +417,14 @@ func TestPreCompactWithholdsTokenShapedPointerValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, ok, err := sessionStore(read).HandoffForSession(context.Background(), "p1", token, time.Now())
+	storedSessionID := memory.GuardedText("session id", token)
+	h, ok, err := sessionStore(read).HandoffForSession(context.Background(), "p1", storedSessionID, time.Now())
 	_ = read.Close()
 	if err != nil || !ok {
 		t.Fatalf("HandoffForSession = %+v,%v,%v", h, ok, err)
 	}
-	if strings.Contains(h.Content, token) || strings.Contains(h.TranscriptPath, token) {
-		t.Errorf("stored handoff carries the token: content=%q pointer=%q", h.Content, h.TranscriptPath)
+	if strings.Contains(h.SessionID, token) || strings.Contains(h.Content, token) || strings.Contains(h.TranscriptPath, token) {
+		t.Errorf("stored handoff carries the token: session=%q content=%q pointer=%q", h.SessionID, h.Content, h.TranscriptPath)
 	}
 	if !strings.Contains(h.Content, "fix the relay") {
 		t.Errorf("the clean task was dropped with the token-shaped pointer:\n%s", h.Content)
@@ -433,6 +434,9 @@ func TestPreCompactWithholdsTokenShapedPointerValues(t *testing.T) {
 	runCompactSessionStart(sessionStartInput{SessionID: token, CWD: "p1", Source: "compact"}, hostevent.SourceClaudeCode, &out)
 	if strings.Contains(out.String(), token) {
 		t.Errorf("compact session-start carries the token:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "fix the relay") {
+		t.Errorf("compact session-start lost the handoff's clean task:\n%s", out.String())
 	}
 }
 
