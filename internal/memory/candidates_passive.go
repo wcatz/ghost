@@ -851,15 +851,11 @@ func (s *Store) selectPassiveWithObserved(ctx context.Context, memories []Memory
 		chosen, rest, floor = passiveSelect(available, pol)
 		chosen, rest = passiveReserve(chosen, rest, supersededBy)
 		var dropped []passiveLoser
-		if pol.DropDemotedLosers {
-			combined := make([]passiveRow, 0, len(chosen)+len(rest))
-			combined = append(combined, chosen...)
-			combined = append(combined, rest...)
-			combined, dropped = s.passiveDemote(combined, observed, prior, links, pol, now)
-			chosen, rest = combined, nil
-		} else {
-			chosen, dropped = s.passiveDemote(chosen, observed, prior, links, pol, now)
-		}
+		combined := make([]passiveRow, 0, len(chosen)+len(rest))
+		combined = append(combined, chosen...)
+		combined = append(combined, rest...)
+		combined, dropped = s.passiveDemote(combined, observed, prior, links, pol, now)
+		chosen, rest = combined, nil
 		removed = append(removed, dropped...)
 		for _, l := range dropped {
 			if !observedSeen[l.row.mem.ID] {
