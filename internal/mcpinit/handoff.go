@@ -443,6 +443,9 @@ func collectHandoffFiles(obj map[string]any, out *handoffScan, seen map[string]b
 				switch k {
 				case "file_path", "filepath", "filename", "path":
 					if s, ok := val.(string); ok && strings.ContainsAny(s, `/\`) && len(s) < 500 {
+						if handoffHoldsSecret("file path", s) {
+							continue
+						}
 						key := "file:" + s
 						if !seen[key] && len(out.Files) < maxHandoffFiles {
 							seen[key] = true
@@ -485,8 +488,30 @@ func formatHandoff(scan handoffScan, sessionID, transcriptPath string) string {
 		fmt.Fprintf(&b, "- Files in play: %s\n", strings.Join(fs, ", "))
 	}
 	fmt.Fprintf(&b, "- Raw history: session `%s`, transcript position %d of %s\n",
-		assemble.Token(sessionID), scan.Position, assemble.Data(transcriptPath))
+		memory.GuardedToken("session id", sessionID), scan.Position,
+		assemble.Data(memory.GuardedText("transcript path", transcriptPath)))
 	return b.String()
+}
+
+// withholdHandoffTokenLines drops the token-shaped lines of a handoff stored
+// before the write-side guard, so replay never hands the value to a new
+// session. Clean lines survive; a value the line pass still detects withholds
+// the whole handoff.
+func withholdHandoffTokenLines(content string) string {
+	if !handoffHoldsSecret("handoff", content) {
+		return content
+	}
+	lines := strings.Split(content, "\n")
+	for i, line := range lines {
+		if label, withheld := memory.WithheldLabel("handoff line", line); withheld {
+			lines[i] = label
+		}
+	}
+	redacted := strings.Join(lines, "\n")
+	if handoffHoldsSecret("handoff", redacted) {
+		return ""
+	}
+	return redacted
 }
 
 // runPreCompact is the pre-compact hook. It saves durable facts the same way a
@@ -542,7 +567,7 @@ func runPreCompact(p hostevent.Payload, stderr io.Writer) {
 	if err := writeStore.SaveHandoff(context.Background(), memory.SessionHandoff{
 		ProjectID:          projectID,
 		SessionID:          p.SessionID,
-		TranscriptPath:     p.TranscriptPath,
+		TranscriptPath:     memory.GuardedText("transcript path", p.TranscriptPath),
 		TranscriptPosition: scan.Position,
 		Content:            content,
 	}); err != nil {
@@ -602,5 +627,5 @@ func latestHandoffFor(projectID, sessionID string, now time.Time) string {
 	if err != nil || !ok {
 		return ""
 	}
-	return h.Content
+	return withholdHandoffTokenLines(h.Content)
 }

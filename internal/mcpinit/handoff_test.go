@@ -342,3 +342,116 @@ func TestScanHandoffKeepsQuestionOpenWithoutARealAnswer(t *testing.T) {
 		t.Errorf("a user restatement closed the question: %v", got.Questions)
 	}
 }
+
+// TestPreCompactWithholdsTokenShapedFilePaths pins the token guard on the
+// structured file paths a handoff collects: a tool use whose file_path is
+// token-shaped is withheld from the stored handoff and from the compact replay,
+// while the clean task still reaches both.
+func TestPreCompactWithholdsTokenShapedFilePaths(t *testing.T) {
+	dbPath := compactTestDB(t)
+	token := "ghp_" + strings.Repeat("a1B2c3D4e5F6", 3) + "AbCd"
+	if memory.RejectSecret("file path", "/repo/"+token+".go") == nil {
+		t.Fatal("RejectSecret no longer recognises the fixture token, so the test measures nothing")
+	}
+	transcript := filepath.Join(t.TempDir(), "t.jsonl")
+	writeFile(t, transcript, "{\"type\":\"user\",\"message\":{\"content\":\"fix the relay\"}}\n"+
+		"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/repo/"+token+".go\"}}]}}\n"+
+		"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/repo/relay.go\"}}]}}\n")
+	var stderr strings.Builder
+	runPreCompact(hostevent.Payload{
+		HookEventName:  "PreCompact",
+		SessionID:      "s1",
+		CWD:            "p1",
+		TranscriptPath: transcript,
+		Contract:       &hostevent.Envelope{Version: hostevent.ContractVersion, Source: string(hostevent.SourceClaudeCode), TranscriptFormat: hostevent.FormatClaudeJSONL},
+	}, &stderr)
+
+	read, err := memory.OpenReadDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, ok, err := sessionStore(read).HandoffForSession(context.Background(), "p1", "s1", time.Now())
+	_ = read.Close()
+	if err != nil || !ok {
+		t.Fatalf("HandoffForSession = %+v,%v,%v", h, ok, err)
+	}
+	if strings.Contains(h.Content, token) {
+		t.Errorf("stored handoff carries the token:\n%s", h.Content)
+	}
+	if !strings.Contains(h.Content, "fix the relay") || !strings.Contains(h.Content, "/repo/relay.go") {
+		t.Errorf("the clean task or file was dropped with the flagged one:\n%s", h.Content)
+	}
+
+	var out strings.Builder
+	runCompactSessionStart(sessionStartInput{SessionID: "s1", CWD: "p1", Source: "compact"}, hostevent.SourceClaudeCode, &out)
+	if strings.Contains(out.String(), token) {
+		t.Errorf("compact session-start carries the token:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "fix the relay") {
+		t.Errorf("compact session-start lost the handoff's clean task:\n%s", out.String())
+	}
+}
+
+// TestPreCompactWithholdsTokenShapedPointerValues pins the token guard on the
+// handoff's pointer fields: a token-shaped session id or transcript path is
+// withheld from the stored content and the compact replay, and the transcript
+// path column does not carry it either.
+func TestPreCompactWithholdsTokenShapedPointerValues(t *testing.T) {
+	dbPath := compactTestDB(t)
+	token := "ghp_" + strings.Repeat("a1B2c3D4e5F6", 3) + "AbCd"
+	if memory.RejectSecret("session id", token) == nil {
+		t.Fatal("RejectSecret no longer recognises the fixture token, so the test measures nothing")
+	}
+	transcript := filepath.Join(t.TempDir(), token+".jsonl")
+	writeFile(t, transcript, "{\"type\":\"user\",\"message\":{\"content\":\"fix the relay\"}}\n")
+	var stderr strings.Builder
+	runPreCompact(hostevent.Payload{
+		HookEventName:  "PreCompact",
+		SessionID:      token,
+		CWD:            "p1",
+		TranscriptPath: transcript,
+		Contract:       &hostevent.Envelope{Version: hostevent.ContractVersion, Source: string(hostevent.SourceClaudeCode), TranscriptFormat: hostevent.FormatClaudeJSONL},
+	}, &stderr)
+
+	read, err := memory.OpenReadDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, ok, err := sessionStore(read).HandoffForSession(context.Background(), "p1", token, time.Now())
+	_ = read.Close()
+	if err != nil || !ok {
+		t.Fatalf("HandoffForSession = %+v,%v,%v", h, ok, err)
+	}
+	if strings.Contains(h.Content, token) || strings.Contains(h.TranscriptPath, token) {
+		t.Errorf("stored handoff carries the token: content=%q pointer=%q", h.Content, h.TranscriptPath)
+	}
+	if !strings.Contains(h.Content, "fix the relay") {
+		t.Errorf("the clean task was dropped with the token-shaped pointer:\n%s", h.Content)
+	}
+
+	var out strings.Builder
+	runCompactSessionStart(sessionStartInput{SessionID: token, CWD: "p1", Source: "compact"}, hostevent.SourceClaudeCode, &out)
+	if strings.Contains(out.String(), token) {
+		t.Errorf("compact session-start carries the token:\n%s", out.String())
+	}
+}
+
+// TestCompactSessionStartWithholdsAStoredToken pins the replay side: a handoff
+// row stored before the token guard (or written directly) has its offending line
+// withheld instead of replayed, while clean lines still survive.
+func TestCompactSessionStartWithholdsAStoredToken(t *testing.T) {
+	dbPath := compactTestDB(t)
+	token := "ghp_" + strings.Repeat("a1B2c3D4e5F6", 3) + "AbCd"
+	saveTestHandoff(t, dbPath, "s2", "**Handoff from the session before compaction:**\n"+
+		"- Current task: «fix the relay»\n"+
+		"- Files in play: `/repo/"+token+".go`\n")
+
+	var out strings.Builder
+	runCompactSessionStart(sessionStartInput{SessionID: "s2", CWD: "p1", Source: "compact"}, hostevent.SourceClaudeCode, &out)
+	if strings.Contains(out.String(), token) {
+		t.Errorf("compact session-start carries the stored token:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "fix the relay") {
+		t.Errorf("compact session-start lost the clean task:\n%s", out.String())
+	}
+}
