@@ -46,13 +46,7 @@ func projectContextSliceBudget(projectID string, limit int, includeGlobal bool) 
 }
 
 func projectContextGlobalBudget(limit int) assemble.Budget {
-	return assemble.Budget{Slices: []assemble.Slice{{
-		Bucket:                memory.GlobalProjectID,
-		MaxItems:              limit,
-		OverFetch:             limit * 2,
-		Order:                 memory.OrderDecay,
-		DemoteOnlyWhenOverCap: true,
-	}}}
+	return projectContextSliceBudget(memory.GlobalProjectID, limit, false)
 }
 
 // recordAsOfProjectContext writes the retrieval record for the historical
