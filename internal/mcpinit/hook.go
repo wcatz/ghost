@@ -206,8 +206,18 @@ func runCompactSessionStart(input sessionStartInput, host hostevent.Source, stdo
 	if len(handoff)+len(block) > SessionHostLimit {
 		// The block already claims its all-cut framing, so the handoff is
 		// trimmed to the remaining budget to keep handoff+block inside the
-		// host's output limit.
-		handoff = boundedHandoff(handoff, SessionHostLimit-len(block))
+		// host's output limit. When the block alone exceeds the host limit,
+		// keep a bounded handoff and trim the block to the remainder.
+		room := SessionHostLimit - len(block)
+		if room > 0 {
+			handoff = boundedHandoff(handoff, room)
+		} else {
+			handoff = boundedHandoff(handoff, handoffByteCap)
+			if len(handoff) > SessionHostLimit {
+				handoff = boundedHandoff(handoff, SessionHostLimit)
+			}
+			block = memory.TruncateUTF8(block, SessionHostLimit-len(handoff))
+		}
 	}
 	out := handoff + block
 	_, _ = fmt.Fprint(stdout, out)
