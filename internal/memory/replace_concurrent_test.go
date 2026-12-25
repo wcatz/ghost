@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -168,6 +169,110 @@ func TestReplaceNonManualKeepsConcurrentEditsAndDeletes(t *testing.T) {
 		}
 		if len(got.Tags) != 1 || got.Tags[0] != "moved" {
 			t.Errorf("tags = %v, want the concurrent [moved] kept: the re-emission overwrote them", got.Tags)
+		}
+	})
+}
+
+// A keep or pass-through emission whose content was clamped still claims the
+// row it restates by id. If that row is deleted or edited while the harness is
+// answering, the emission must be dropped rather than written as a new row with
+// the stale clamped text.
+func TestReplaceNonManualClampedRestatementOfMovedRowIsDropped(t *testing.T) {
+	ctx := context.Background()
+	long := strings.Repeat("the ingest queue holds pending payloads until a worker acknowledges them ", 200)
+	clamped, cut := ClampContent(long)
+	if !cut {
+		t.Fatalf("fixture not cut: len=%d", len(long))
+	}
+
+	t.Run("deleted row is not resurrected", func(t *testing.T) {
+		s := testStore(t)
+		id, err := s.Create(ctx, testProject, Memory{
+			Category: "fact", Content: long, Source: "mcp", Importance: 0.5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setAgesDaysAgo(t, s, id, 2)
+		fed := corpusRows(t, s, id)
+		if err := s.Delete(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		_, dropped, _, _, err := s.ReplaceNonManual(ctx, testProject, []Memory{{
+			Category: "fact", Content: clamped, Importance: 0.5, RestatesID: id,
+		}}, "", fed)
+		if err != nil {
+			t.Fatalf("ReplaceNonManual: %v", err)
+		}
+		all, err := s.GetAll(ctx, testProject, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(all) != 0 {
+			t.Errorf("deleted restated row came back as %d row(s): %v", len(all), contents(all))
+		}
+		if dropped.Changed != 1 {
+			t.Errorf("dropped = %+v, want one changed drop", dropped)
+		}
+	})
+
+	t.Run("edited row keeps its edit", func(t *testing.T) {
+		s := testStore(t)
+		id, err := s.Create(ctx, testProject, Memory{
+			Category: "fact", Content: long, Source: "mcp", Importance: 0.5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setAgesDaysAgo(t, s, id, 2)
+		fed := corpusRows(t, s, id)
+		edited := "the ingest queue is now drained by the worker pool"
+		if err := s.UpdateMemory(ctx, testProject, id, &edited, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, dropped, _, _, err := s.ReplaceNonManual(ctx, testProject, []Memory{{
+			Category: "fact", Content: clamped, Importance: 0.5, RestatesID: id,
+		}}, "", fed)
+		if err != nil {
+			t.Fatalf("ReplaceNonManual: %v", err)
+		}
+		all, err := s.GetAll(ctx, testProject, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(all) != 1 || all[0].ID != id || all[0].Content != edited {
+			t.Errorf("rows = %v, want the concurrent edit kept alone", contents(all))
+		}
+		if dropped.Changed != 1 {
+			t.Errorf("dropped = %+v, want one changed drop", dropped)
+		}
+	})
+
+	t.Run("unchanged row is reused in place", func(t *testing.T) {
+		s := testStore(t)
+		id, err := s.Create(ctx, testProject, Memory{
+			Category: "fact", Content: long, Source: "mcp", Importance: 0.5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setAgesDaysAgo(t, s, id, 2)
+		fed := corpusRows(t, s, id)
+		_, dropped, _, _, err := s.ReplaceNonManual(ctx, testProject, []Memory{{
+			Category: "fact", Content: clamped, Importance: 0.5, RestatesID: id,
+		}}, "", fed)
+		if err != nil {
+			t.Fatalf("ReplaceNonManual: %v", err)
+		}
+		all, err := s.GetAll(ctx, testProject, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(all) != 1 || all[0].ID != id || all[0].Content != clamped {
+			t.Errorf("rows = %v, want the restated row updated in place to the clamped text", contents(all))
+		}
+		if dropped.Total() != 0 {
+			t.Errorf("dropped = %+v, want no drops", dropped)
 		}
 	})
 }
