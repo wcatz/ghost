@@ -405,7 +405,7 @@ func TestTheProjectContextResourceRecordsBothOfItsReads(t *testing.T) {
 		t.Fatalf("RetrievalRecords: %v", err)
 	}
 	if len(records) != 2 {
-		t.Fatalf("the resource recorded %d rows, want 2 — the union window plus the Global section's own read at its own "+
+		t.Fatalf("the resource recorded %d rows, want 2 — the project-only window plus the Global section's own read at its own "+
 			"cap, and each is a retrieval with its own budget and verdicts. Recorded: %+v", len(records), records)
 	}
 
