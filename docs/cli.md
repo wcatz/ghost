@@ -212,7 +212,9 @@ bound plus one to detect truncation — so rows past it are never returned to
 the scanner or decoded; a scan
 that reached the row bound adds a `!` line naming the bound, and a failed pair
 read prints `! Near duplicates: _global could not be read: …` rather than
-nothing. No such line prints when no live pair exists. The same line and the same warning appear in `ghost_health`, so
+nothing. No `! Near duplicates:` pair line prints when no live pair is found
+in the scanned prefix, but a capped scan still prints its `!` bound warning —
+the pair may sit past the bound. The same line and the same warning appear in `ghost_health`, so
 a terminal and an agent reading one store are told the same thing about it. The plan these two reads make is bounded
 to 2000 reflection-written consolidatable rows and says so when that bound cuts
 the input; `ghost maintenance consolidate-global` plans every row.

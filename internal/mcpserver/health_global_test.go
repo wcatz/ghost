@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wcatz/ghost/internal/memory"
 	"github.com/wcatz/ghost/internal/reflection"
@@ -130,6 +131,53 @@ func TestHealthGlobalMCPSourceDoesNotContradictNearDuplicates(t *testing.T) {
 	}
 	if strings.Contains(text, "no near-duplicate clusters") {
 		t.Fatalf("ghost_health must not claim no near-duplicate clusters when Near duplicates lists _global pairs:\n%s", text)
+	}
+}
+
+func TestHealthNearDuplicateScanCappedWithoutPair(t *testing.T) {
+	store, dbPath := testStoreWithPath(t)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	srv := New(store, logger, "test")
+
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("begin: %v", err)
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	insert := func(content string, offset int) {
+		t.Helper()
+		stamp := base.Add(time.Duration(offset) * time.Second).Format("2006-01-02 15:04:05")
+		if _, err := tx.Exec(`INSERT INTO memories (project_id, category, content, source, importance, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
+			"abc123", "fact", content, "mcp", 0.5, stamp, stamp); err != nil {
+			_ = tx.Rollback()
+			_ = db.Close()
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	for i := 0; i < memory.MaxNearDuplicateScanRows; i++ {
+		insert(fmt.Sprintf("rule%05d", i), i)
+	}
+	insert("duppair", memory.MaxNearDuplicateScanRows)
+	insert("duppair", memory.MaxNearDuplicateScanRows+1)
+	if err := tx.Commit(); err != nil {
+		_ = db.Close()
+		t.Fatalf("commit: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	text := ghostHealthText(t, srv)
+	if !strings.Contains(text, "**Near duplicates:** no live near-duplicate pairs") {
+		t.Fatalf("ghost_health missing no-pairs line:\n%s", text)
+	}
+	if !strings.Contains(text, "near-duplicate scan capped at 2000 rows for at least one project") {
+		t.Fatalf("capped scan without a scanned pair must disclose the row bound:\n%s", text)
 	}
 }
 

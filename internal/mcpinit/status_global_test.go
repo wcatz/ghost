@@ -3,11 +3,13 @@ package mcpinit
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wcatz/ghost/internal/memory"
 	"github.com/wcatz/ghost/internal/reflection"
@@ -192,6 +194,71 @@ func TestStatusGlobalMCPSourceDoesNotContradictNearDuplicates(t *testing.T) {
 	}
 	if strings.Contains(text, "consolidate-global --apply") {
 		t.Fatalf("status must not suggest consolidate-global for mcp rows it cannot fold:\n%s", text)
+	}
+}
+
+func TestStatusNearDuplicateScanCappedWithoutPair(t *testing.T) {
+	statusEnv(t)
+	root := t.TempDir()
+	dataHome := filepath.Join(root, "data")
+	dataDir := filepath.Join(dataHome, "ghost")
+	dbPath := storeAt(t, dataDir)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	store := memory.NewStore(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		_ = db.Close()
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("begin: %v", err)
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	insert := func(content string, offset int) {
+		t.Helper()
+		stamp := base.Add(time.Duration(offset) * time.Second).Format("2006-01-02 15:04:05")
+		if _, err := tx.Exec(`INSERT INTO memories (project_id, category, content, source, importance, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
+			memory.GlobalProjectID, "preference", content, "reflection", 0.9, stamp, stamp); err != nil {
+			_ = tx.Rollback()
+			_ = db.Close()
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	for i := 0; i < memory.MaxNearDuplicateScanRows; i++ {
+		insert(fmt.Sprintf("rule%05d", i), i)
+	}
+	insert("duppair", memory.MaxNearDuplicateScanRows)
+	insert("duppair", memory.MaxNearDuplicateScanRows+1)
+	if err := tx.Commit(); err != nil {
+		_ = db.Close()
+		t.Fatalf("commit: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	db, err = memory.OpenReadDB(dbPath)
+	if err != nil {
+		t.Fatalf("open read db: %v", err)
+	}
+	store = memory.NewStore(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer store.Close() //nolint:errcheck
+
+	var out bytes.Buffer
+	reportGlobalConsolidation(&out, store)
+	text := out.String()
+	if !strings.Contains(text, fmt.Sprintf("! near-duplicate scan capped at %d rows for _global", memory.MaxNearDuplicateScanRows)) {
+		t.Fatalf("capped scan without a scanned pair must disclose the row bound:\n%s", text)
+	}
+	if strings.Contains(text, "! Near duplicates:") {
+		t.Fatalf("no pair was found within the scanned prefix, so no Near duplicates line should print:\n%s", text)
 	}
 }
 

@@ -41,6 +41,9 @@ func (s *Server) writeNearDuplicateBlock(ctx context.Context, sb *strings.Builde
 	}
 	if totalPairs == 0 {
 		sb.WriteString("**Near duplicates:** no live near-duplicate pairs\n")
+		if scanCapped {
+			sb.WriteString("  _near-duplicate scan capped at 2000 rows for at least one project; rows beyond the bound were not considered (scan capped/cut)\n")
+		}
 		return
 	}
 	fmt.Fprintf(sb, "**Near duplicates:** %d live near-duplicate pair(s) across %d project(s) — these pairs read as duplicates and each loser costs a candidate slot before it is cut; `ghost reflect <project> --apply` merges them (grounded, drop-guarded)\n", totalPairs, len(stats))
