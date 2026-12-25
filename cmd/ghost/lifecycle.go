@@ -1122,10 +1122,12 @@ func (o promotionOutcome) keptInProject() int {
 //
 // After a write that handed the corpus to a project replace, the caller has
 // already read the count off the replace (promotion.retained): the corpus rows
-// it left live plus the rows it wrote. Counting one per proposal got a refused
-// merge wrong — the store writes no row for it and keeps all N of its sources,
-// so the project holds N rows where the proposal counted one. retainedKnown is
-// false before the write and on a dry run, where the fallbacks above still apply.
+// it left live plus the rows it wrote. A returned candidate is written inside
+// that replace, so Retained already counts it. Counting one per proposal also
+// got a refused merge wrong — the store writes no row for it and keeps all N of
+// its sources, so the project holds N rows where the proposal counted one.
+// retainedKnown is false before the write and on a dry run, where the fallbacks
+// above still apply.
 func reflectRetained(projectMems, globalMems []reflection.ReflectMemory, promoteGlobals bool, promotion promotionOutcome) int {
 	if promotion.retainedKnown {
 		return promotion.retained
@@ -1134,6 +1136,22 @@ func reflectRetained(projectMems, globalMems []reflection.ReflectMemory, promote
 		return len(projectMems) + promotion.keptInProject()
 	}
 	return len(projectMems) + len(globalMems)
+}
+
+// reflectPromotionOutcomeAfterApply records the retained row count after an
+// apply. When a project replace ran, its Retained already includes rows it left
+// live, rows it wrote, and any returned candidate written inside that same
+// replace. A global-only apply runs no replace and leaves the consolidatable
+// corpus in place; returned candidates were written back into the project.
+func reflectPromotionOutcomeAfterApply(promotion promotionOutcome, liveCount, droppedProjectRetained int, replaceRan bool) promotionOutcome {
+	if replaceRan {
+		promotion.retained = droppedProjectRetained
+		promotion.retainedKnown = true
+		return promotion
+	}
+	promotion.retained = liveCount
+	promotion.retainedKnown = true
+	return promotion
 }
 
 // reductionWarnMinInput is the corpus size below which no ratio is reported.
@@ -2209,30 +2227,9 @@ func runReflect() {
 		// — one good proposal and one credential — has to report only what was
 		// written.
 		promotion := promotionOutcome{applied: true, kept: len(keptMems)}
-		// A project replace is the only caller of the store that hands it the
-		// corpus and gets the rows it left live back. With promotion off the
-		// cross-project candidates are folded into it, and a reflect of _global
-		// folds them too; with promotion on a project proposal is what makes
-		// the replace run. A global-only apply runs no replace and consumes
-		// nothing, so the project still holds every consolidatable row it held,
-		// and the candidates it could not promote are written back on top of
-		// those.
 		replaceRan := len(keptProjectMems) > 0 ||
 			((!parsed.promoteGlobals || projectID == memory.GlobalProjectID) && len(keptGlobalMems) > 0)
-		switch {
-		case replaceRan:
-			// The replace's Retained is the corpus rows it left live plus the
-			// rows it wrote; the candidates that failed to promote are written
-			// into the project AFTER it, so they are rows on top of that.
-			promotion.retained = droppedProject.Retained + len(keptMems)
-			promotion.retainedKnown = true
-		default:
-			// A global-only apply runs no replace and consumes nothing, so the
-			// project still holds every consolidatable row it held — keptMems
-			// among them — and they are the whole of what is retained.
-			promotion.retained = len(live)
-			promotion.retainedKnown = true
-		}
+		promotion = reflectPromotionOutcomeAfterApply(promotion, len(live), droppedProject.Retained, replaceRan)
 		reportReductionWarning(os.Stderr, live, keptProjectMems, keptGlobalMems, parsed.promoteGlobals, promotion)
 	}
 
