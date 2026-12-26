@@ -170,10 +170,12 @@ func TestDroppedMergeProposalKeepsCleanSources(t *testing.T) {
 		{Category: "fact", Content: c.Content, Importance: c.Importance, Tags: c.Tags, RestatesID: ids[2]},
 	}
 
-	_, err = applyReflection(ctx, store, "p1", projectMems, nil, "", false, nil, fed)
-	if err != nil {
-		t.Fatalf("applyReflection: %v", err)
-	}
+	stderr := captureStderr(t, func() {
+		_, err = applyReflection(ctx, store, "p1", projectMems, nil, "", false, nil, fed)
+		if err != nil {
+			t.Fatalf("applyReflection: %v", err)
+		}
+	})
 
 	got, err := store.GetByIDs(ctx, ids)
 	if err != nil {
@@ -191,6 +193,9 @@ func TestDroppedMergeProposalKeepsCleanSources(t *testing.T) {
 	}
 	if !contents["gamma fact"] {
 		t.Errorf("gamma fact missing; contents=%v", contents)
+	}
+	if strings.Contains(stderr, "project replace has just removed") {
+		t.Errorf("every claimed source survived, so no removal should be reported:\n%s", stderr)
 	}
 }
 
@@ -474,5 +479,205 @@ func TestDroppedProjectMergeRecoveryDoesNotForceReplaceWhenGlobalsDropped(t *tes
 	}
 	if strings.Contains(stderr, "project replace has just removed") {
 		t.Errorf("no replace should have run when folded globals were all dropped:\n%s", stderr)
+	}
+}
+
+func TestDroppedProjectMergeWithFoldedGlobalKeepsCleanSources(t *testing.T) {
+	db, err := memory.OpenDB(filepath.Join(t.TempDir(), "reflect.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	store := memory.NewStore(db, nil)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, "p1", "/tmp/p1", "p1"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+
+	cred := reflectCredential()
+	var ids []string
+	for _, c := range []string{"alpha fact", "beta fact", "gamma fact"} {
+		id, err := store.CreateFromCorpus(ctx, "p1", memory.Memory{
+			Category: "fact", Content: c, Source: "mcp", Importance: 0.5, Tags: []string{},
+		})
+		if err != nil {
+			t.Fatalf("Create %q: %v", c, err)
+		}
+		ids = append(ids, id)
+	}
+	rows, err := store.GetByIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("GetByIDs: %v", err)
+	}
+	byID := make(map[string]memory.Memory, len(rows))
+	fed := make([]memory.CorpusRow, 0, len(rows))
+	for _, m := range rows {
+		byID[m.ID] = m
+		fed = append(fed, memory.CorpusRow{
+			ID: m.ID, Content: m.Content, UpdatedAt: m.UpdatedAt,
+			Category: m.Category, Importance: m.Importance, Tags: m.Tags,
+		})
+	}
+
+	g := byID[ids[2]]
+	projectMems := []reflection.ReflectMemory{
+		{Category: "fact", Content: "merged " + cred, Importance: 0.5, Tags: []string{}, SourceIDs: []string{ids[0], ids[1]}},
+	}
+	globalMems := []reflection.ReflectMemory{
+		{Category: "preference", Content: g.Content, Importance: g.Importance, Tags: g.Tags, RestatesID: ids[2], Scope: "global"},
+	}
+
+	if _, err := applyReflection(ctx, store, "p1", projectMems, globalMems, "", false, nil, fed); err != nil {
+		t.Fatalf("applyReflection: %v", err)
+	}
+
+	got, err := store.GetByIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("GetByIDs: %v", err)
+	}
+	contents := make(map[string]bool, len(got))
+	for _, m := range got {
+		contents[m.Content] = true
+	}
+	for _, want := range []string{"alpha fact", "beta fact", "gamma fact"} {
+		if !contents[want] {
+			t.Errorf("project row %q was deleted by the folded cross-project replace; contents=%v", want, contents)
+		}
+	}
+}
+
+func TestDroppedProjectMergeWhileReflectingGlobalKeepsCleanSources(t *testing.T) {
+	db, err := memory.OpenDB(filepath.Join(t.TempDir(), "reflect.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	store := memory.NewStore(db, nil)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, memory.GlobalProjectID, "/tmp/global", "global"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+
+	cred := reflectCredential()
+	var ids []string
+	for _, c := range []string{"alpha fact", "beta fact", "gamma fact"} {
+		id, err := store.CreateFromCorpus(ctx, memory.GlobalProjectID, memory.Memory{
+			Category: "fact", Content: c, Source: "mcp", Importance: 0.5, Tags: []string{},
+		})
+		if err != nil {
+			t.Fatalf("Create %q: %v", c, err)
+		}
+		ids = append(ids, id)
+	}
+	rows, err := store.GetByIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("GetByIDs: %v", err)
+	}
+	byID := make(map[string]memory.Memory, len(rows))
+	fed := make([]memory.CorpusRow, 0, len(rows))
+	for _, m := range rows {
+		byID[m.ID] = m
+		fed = append(fed, memory.CorpusRow{
+			ID: m.ID, Content: m.Content, UpdatedAt: m.UpdatedAt,
+			Category: m.Category, Importance: m.Importance, Tags: m.Tags,
+		})
+	}
+
+	g := byID[ids[2]]
+	projectMems := []reflection.ReflectMemory{
+		{Category: "fact", Content: "merged " + cred, Importance: 0.5, Tags: []string{}, SourceIDs: []string{ids[0], ids[1]}},
+	}
+	globalMems := []reflection.ReflectMemory{
+		{Category: "preference", Content: g.Content, Importance: g.Importance, Tags: g.Tags, RestatesID: ids[2], Scope: "global"},
+	}
+
+	if _, err := applyReflection(ctx, store, memory.GlobalProjectID, projectMems, globalMems, "", true, nil, fed); err != nil {
+		t.Fatalf("applyReflection: %v", err)
+	}
+
+	got, err := store.GetByIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("GetByIDs: %v", err)
+	}
+	contents := make(map[string]bool, len(got))
+	for _, m := range got {
+		contents[m.Content] = true
+	}
+	for _, want := range []string{"alpha fact", "beta fact", "gamma fact"} {
+		if !contents[want] {
+			t.Errorf("_global row %q was deleted by the folded replace; contents=%v", want, contents)
+		}
+	}
+}
+
+func TestDroppedSourceEditedDuringPassIsNotARefusedProposal(t *testing.T) {
+	db, err := memory.OpenDB(filepath.Join(t.TempDir(), "reflect.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	store := memory.NewStore(db, nil)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, "p1", "/tmp/p1", "p1"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+
+	cred := reflectCredential()
+	var ids []string
+	for _, c := range []string{"alpha fact", "beta fact", "gamma fact"} {
+		id, err := store.CreateFromCorpus(ctx, "p1", memory.Memory{
+			Category: "fact", Content: c, Source: "mcp", Importance: 0.5, Tags: []string{},
+		})
+		if err != nil {
+			t.Fatalf("Create %q: %v", c, err)
+		}
+		ids = append(ids, id)
+	}
+	rows, err := store.GetByIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("GetByIDs: %v", err)
+	}
+	byID := make(map[string]memory.Memory, len(rows))
+	fed := make([]memory.CorpusRow, 0, len(rows))
+	for _, m := range rows {
+		byID[m.ID] = m
+		fed = append(fed, memory.CorpusRow{
+			ID: m.ID, Content: m.Content, UpdatedAt: m.UpdatedAt,
+			Category: m.Category, Importance: m.Importance, Tags: m.Tags,
+		})
+	}
+
+	// The edit lands while the harness is answering the pass.
+	edited := "alpha fact edited during pass"
+	if err := store.UpdateMemory(ctx, "p1", ids[0], &edited, nil, nil, nil); err != nil {
+		t.Fatalf("UpdateMemory: %v", err)
+	}
+
+	g := byID[ids[2]]
+	projectMems := []reflection.ReflectMemory{
+		{Category: "fact", Content: "merged " + cred, Importance: 0.5, Tags: []string{}, SourceIDs: []string{ids[0], ids[1]}},
+		{Category: "fact", Content: g.Content, Importance: g.Importance, Tags: g.Tags, RestatesID: ids[2]},
+	}
+
+	res, err := applyReflection(ctx, store, "p1", projectMems, nil, "", false, nil, fed)
+	if err != nil {
+		t.Fatalf("applyReflection: %v", err)
+	}
+	if res.ProjectDropped.Total() != 0 {
+		t.Errorf("dropped = %+v, want no refused proposal for the edited source", res.ProjectDropped)
+	}
+
+	got, err := store.GetByIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("GetByIDs: %v", err)
+	}
+	contents := make(map[string]bool, len(got))
+	for _, m := range got {
+		contents[m.Content] = true
+	}
+	for _, want := range []string{edited, "beta fact", "gamma fact"} {
+		if !contents[want] {
+			t.Errorf("row %q was not kept; contents=%v", want, contents)
+		}
 	}
 }

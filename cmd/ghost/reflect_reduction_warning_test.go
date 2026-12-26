@@ -126,8 +126,9 @@ func liveRowCount(t *testing.T, dataHome, project string) int {
 //
 // Six live rows in three pairs, three merges proposed, and the third
 // replacement holds a token-shaped value. Two merges are written and the two
-// clean sources of the dropped merge are preserved, so the project ends with
-// 4 of 6 rows and no >50% reduction is reported.
+// clean sources of the dropped merge are protected from deletion, so the
+// project ends with 4 of 6 rows and no >50% reduction is reported. Only the two
+// written merges are counted as consolidated.
 func TestRunReflectReportsTheReductionTheApplyMade(t *testing.T) {
 	dataHome, stdout, stderr := reflectReductionRound(t, "reducez",
 		[]string{reduceBastionA, reduceBastionB, reduceQueueA, reduceQueueB, reduceDeployA, reduceDeployB},
@@ -142,8 +143,8 @@ func TestRunReflectReportsTheReductionTheApplyMade(t *testing.T) {
 	if strings.Contains(stderr, ">50% reduction") {
 		t.Errorf("4 of 6 rows remain, so no >50%% reduction should be reported; stderr:\n%s", stderr)
 	}
-	if !strings.Contains(stdout, "Applied: 4 memories") {
-		t.Errorf("the two merges and two preserved source rows were not reported as written; stdout:\n%s", stdout)
+	if !strings.Contains(stdout, "Applied: 2 memories consolidated") {
+		t.Errorf("the two merges that survived the drop were not reported as written; stdout:\n%s", stdout)
 	}
 	if got := liveRowCount(t, dataHome, "reducez"); got != 4 {
 		t.Errorf("the project holds %d live rows, want 4 (2 merged + 2 preserved sources)", got)
