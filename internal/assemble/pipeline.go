@@ -646,6 +646,9 @@ func (p *pipeline) diversityWalk(w diversityShareWindow) (keep, backfilled, defe
 	for pos, i := range w.rows {
 		c := p.rows[i]
 		switch {
+		case c.NearDuplicateDemoted:
+			// A demoted near-duplicate loser stays behind every unpaired row;
+			// the share must not promote it back into the kept head.
 		case len(head) < w.slots && (c.Pinned || c.SupersederReserved || counts[c.Category] < w.share):
 			head = append(head, i)
 			counts[c.Category]++

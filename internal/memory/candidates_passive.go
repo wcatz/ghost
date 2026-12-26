@@ -1100,10 +1100,11 @@ type passiveLoser struct {
 }
 
 type passiveRow struct {
-	mem   Memory
-	age   float64
-	decay float64
-	score float64
+	mem                  Memory
+	age                  float64
+	decay                float64
+	score                float64
+	nearDuplicateDemoted bool
 }
 
 // passiveTwoPass returns the window ordered with the behavioral reservation
@@ -1279,6 +1280,9 @@ func (s *Store) passiveDemote(rows []passiveRow, observed []string, prior passiv
 		}
 		return kept, removed
 	}
+	for i := range rows {
+		rows[i].nearDuplicateDemoted = penalty[rows[i].mem.ID] > 0
+	}
 	return StableDemote(rows, func(r passiveRow) string { return r.mem.ID }, penalty), nil
 }
 
@@ -1290,6 +1294,7 @@ func passiveCandidate(r passiveRow, fetchedBy string) Candidate {
 	c.Score = r.score
 	c.FTSRank, c.VectorRank, c.VectorScore = -1, -1, -1
 	c.FetchedBy = fetchedBy
+	c.NearDuplicateDemoted = r.nearDuplicateDemoted
 	return c
 }
 

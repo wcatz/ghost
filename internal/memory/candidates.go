@@ -193,9 +193,13 @@ type Candidate struct {
 	// SupersederReserved marks the superseder of a pinned, non-exempt row,
 	// which holds a reserved slot too.
 	SupersederReserved bool
-	Base, Decay, Score float64
-	AgeDays            float64
-	KeywordReserved    bool
+	// NearDuplicateDemoted marks a passive row the retriever's reorder-only
+	// near-duplicate demotion pushed behind unpaired rows, so stage 7 does not
+	// admit it through its category's share ahead of them.
+	NearDuplicateDemoted bool
+	Base, Decay, Score   float64
+	AgeDays              float64
+	KeywordReserved      bool
 	// Unembedded says the vector leg could not have scored this row (no vector,
 	// or one of another identity or width). Leg consensus reads it so a row the
 	// leg could never see — a just-saved memory, for instance — is not penalised

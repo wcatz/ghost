@@ -1883,7 +1883,9 @@ Axis interaction rules:
 > rather than a deletion (a row past the cap moves behind the window, in its
 > existing relative order, and comes back if the other categories cannot fill
 > it; the window is never shrunk, a pinned row is never deferred, and a block
-> that fits is unchanged). Query mode is left to the ranking alone: a query is
+> that fits is unchanged; a near-duplicate loser the retriever demoted is not
+> admitted by a category's share, so it stays behind every unpaired row). Query
+> mode is left to the ranking alone: a query is
 > a relevance question, so the row that answered it must not move behind
 > another row because of what it is ABOUT, while a digest asks no question and
 > hands a model everything worth knowing, where breadth is the point. The gate
@@ -2344,7 +2346,10 @@ reserved order (a superseded pin sits directly behind its superseder, so it can
 be cut ahead of lower-ranked pins) and reports it in `PinnedCut`. Within a
 category nothing is reordered, inside a window or behind it alike; each
 deferred row is a `diversity` / `diversity_deferred` decision in the trace (and
-`diversity_backfilled` for one that came back).
+`diversity_backfilled` for one that came back). A row the retriever demoted as a
+near-duplicate loser (`Candidate.NearDuplicateDemoted`) is never admitted by a
+category's share, so the demotion stays ahead of every unpaired row rather than
+being undone by the share; it can fill only a slot no unpaired row claims.
 
 **The window is PER BUCKET on a sliced read, and that is structural rather than
 cosmetic.** Stage 9 enforces each slice cap over the rows IT admits, so one shared
