@@ -385,3 +385,80 @@ func pos(list []string, id string) int {
 	}
 	return -1
 }
+
+func TestCandidatesAsOfAppliesCategoryBeforeWindowing(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	for i := range 10 {
+		if _, _, _, err := s.UpsertWithProvenance(ctx, testProject, "fact",
+			fmt.Sprintf("deploy runbook step %d", i), "mcp", 0.9, nil, Provenance{}); err != nil {
+			t.Fatalf("save fact %d: %v", i, err)
+		}
+	}
+	gotchaID, _, _, err := s.UpsertWithProvenance(ctx, testProject, "gotcha",
+		"deploy fails when cache cold", "mcp", 0.1, nil, Provenance{})
+	if err != nil {
+		t.Fatalf("save gotcha: %v", err)
+	}
+	at := asOfAt(t, asOfStampFarFuture)
+	set, err := s.Candidates(ctx, CandidateRequest{
+		ProjectID: testProject,
+		Mode:      ProjectScoped,
+		Query:     "deploy",
+		Category:  "gotcha",
+		Condition: CondFTSOnly,
+		Params:    DefaultSearchParams(),
+		Now:       at,
+		AsOf:      &at,
+		Fetch:     Fetch{FTSTopK: 20, VectorTopK: 20, Limit: 1},
+	})
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	if !containsID(set, gotchaID) {
+		t.Fatalf("category-filtered as_of search returned %v, want %s: a non-matching row filled the window before the category filter ran", candidateIDs(t, set), gotchaID)
+	}
+}
+
+func TestCandidatesAsOfCategoryFilterKeepsOverallRank(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	for i := range 10 {
+		if _, _, _, err := s.UpsertWithProvenance(ctx, testProject, "fact",
+			fmt.Sprintf("deploy runbook step %d", i), "mcp", 0.9, nil, Provenance{}); err != nil {
+			t.Fatalf("save fact %d: %v", i, err)
+		}
+	}
+	gotchaID, _, _, err := s.UpsertWithProvenance(ctx, testProject, "gotcha",
+		"deploy fails when cache cold", "mcp", 0.1, nil, Provenance{})
+	if err != nil {
+		t.Fatalf("save gotcha: %v", err)
+	}
+	at := asOfAt(t, asOfStampFarFuture)
+	set, err := s.Candidates(ctx, CandidateRequest{
+		ProjectID: testProject,
+		Mode:      ProjectScoped,
+		Query:     "deploy",
+		Category:  "gotcha",
+		Condition: CondFTSOnly,
+		Params:    DefaultSearchParams(),
+		Now:       at,
+		AsOf:      &at,
+		Fetch:     Fetch{FTSTopK: 20, VectorTopK: 20, Limit: 5},
+	})
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	if !containsID(set, gotchaID) {
+		t.Fatalf("returned %v, want %s", candidateIDs(t, set), gotchaID)
+	}
+	for _, c := range set.Rows {
+		if c.ID == gotchaID {
+			if c.FTSRank != 10 {
+				t.Fatalf("gotcha FTSRank = %d, want 10 (overall rank before category filtering)", c.FTSRank)
+			}
+			return
+		}
+	}
+	t.Fatalf("gotcha %s not found in rows", gotchaID)
+}
