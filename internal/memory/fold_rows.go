@@ -214,6 +214,9 @@ func (s *Store) FoldRows(ctx context.Context, projectID string, clusters []FoldC
 			return FoldResult{Skipped: res.Skipped}, err
 		}
 		for _, id := range p.ids {
+			if err := moveLinksToSuccessorTx(ctx, tx, id, p.survivor.ID); err != nil {
+				return FoldResult{Skipped: res.Skipped}, err
+			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM memories WHERE id = ? AND project_id = ?`, id, projectID); err != nil {
 				return FoldResult{Skipped: res.Skipped}, fmt.Errorf("delete folded memory: %w", err)
 			}
