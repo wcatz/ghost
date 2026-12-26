@@ -385,6 +385,33 @@ func (s *Server) projectContextNotes(ctx context.Context, projectID string, part
 	return parts
 }
 
+// capProjectContextParts applies the response byte cap and keeps the own-rows
+// note truthful when the cap removed the only row of the requested project: the
+// note is decided before the cap, so a cut can leave no own row in the block
+// while the note says nothing about it. The note is re-evaluated against the
+// rows that survived the cap and, when it becomes necessary, appended as
+// framing and the cap is applied again.
+func (s *Server) capProjectContextParts(ctx context.Context, projectID string, memories assemble.Result, parts []responsePart, budget int) (string, int, map[string]bool) {
+	text, cut, cutSet := capResponsePartsTracked(parts, budget, projectContextCutAdvice)
+	cutIDs := cutResponseItemIDs(parts, cutSet)
+	if len(cutIDs) == 0 {
+		return text, cut, cutIDs
+	}
+	probe := memories
+	probe.Trace = nil
+	post := s.projectContextOwnRowsNote(ctx, projectID, narrowProjectContextResult(probe, cutIDs))
+	if post == "" {
+		return text, cut, cutIDs
+	}
+	if pre := s.projectContextOwnRowsNote(ctx, projectID, memories); pre != "" {
+		return text, cut, cutIDs
+	}
+	parts = append(parts, responsePart{text: "\n\n" + post})
+	text, cut, cutSet = capResponsePartsTracked(parts, budget, projectContextCutAdvice)
+	cutIDs = cutResponseItemIDs(parts, cutSet)
+	return text, cut, cutIDs
+}
+
 func (s *Server) projectContextBlock(ctx context.Context, projectID, asked string, limit int, refused, failed, notRegular []string) (string, error) {
 	learned, err := s.store.GetLearnedContext(ctx, projectID)
 	if err != nil {
@@ -427,8 +454,7 @@ func (s *Server) projectContextBlock(ctx context.Context, projectID, asked strin
 		return text + s.skippedImportNote(refused, failed, notRegular), nil
 	}
 	parts = s.projectContextNotes(ctx, projectID, parts, memories, refused, failed, notRegular)
-	text, cut, cutSet := capResponsePartsTracked(parts, s.searchResponseCap(), projectContextCutAdvice)
-	cutIDs = cutResponseItemIDs(parts, cutSet)
+	text, cut, cutIDs := s.capProjectContextParts(ctx, projectID, memories, parts, s.searchResponseCap())
 	// A large summary is cut before any row, so a count of one means it alone
 	// was cut. Whether limit 1 would bring it back is measured on that answer:
 	// its one row and the lines that only appear there.
@@ -440,8 +466,7 @@ func (s *Server) projectContextBlock(ctx context.Context, projectID, asked strin
 		}
 		lower = s.projectContextNotes(ctx, projectID, lower, lowerMemories, refused, failed, notRegular)
 		parts[summaryAt].lowerFloor = responsePartsLen(lower) - len(lower[lowerAt].text)
-		text, _, cutSet = capResponsePartsTracked(parts, s.searchResponseCap(), projectContextCutAdvice)
-		cutIDs = cutResponseItemIDs(parts, cutSet)
+		text, _, cutIDs = s.capProjectContextParts(ctx, projectID, memories, parts, s.searchResponseCap())
 	}
 	return text, nil
 }
