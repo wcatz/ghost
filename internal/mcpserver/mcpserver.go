@@ -2838,7 +2838,7 @@ func (s *Server) registerTools() {
 			}
 		}
 		if len(overBound) > 0 {
-			fmt.Fprintf(&sb, "**Reflect:** %d project(s) above the %d consolidatable-memory limit for a single consolidation and skipped by unattended reflect — to consolidate, bring to at most %d: `ghost resolve <project> --apply` or `ghost prune --project <project> --apply` (pinned, manual and persistent memories do not count). Then run `ghost reflect <project> --apply`.\n",
+			fmt.Fprintf(&sb, "**Reflect:** %d project(s) above the %d consolidatable-memory limit for a single consolidation and not consolidated automatically — to consolidate, bring to at most %d: `ghost resolve <project> --apply` or `ghost prune --project <project> --apply` (pinned, manual and persistent memories do not count). Then run `ghost reflect <project> --apply`.\n",
 				len(overBound), reflection.MaxConsolidationInput, reflection.MaxConsolidationInput)
 			for _, o := range overBound {
 				fmt.Fprintf(&sb, "  - %s (%s): %d consolidatable memories\n", healthProjectLabel(o.name), healthProjectID(o.id), o.count)

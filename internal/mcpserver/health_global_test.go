@@ -101,6 +101,49 @@ func TestHealthNearDuplicatesAlwaysListsGlobalUnderCap(t *testing.T) {
 // reflection rows and asserts ghost_health renders the _global section with the
 // right counts and the consolidate-global pointer. It also asserts the pointer
 // is absent when _global has nothing to consolidate.
+func TestHealthOverBoundGlobalNearDuplicateWording(t *testing.T) {
+	srv, store, db, _ := diagnosticServer(t)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		t.Fatalf("EnsureProject _global: %v", err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	insert := func(content string, offset int) {
+		t.Helper()
+		stamp := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(offset) * time.Second).Format("2006-01-02 15:04:05")
+		if _, err := tx.Exec(`INSERT INTO memories (project_id, category, content, source, importance, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
+			memory.GlobalProjectID, "fact", content, "mcp", 0.6, stamp, stamp); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	insert("global alpha beta gamma delta epsilon", 0)
+	insert("global alpha beta gamma delta zeta", 1)
+	for i := 2; i < reflection.MaxConsolidationInput+1; i++ {
+		insert(fmt.Sprintf("ordinary row %05d unique content", i), i)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	out := ghostHealthText(t, srv)
+	if strings.Contains(out, "skipped by unattended reflect") {
+		t.Errorf("over-bound line misstates _global as skipped by unattended reflect:\n%s", out)
+	}
+	if !strings.Contains(out, "Near duplicates:") || !strings.Contains(out, "_global") {
+		t.Fatalf("missing near-duplicate/_global reporting:\n%s", out)
+	}
+	if !strings.Contains(out, "shrink it first") {
+		t.Errorf("near-duplicate header should give shrink-first guidance when over the consolidation limit:\n%s", out)
+	}
+	if !strings.Contains(out, "not consolidated automatically") {
+		t.Errorf("over-bound section should say not consolidated automatically:\n%s", out)
+	}
+}
+
 func TestHealthReportsGlobal(t *testing.T) {
 	t.Run("reports consolidatable _global rows and clusters", func(t *testing.T) {
 		store, _ := testStoreWithPath(t)
