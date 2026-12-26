@@ -2217,7 +2217,7 @@ func runReflect() {
 		// nothing, so the project still holds every consolidatable row it held,
 		// and the candidates it could not promote are written back on top of
 		// those.
-		replaceRan := reflectionReplaceWillRun(projectID, parsed.promoteGlobals, keptProjectMems, keptGlobalMems)
+		replaceRan := appliedRes.ReplaceRan
 		switch {
 		case replaceRan:
 			// The replace's Retained is the corpus rows it left live plus the

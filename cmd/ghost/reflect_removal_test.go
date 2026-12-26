@@ -29,7 +29,7 @@ func TestCredentialRemovalIsReportedOnlyAfterAReplace(t *testing.T) {
 	credential := "ghp_" + strings.Repeat("a1B2c3D4e5F6", 3) + "AbCd"
 
 	t.Run("a surviving project proposal means the replace ran, so the note fires", func(t *testing.T) {
-		f := &fakeReflectionApplier{}
+		f := &fakeReflectionApplier{resultReplaceRan: true}
 		stderr := captureStderr(t, func() {
 			res2, err := applyReflection(
 				context.Background(), f, "p1",
