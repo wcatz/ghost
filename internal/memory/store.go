@@ -4391,41 +4391,98 @@ func fillReusedClaimsTx(ctx context.Context, tx *sql.Tx, projectID, id string, m
 			others = append(others, replaced)
 		}
 	}
-	if len(others) == 0 {
-		return nil
-	}
-	claims, err := inheritedClaims(ctx, tx, projectID, Memory{ReplacesIDs: others}, keptLive)
-	if err != nil {
-		return err
-	}
-	if claims == (rowClaims{}) {
-		return nil
-	}
-	sourceRef := claims.sourceRef
-	var own sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT source_ref FROM memories WHERE id = ?`, id).Scan(&own); err != nil {
-		return fmt.Errorf("read the reused memory's source_ref: %w", err)
-	}
-	if own.String != "" {
-		if sourceRef, err = boundedDecisionRefs(own.String, decisionRefsInSourceRef(claims.sourceRef)); err != nil {
+	var inherited rowClaims
+	if len(others) > 0 {
+		var err error
+		inherited, err = inheritedClaims(ctx, tx, projectID, Memory{ReplacesIDs: others}, keptLive)
+		if err != nil {
 			return err
 		}
 	}
+
+	windowStated := m.ValidFrom != nil || m.ValidUntil != nil
+	sourceRefStated := m.SourceRef != ""
+	verifiedStated := m.VerifiedAt != nil
+	confidenceStated := m.Confidence != nil
+	agentStated := m.Agent != ""
+	sessionStated := m.SessionID != ""
+	hasStated := windowStated || sourceRefStated || verifiedStated || confidenceStated || agentStated || sessionStated
+	if !hasStated && inherited == (rowClaims{}) {
+		return nil
+	}
+
+	sourceRef := inherited.sourceRef
+	if sourceRefStated {
+		refs := append([]string(nil), decisionRefsInSourceRef(inherited.sourceRef)...)
+		var own sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT source_ref FROM memories WHERE id = ?`, id).Scan(&own); err != nil {
+			return fmt.Errorf("read the reused memory's source_ref: %w", err)
+		}
+		refs = append(refs, decisionRefsInSourceRef(own.String)...)
+		var err error
+		sourceRef, err = boundedDecisionRefs(m.SourceRef, refs)
+		if err != nil {
+			return err
+		}
+	} else {
+		var own sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT source_ref FROM memories WHERE id = ?`, id).Scan(&own); err != nil {
+			return fmt.Errorf("read the reused memory's source_ref: %w", err)
+		}
+		if own.String != "" {
+			var err error
+			if sourceRef, err = boundedDecisionRefs(own.String, decisionRefsInSourceRef(inherited.sourceRef)); err != nil {
+				return err
+			}
+		}
+	}
+
+	validFrom := inherited.validFrom
+	validUntil := inherited.validUntil
+	if windowStated {
+		validFrom, validUntil = m.ValidFrom, m.ValidUntil
+	}
+	verifiedAt := inherited.verifiedAt
+	if verifiedStated {
+		verifiedAt = m.VerifiedAt
+	}
+	confidence := inherited.confidence
+	if confidenceStated {
+		confidence = m.Confidence
+	}
+	agent := inherited.agent
+	if agentStated {
+		agent = m.Agent
+	}
+	sessionID := inherited.sessionID
+	if sessionStated {
+		sessionID = m.SessionID
+	}
+
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE memories SET
-			valid_from  = CASE WHEN NULLIF(valid_from, '') IS NULL AND NULLIF(valid_until, '') IS NULL
-			                   THEN COALESCE(?, valid_from) ELSE valid_from END,
-			valid_until = CASE WHEN NULLIF(valid_from, '') IS NULL AND NULLIF(valid_until, '') IS NULL
-			                   THEN COALESCE(?, valid_until) ELSE valid_until END,
-			verified_at = COALESCE(NULLIF(verified_at, ''), ?, verified_at),
-			confidence  = COALESCE(confidence, ?),
-			agent       = COALESCE(NULLIF(agent, ''), ?, agent),
-			session_id  = COALESCE(NULLIF(session_id, ''), ?, session_id),
-			source_ref  = COALESCE(?, source_ref)
+			valid_from  = CASE
+				WHEN ? THEN ?
+				WHEN NULLIF(valid_from, '') IS NULL AND NULLIF(valid_until, '') IS NULL THEN COALESCE(?, valid_from)
+				ELSE valid_from END,
+			valid_until = CASE
+				WHEN ? THEN ?
+				WHEN NULLIF(valid_from, '') IS NULL AND NULLIF(valid_until, '') IS NULL THEN COALESCE(?, valid_until)
+				ELSE valid_until END,
+			verified_at = CASE WHEN ? THEN ? ELSE COALESCE(NULLIF(verified_at, ''), ?, verified_at) END,
+			confidence  = CASE WHEN ? THEN ? ELSE COALESCE(confidence, ?) END,
+			agent       = CASE WHEN ? THEN ? ELSE COALESCE(NULLIF(agent, ''), ?, agent) END,
+			session_id  = CASE WHEN ? THEN ? ELSE COALESCE(NULLIF(session_id, ''), ?, session_id) END,
+			source_ref  = CASE WHEN ? THEN ? ELSE COALESCE(?, source_ref) END
 		WHERE id = ?`,
-		nullIfEmptyPtr(claims.validFrom), nullIfEmptyPtr(claims.validUntil), nullIfEmptyPtr(claims.verifiedAt),
-		claims.confidence, nullIfEmpty(claims.agent), nullIfEmpty(claims.sessionID),
-		nullIfEmpty(sourceRef), id); err != nil {
+		windowStated, nullIfEmptyPtr(validFrom), nullIfEmptyPtr(inherited.validFrom),
+		windowStated, nullIfEmptyPtr(validUntil), nullIfEmptyPtr(inherited.validUntil),
+		verifiedStated, nullIfEmptyPtr(verifiedAt), nullIfEmptyPtr(inherited.verifiedAt),
+		confidenceStated, confidence, inherited.confidence,
+		agentStated, nullIfEmpty(agent), nullIfEmpty(inherited.agent),
+		sessionStated, nullIfEmpty(sessionID), nullIfEmpty(inherited.sessionID),
+		sourceRefStated, nullIfEmpty(sourceRef), nullIfEmpty(sourceRef),
+		id); err != nil {
 		return fmt.Errorf("fill the reused memory's claims: %w", err)
 	}
 	return nil

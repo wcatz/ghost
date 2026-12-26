@@ -371,3 +371,66 @@ func optStamp(v string) *string {
 	}
 	return &v
 }
+
+func TestReplaceNonManualReusedRowAppliesEmissionClaims(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("preserve-age reuse applies the emission claim", func(t *testing.T) {
+		s := testStore(t)
+		id, err := s.Create(ctx, testProject, Memory{
+			Category: "architecture", Content: "the writer pins MaxOpenConns(1)", Source: "mcp", Importance: 0.5,
+			SourceRef: "internal/memory/store.go", ValidFrom: stampPtr("2026-01-15 00:00:00"),
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		_, _, _, _, err = s.ReplaceNonManual(ctx, testProject, []Memory{{
+			Category: "architecture", Content: "the writer pins MaxOpenConns(1)", Importance: 0.8,
+			ReplacesIDs: []string{id},
+			SourceRef:   "docs/new.md", ValidFrom: stampPtr("2027-01-01 00:00:00"),
+		}}, "", nil)
+		if err != nil {
+			t.Fatalf("ReplaceNonManual: %v", err)
+		}
+		row := successorRow(t, s, "the writer pins MaxOpenConns(1)")
+		if row.ID != id {
+			t.Fatalf("expected reuse of %s, got successor %s", id, row.ID)
+		}
+		if row.SourceRef != "docs/new.md" {
+			t.Errorf("source_ref = %q, want %q", row.SourceRef, "docs/new.md")
+		}
+		if row.ValidFrom == nil || *row.ValidFrom != "2027-01-01 00:00:00" {
+			t.Errorf("valid_from = %v, want %q", row.ValidFrom, "2027-01-01 00:00:00")
+		}
+	})
+
+	t.Run("default reuse applies the emission claim", func(t *testing.T) {
+		s := testStore(t)
+		id, err := s.Create(ctx, testProject, Memory{
+			Category: "architecture", Content: "the writer pins MaxOpenConns(1)", Source: "mcp", Importance: 0.5,
+			SourceRef: "internal/memory/store.go", ValidFrom: stampPtr("2026-01-15 00:00:00"),
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		_, _, _, _, err = s.ReplaceNonManual(ctx, testProject, []Memory{{
+			Category: "architecture", Content: "the writer pins MaxOpenConns(1) on purpose", Importance: 0.8,
+			RestatesID:  id,
+			ReplacesIDs: []string{id},
+			SourceRef:   "docs/new.md", ValidFrom: stampPtr("2027-01-01 00:00:00"),
+		}}, "", nil)
+		if err != nil {
+			t.Fatalf("ReplaceNonManual: %v", err)
+		}
+		row := successorRow(t, s, "the writer pins MaxOpenConns(1) on purpose")
+		if row.ID != id {
+			t.Fatalf("expected reuse of %s, got successor %s", id, row.ID)
+		}
+		if row.SourceRef != "docs/new.md" {
+			t.Errorf("source_ref = %q, want %q", row.SourceRef, "docs/new.md")
+		}
+		if row.ValidFrom == nil || *row.ValidFrom != "2027-01-01 00:00:00" {
+			t.Errorf("valid_from = %v, want %q", row.ValidFrom, "2027-01-01 00:00:00")
+		}
+	})
+}
