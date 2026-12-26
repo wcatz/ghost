@@ -32,10 +32,14 @@ type reflectionApplied struct {
 	Applied           bool
 }
 
+func reflectionReplaceWillRun(projectID string, promoteGlobals bool, keptProject, keptCrossProject []reflection.ReflectMemory) bool {
+	return len(keptProject) > 0 || ((!promoteGlobals || projectID == memory.GlobalProjectID) && len(keptCrossProject) > 0)
+}
+
 func applyReflection(ctx context.Context, store reflectionApplier, projectID string, projectMems, globalMems []reflection.ReflectMemory, consolidatedSince string, promoteGlobals bool, replaced map[replacedKey][]string, fed []memory.CorpusRow) (reflectionApplied, error) {
 	keptProject, keptCrossProject, credDropped, droppedProject, droppedGlobal := dropCredentialProposals(projectMems, globalMems)
 	recovery, unrecovered := recoverDroppedSources(droppedProject, droppedGlobal, keptProject, keptCrossProject, replaced, fed)
-	if len(recovery) > 0 && (len(keptProject) > 0 || len(keptCrossProject) > 0) {
+	if len(recovery) > 0 && len(keptProject) > 0 {
 		keptProject = append(keptProject, recovery...)
 	}
 	projectMems = keptProject
@@ -125,23 +129,32 @@ func dropCredentialProposals(projectMems, globalMems []reflection.ReflectMemory)
 	return keptProject, keptGlobal, n + m, droppedProject, droppedGlobal
 }
 
-func claimedIDs(m reflection.ReflectMemory, replaced map[replacedKey][]string) []string {
-	var ids []string
+func proposalReplaces(m reflection.ReflectMemory, replaced map[replacedKey][]string) []string {
+	var replaces, carriers []string
 	switch {
 	case len(m.SourceIDs) > 0:
-		ids = append(ids, m.SourceIDs...)
-		for _, id := range m.SourceIDs {
-			ids = append(ids, replaced[replacedKey{id: id}]...)
-		}
+		replaces = append(replaces, m.SourceIDs...)
+		carriers = m.SourceIDs
 	case m.RestatesID == "":
-		ids = append(ids, replaced[replacedKey{text: m.Content}]...)
-		carriers := append([]string(nil), ids...)
+		replaces = append(replaces, replaced[replacedKey{text: m.Content}]...)
+		carriers = append([]string(nil), replaces...)
 		for _, id := range carriers {
-			ids = append(ids, replaced[replacedKey{id: id}]...)
+			replaces = append(replaces, replaced[replacedKey{id: id}]...)
 		}
+		return replaces
 	default:
+		replaces = append(replaces, replaced[replacedKey{id: m.RestatesID}]...)
+	}
+	for _, id := range carriers {
+		replaces = append(replaces, replaced[replacedKey{id: id}]...)
+	}
+	return replaces
+}
+
+func claimedIDs(m reflection.ReflectMemory, replaced map[replacedKey][]string) []string {
+	ids := proposalReplaces(m, replaced)
+	if len(m.SourceIDs) == 0 && m.RestatesID != "" {
 		ids = append(ids, m.RestatesID)
-		ids = append(ids, replaced[replacedKey{id: m.RestatesID}]...)
 	}
 	return ids
 }
@@ -209,20 +222,6 @@ func reflectMemoriesToMemory(projectID string, mems []reflection.ReflectMemory, 
 	}
 	rows := make([]memory.Memory, len(mems))
 	for i, m := range mems {
-		var replaces, carriers []string
-		switch {
-		case len(m.SourceIDs) > 0:
-			replaces = append(replaces, m.SourceIDs...)
-			carriers = m.SourceIDs
-		case m.RestatesID == "":
-			replaces = append(replaces, replaced[replacedKey{text: m.Content}]...)
-			carriers = replaces
-		default:
-			replaces = append(replaces, replaced[replacedKey{id: m.RestatesID}]...)
-		}
-		for _, id := range carriers {
-			replaces = append(replaces, replaced[replacedKey{id: id}]...)
-		}
 		rows[i] = memory.Memory{
 			ProjectID:   projectID,
 			Category:    m.Category,
@@ -230,7 +229,7 @@ func reflectMemoriesToMemory(projectID string, mems []reflection.ReflectMemory, 
 			Importance:  m.Importance,
 			Source:      "reflection",
 			Tags:        m.Tags,
-			ReplacesIDs: replaces,
+			ReplacesIDs: proposalReplaces(m, replaced),
 			RestatesID:  m.RestatesID,
 		}
 	}
