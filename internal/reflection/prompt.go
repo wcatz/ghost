@@ -69,8 +69,9 @@ type ReflectMemory struct {
 	Tags       []string `json:"tags"`
 	Scope      string   `json:"scope,omitempty"`
 	RestatesID string   `json:"-"`
-	// SourceIDs are the rows this one emission merged. Set by the SQLite tier,
-	// where two clusters can emit the same text.
+	// SourceIDs are the rows this one emission merged or rewrote. Set by the
+	// LLM and SQLite tiers, so two emissions producing the same text still
+	// carry their own sources.
 	SourceIDs []string `json:"-"`
 }
 
