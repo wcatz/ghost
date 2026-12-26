@@ -150,12 +150,11 @@ func checkPassiveBudgets(t *testing.T, c PassiveCorpus, env *PassiveEnv) {
 	if own, global := count(read(2, "alpha")); own+global != passiveToolLimit {
 		t.Errorf("ghost_project_context renders %d rows, want its limit %d", own+global, passiveToolLimit)
 	}
-	// The resource reads the union at its cap and then makes a second request for
-	// the Global section, so its own half is what the union left and its global
-	// half is the section's cap.
-	if own, global := count(read(3, "alpha")); own > passiveResourceCap || global != passiveResourceGlobalCap || own+global <= passiveResourceCap {
-		t.Errorf("project resource renders %d own + %d global rows, want at most %d own, exactly %d global and more than %d in all (the second request)",
-			own, global, passiveResourceCap, passiveResourceGlobalCap, passiveResourceCap)
+	// The resource reads one passive request with two disjoint slices, each
+	// under its own cap, so each fills its own cap.
+	if own, global := count(read(3, "alpha")); own != passiveResourceCap || global != passiveResourceGlobalCap {
+		t.Errorf("project resource renders %d own + %d global rows, want %d own + %d global from independent slice caps",
+			own, global, passiveResourceCap, passiveResourceGlobalCap)
 	}
 	// delta fits every cap, so nothing eligible is cut and the near-duplicate
 	// and superseded rows are shown beside what they restate.
@@ -426,6 +425,7 @@ func TestBudgetCutOKRowsAreAbsentOnTheUnionSurfaces(t *testing.T) {
 		if !spec.CutLowestLiveOK {
 			continue
 		}
+		// only the tool's shared union cap is graded here
 		for _, p := range PassiveProjects {
 			block, err := spec.Read(context.Background(), env, p)
 			if err != nil {

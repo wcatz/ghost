@@ -22,6 +22,10 @@ type Trace struct {
 	Floors           Floors
 	PinnedCut        map[string]int
 	WindowExtra      map[string]int
+	// ValidityExcludedByBucket carries the fetch-level validity exclusions per
+	// passive bucket, which never produce a decision but decide an empty bucket's
+	// reason.
+	ValidityExcludedByBucket map[string]int
 }
 
 // Floors records the thresholds a relevance floor used.
@@ -107,6 +111,12 @@ func newTrace(req Request, set *memory.CandidateSet) *Trace {
 		t.AsOf = req.AsOf.UTC().Format(time.RFC3339)
 	}
 	t.WindowExtra = set.WindowExtra
+	if len(set.ValidityExcludedByBucket) > 0 {
+		t.ValidityExcludedByBucket = make(map[string]int, len(set.ValidityExcludedByBucket))
+		for bucket, n := range set.ValidityExcludedByBucket {
+			t.ValidityExcludedByBucket[bucket] = n
+		}
+	}
 	for bucket, n := range set.PinnedBeyond {
 		if n > 0 {
 			t.addPinnedCut(bucket, n)

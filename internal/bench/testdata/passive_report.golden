@@ -37,12 +37,12 @@ ghost_project_context (limit 20) (4 blocks)
 
 project resource / recall_project (4 blocks)
   withheld leakage       0.000 (0/55)   (must be 0)
-  expected-row recall    1.000 (64/64)
-  cross-project          0.000 (0/103)
-  _global share          0.583 (60/103)
-  budget use             0.736 (103/140)   rows rendered / row caps
-  budget cut             0.581 (143/246)   admissible rows left out
-  duplicate rate         0.000 (0/103)   rendered beside the row they restate or replace
-  block size             mean 3378 B / 845 tok, max 3545 B / 887 tok
+  expected-row recall    1.000 (67/67)
+  cross-project          0.000 (0/131)
+  _global share          0.458 (60/131)
+  budget use             0.936 (131/140)   rows rendered / row caps
+  budget cut             0.467 (115/246)   admissible rows left out
+  duplicate rate         0.031 (4/131)   rendered beside the row they restate or replace
+  block size             mean 4166 B / 1042 tok, max 4388 B / 1097 tok
   header honesty         n/a    (this surface prints no count line)
 
