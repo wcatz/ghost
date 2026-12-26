@@ -3022,12 +3022,12 @@ func TestResolvedCandidatesAndClearResolved(t *testing.T) {
 	}
 
 	// Clearing is project-scoped and only touches already-resolved rows.
-	n, err := s.ClearResolved(ctx, testProject, []string{resolved, active, pinned})
+	cleared, err := s.ClearResolved(ctx, testProject, []string{resolved, active, pinned})
 	if err != nil {
 		t.Fatalf("ClearResolved: %v", err)
 	}
-	if n != 1 {
-		t.Errorf("ClearResolved returned %d, want 1 (only the stamped, unpinned row)", n)
+	if len(cleared) != 1 || cleared[0] != resolved {
+		t.Errorf("ClearResolved returned %v, want only [%s]", cleared, resolved)
 	}
 	cands, err := s.ResolveCandidates(ctx, testProject)
 	if err != nil {
@@ -3042,8 +3042,72 @@ func TestResolvedCandidatesAndClearResolved(t *testing.T) {
 	if !found {
 		t.Error("a cleared memory must be a resolve candidate again")
 	}
-	if empty, err := s.ClearResolved(ctx, testProject, nil); err != nil || empty != 0 {
-		t.Errorf("ClearResolved(nil) = (%d, %v), want a no-op", empty, err)
+	if empty, err := s.ClearResolved(ctx, testProject, nil); err != nil || len(empty) != 0 {
+		t.Errorf("ClearResolved(nil) = (%v, %v), want a no-op", empty, err)
+	}
+}
+
+// TestClearResolvedRechecksEligibilityAtWriteTime guards the read-to-write
+// window between ResolvedCandidates and ClearResolved: a row recategorized into
+// a standing category or promoted to the persistent tier after the pass read
+// its pool must stay resolved, even though its ID was in the confirmed batch.
+func TestClearResolvedRechecksEligibilityAtWriteTime(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	createResolved := func(content string) string {
+		t.Helper()
+		id, err := s.Create(ctx, testProject, Memory{
+			Category: "fact", Content: content, Source: "manual", Importance: 0.5,
+		})
+		if err != nil {
+			t.Fatalf("create %q: %v", content, err)
+		}
+		return id
+	}
+	persistent := createResolved("persistent row promoted after resolve")
+	convention := createResolved("convention row recategorized after resolve")
+	preference := createResolved("preference row recategorized after resolve")
+	eligible := createResolved("eligible row still in the repair pool")
+	if n, err := s.SetResolved(ctx, []string{persistent, convention, preference, eligible}); err != nil || n != 4 {
+		t.Fatalf("SetResolved = (%d, %v), want (4, nil)", n, err)
+	}
+
+	if _, err := s.db.ExecContext(ctx, `UPDATE memories SET retention = 'persistent', expires_at = NULL WHERE id = ?`, persistent); err != nil {
+		t.Fatalf("promote persistent: %v", err)
+	}
+	for _, id := range []string{convention, preference} {
+		category := "convention"
+		if id == preference {
+			category = "preference"
+		}
+		if err := s.UpdateMemory(ctx, testProject, id, nil, &category, nil, nil); err != nil {
+			t.Fatalf("recategorize %s: %v", id, err)
+		}
+	}
+
+	cleared, err := s.ClearResolved(ctx, testProject, []string{persistent, convention, preference, eligible})
+	if err != nil {
+		t.Fatalf("ClearResolved: %v", err)
+	}
+	if len(cleared) != 1 || cleared[0] != eligible {
+		t.Errorf("ClearResolved returned %v, want only [%s]", cleared, eligible)
+	}
+	rows, err := s.GetByIDs(ctx, []string{persistent, convention, preference, eligible})
+	if err != nil {
+		t.Fatalf("GetByIDs: %v", err)
+	}
+	resolved := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		resolved[row.ID] = row.ResolvedAt != nil
+	}
+	for _, id := range []string{persistent, convention, preference} {
+		if !resolved[id] {
+			t.Errorf("row %s lost resolved_at: it no longer satisfies the repair pool", id)
+		}
+	}
+	if resolved[eligible] {
+		t.Error("eligible row kept resolved_at; the write did not clear a still-eligible row")
 	}
 }
 

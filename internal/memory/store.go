@@ -3054,21 +3054,21 @@ func (s *Store) ResolvedCandidates(ctx context.Context, projectID string) ([]Mem
 // ClearResolved clears resolved_at on the given ids, returning them to ranked
 // injection while leaving them searchable. The WHERE re-checks the eligibility
 // guard and binds project_id so a stale caller cannot resurrect another
-// project's rows. Callers report the count actually cleared, not len(ids).
-func (s *Store) ClearResolved(ctx context.Context, projectID string, ids []string) (int, error) {
+// project's rows. It returns the ids actually cleared, in first-seen order.
+func (s *Store) ClearResolved(ctx context.Context, projectID string, ids []string) ([]string, error) {
 	if len(ids) == 0 {
-		return 0, nil
+		return nil, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	tx, _, err := s.beginWrite(ctx, "clear-resolved")
 	if err != nil {
-		return 0, fmt.Errorf("begin clear resolved: %w", err)
+		return nil, fmt.Errorf("begin clear resolved: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	total := 0
+	cleared := make([]string, 0, len(ids))
 	for len(ids) > 0 {
 		batch := ids
 		if len(batch) > setResolvedBatchSize {
@@ -3088,9 +3088,11 @@ func (s *Store) ClearResolved(ctx context.Context, projectID string, ids []strin
 			WHERE id IN (`+strings.Join(placeholders, ",")+`)
 			  AND project_id = ?
 			  AND resolved_at IS NOT NULL
-			  AND pinned = 0`, args...)
+			  AND pinned = 0
+			  AND category NOT IN ('convention', 'preference')
+			  AND `+retentionExemptSQL, args...)
 		if err != nil {
-			return 0, fmt.Errorf("select rows to unresolve: %w", err)
+			return nil, fmt.Errorf("select rows to unresolve: %w", err)
 		}
 		if len(changed) == 0 {
 			continue
@@ -3099,24 +3101,29 @@ func (s *Store) ClearResolved(ctx context.Context, projectID string, ids []strin
 		      WHERE id IN (` + strings.Join(placeholders, ",") + `)
 		        AND project_id = ?
 		        AND resolved_at IS NOT NULL
-		        AND pinned = 0`
+		        AND pinned = 0
+		        AND category NOT IN ('convention', 'preference')
+		        AND ` + retentionExemptSQL
 		result, err := tx.ExecContext(ctx, q, args...)
 		if err != nil {
-			return 0, fmt.Errorf("clear resolved: %w", err)
+			return nil, fmt.Errorf("clear resolved: %w", err)
 		}
 		n, err := result.RowsAffected()
 		if err != nil {
-			return 0, fmt.Errorf("clear resolved rows affected: %w", err)
+			return nil, fmt.Errorf("clear resolved rows affected: %w", err)
 		}
-		total += int(n)
+		if int(n) != len(changed) {
+			return nil, fmt.Errorf("clear resolved: updated %d rows but selected %d", n, len(changed))
+		}
+		cleared = append(cleared, changed...)
 		if err := appendHistoryForIDsTx(ctx, tx, changed, phaseUnresolve, Provenance{}); err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit clear resolved: %w", err)
+		return nil, fmt.Errorf("commit clear resolved: %w", err)
 	}
-	return total, nil
+	return cleared, nil
 }
 
 const setResolvedBatchSize = 500
