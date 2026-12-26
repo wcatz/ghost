@@ -1685,7 +1685,11 @@ func (s *Server) registerTools() {
 			}
 			var text string
 			var cutIDs map[string]bool
-			if parts := responseItemSection(0, globalSectionHeading, rows, globalLine); len(parts) > 0 {
+			parts := responseItemSection(0, globalSectionHeading, rows, globalLine)
+			if len(parts) > 0 {
+				if len(rows) > 0 {
+					parts = append([]responsePart{{text: dataDelimiterNote + "\n\n"}}, parts...)
+				}
 				parts = append(parts, responsePart{text: "\n" + projectNotRegistered(recallProjectPrefaceName(asked))})
 				var cutSet []bool
 				text, _, cutSet = capResponsePartsTracked(parts, s.searchResponseCap(), projectContextCutAdvice)
@@ -1726,6 +1730,7 @@ func (s *Server) registerTools() {
 			parts = append(parts, responsePart{text: memory.AsOfSourceNote(*asOf)})
 			var rendered []memory.AsOfRow
 			if len(live) > 0 {
+				parts = append(parts, responsePart{text: "\n\n" + dataDelimiterNote})
 				own, globals := splitAsOfRowsByProject(live)
 				parts = append(parts, responseSection(responsePartsLen(parts), memorySectionHeading, memoryLines(asOfRowMemories(own), asOf), nil, "")...)
 				parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, memoryLines(asOfRowMemories(globals), asOf), nil, "")...)

@@ -352,6 +352,9 @@ func (s *Server) projectContextParts(ctx context.Context, projectID string, limi
 				memories.Trace.PinnedCut[memory.GlobalProjectID])
 			globalLine = ""
 		}
+		if (len(own) > 0 || len(globals) > 0) && learned == "" {
+			parts = append(parts, responsePart{text: dataDelimiterNote})
+		}
 		parts = append(parts, responseItemSection(responsePartsLen(parts), memorySectionHeading, own, ownLine)...)
 		parts = append(parts, responseItemSection(responsePartsLen(parts), globalSectionHeading, globals, foldedOwn+globalLine)...)
 	}
