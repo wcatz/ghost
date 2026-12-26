@@ -4978,9 +4978,10 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 					UPDATE memories
 					SET category = ?, content = ?, importance = ?, source = 'reflection', tags = ?,
 					    scope = COALESCE(?, scope),
-					    created_at = datetime('now'), updated_at = datetime('now')
+					    created_at = datetime('now'), updated_at = datetime('now'),
+					    expires_at = CASE WHEN COALESCE(retention, 'project') = 'session' THEN ? ELSE NULL END
 					WHERE id = ?
-				`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), id); err != nil {
+				`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), sessionExpiry(RetentionSession, time.Now()), id); err != nil {
 					return nil, EmissionDrops{}, 0, nil, fmt.Errorf("update reused memory: %w", err)
 				}
 				reflected = append(reflected, id)
