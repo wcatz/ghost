@@ -3749,7 +3749,7 @@ func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bo
 		if withProject {
 			project = assemble.ProjectLabel(m.ProjectID)
 		}
-		lines = append(lines, fmt.Sprintf("- [%s] `%s` (%.1f%s%s%s%s%s%s%s%s%s%s) %s\n", m.Category, assemble.Token(m.ID), m.Importance, project, pin, tags, resolved,
+		lines = append(lines, fmt.Sprintf("- [%s] `%s` (%.1f%s%s%s%s%s%s%s%s%s%s) %s\n", assemble.Token(m.Category), assemble.Token(m.ID), m.Importance, project, pin, tags, resolved,
 			assemble.ScopeLabel(m.Scope),
 			validity,
 			assemble.ConfidenceLabel(m.Confidence), assemble.AgentLabel(m.Agent), assemble.SourceRefLabel(m.SourceRef),
