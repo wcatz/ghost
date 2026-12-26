@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wcatz/ghost/internal/memory"
+	"github.com/wcatz/ghost/internal/reflection"
 )
 
 // TestCredentialRemovalIsReportedOnlyAfterAReplace pins that the removal claim
@@ -121,4 +125,71 @@ func TestCredentialRemovalIsReportedOnlyAfterAReplace(t *testing.T) {
 			t.Errorf("a removal was claimed although the apply failed, so nothing was replaced:\n%s", stderr)
 		}
 	})
+}
+
+func TestDroppedMergeProposalKeepsCleanSources(t *testing.T) {
+	db, err := memory.OpenDB(filepath.Join(t.TempDir(), "reflect.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	store := memory.NewStore(db, nil)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, "p1", "/tmp/p1", "p1"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+
+	var ids []string
+	for _, c := range []string{"alpha fact", "beta fact", "gamma fact"} {
+		id, err := store.Create(ctx, "p1", memory.Memory{
+			Category: "fact", Content: c, Source: "mcp", Importance: 0.5, Tags: []string{},
+		})
+		if err != nil {
+			t.Fatalf("Create %q: %v", c, err)
+		}
+		ids = append(ids, id)
+	}
+	rows, err := store.GetByIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("GetByIDs: %v", err)
+	}
+	byID := make(map[string]memory.Memory, len(rows))
+	fed := make([]memory.CorpusRow, 0, len(rows))
+	for _, m := range rows {
+		byID[m.ID] = m
+		fed = append(fed, memory.CorpusRow{
+			ID: m.ID, Content: m.Content, UpdatedAt: m.UpdatedAt,
+			Category: m.Category, Importance: m.Importance, Tags: m.Tags,
+		})
+	}
+
+	cred := reflectCredential()
+	c := byID[ids[2]]
+	projectMems := []reflection.ReflectMemory{
+		{Category: "fact", Content: "merged " + cred, Importance: 0.5, Tags: []string{}, SourceIDs: []string{ids[0], ids[1]}},
+		{Category: "fact", Content: c.Content, Importance: c.Importance, Tags: c.Tags, RestatesID: ids[2]},
+	}
+
+	_, err = applyReflection(ctx, store, "p1", projectMems, nil, "", false, nil, fed)
+	if err != nil {
+		t.Fatalf("applyReflection: %v", err)
+	}
+
+	got, err := store.GetByIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("GetByIDs: %v", err)
+	}
+	contents := make(map[string]bool, len(got))
+	for _, m := range got {
+		contents[m.Content] = true
+	}
+	if !contents["alpha fact"] {
+		t.Errorf("alpha fact was deleted; contents=%v", contents)
+	}
+	if !contents["beta fact"] {
+		t.Errorf("beta fact was deleted; contents=%v", contents)
+	}
+	if !contents["gamma fact"] {
+		t.Errorf("gamma fact missing; contents=%v", contents)
+	}
 }
