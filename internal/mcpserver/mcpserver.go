@@ -3596,8 +3596,7 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 			parts = append(parts, responsePart{text: "\n\n" + note})
 		}
 	}
-	text, _, cutSet := capResponsePartsTracked(parts, budget, projectContextCutAdvice)
-	cutIDs := cutResponseItemIDs(parts, cutSet)
+	text, _, cutIDs := s.capProjectContextParts(ctx, projectID, memories, parts, budget)
 	if memories.Trace != nil {
 		if projectID != "" && projectID != memory.GlobalProjectID {
 			assemble.RecordResult(ctx, projectContextRecordRequest(s, projectID),
