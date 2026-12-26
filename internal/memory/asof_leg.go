@@ -183,8 +183,7 @@ func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p S
 	set.Unrecorded = len(asof.Unknown)
 
 	terms := historicalTerms(req.Query, cand.logger)
-	var hits []asOfHit
-	var catMismatches []asOfHit
+	var allHits []asOfHit
 	// No extracted term means no term matched, never "no keyword filter": the
 	if len(terms) > 0 {
 		for _, row := range asof.Rows {
@@ -198,31 +197,43 @@ func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p S
 			if n == 0 {
 				continue
 			}
-			h := asOfHit{row: row, hits: n}
-			if req.Category != "" && row.Category != req.Category {
-				catMismatches = append(catMismatches, h)
-				continue
-			}
-			hits = append(hits, h)
-		}
-		// Category is applied before the window closes. Keep mismatches only when no
-		// matching-category row exists so the predicate stage can still report
-		// all_out_of_category rather than no_candidates.
-		if len(hits) == 0 && len(catMismatches) > 0 {
-			hits = catMismatches
+			allHits = append(allHits, asOfHit{row: row, hits: n})
 		}
 	}
-	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].hits != hits[j].hits {
-			return hits[i].hits > hits[j].hits
+	sort.SliceStable(allHits, func(i, j int) bool {
+		if allHits[i].hits != allHits[j].hits {
+			return allHits[i].hits > allHits[j].hits
 		}
-		si := asOfComposite(hits[i].row, at)
-		sj := asOfComposite(hits[j].row, at)
+		si := asOfComposite(allHits[i].row, at)
+		sj := asOfComposite(allHits[j].row, at)
 		if si != sj {
 			return si > sj
 		}
-		return hits[i].row.ID < hits[j].row.ID
+		return allHits[i].row.ID < allHits[j].row.ID
 	})
+
+	scores := make(map[string]float64, len(allHits))
+	for i := range allHits {
+		allHits[i].rank = i
+		scores[allHits[i].row.ID] = 1.0 / float64(p.RRFK+i+1) *
+			statusDemotionFactor(allHits[i].row.ResolvedAt != nil, allHits[i].row.ProjectID, p.ProjectID)
+	}
+
+	var hits []asOfHit
+	var catMismatches []asOfHit
+	for _, h := range allHits {
+		if req.Category != "" && h.row.Category != req.Category {
+			catMismatches = append(catMismatches, h)
+			continue
+		}
+		hits = append(hits, h)
+	}
+	// Category is applied before the window closes. Keep mismatches only when no
+	// matching-category row exists so the predicate stage can still report
+	// all_out_of_category rather than no_candidates.
+	if len(hits) == 0 && len(catMismatches) > 0 {
+		hits = catMismatches
+	}
 
 	ftsStatus := LegStatus{
 		Applicable: true, Attempted: true, Available: true,
@@ -236,13 +247,6 @@ func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p S
 
 	if len(hits) == 0 {
 		return set, nil
-	}
-
-	scores := make(map[string]float64, len(hits))
-	for i := range hits {
-		hits[i].rank = i
-		scores[hits[i].row.ID] = 1.0 / float64(p.RRFK+i+1) *
-			statusDemotionFactor(hits[i].row.ResolvedAt != nil, hits[i].row.ProjectID, p.ProjectID)
 	}
 
 	ordered := asOfScoredOrder(hits, scores)
