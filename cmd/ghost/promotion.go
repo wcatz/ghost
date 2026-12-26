@@ -33,7 +33,11 @@ type reflectionApplied struct {
 }
 
 func applyReflection(ctx context.Context, store reflectionApplier, projectID string, projectMems, globalMems []reflection.ReflectMemory, consolidatedSince string, promoteGlobals bool, replaced map[replacedKey][]string, fed []memory.CorpusRow) (reflectionApplied, error) {
-	keptProject, keptCrossProject, credDropped := dropCredentialProposals(projectMems, globalMems)
+	keptProject, keptCrossProject, credDropped, droppedProject, droppedGlobal := dropCredentialProposals(projectMems, globalMems)
+	recovery := recoverDroppedSources(droppedProject, droppedGlobal, keptProject, keptCrossProject, replaced, fed)
+	if len(recovery) > 0 {
+		keptProject = append(keptProject, recovery...)
+	}
 	projectMems = keptProject
 	projectRows := reflectMemoriesToMemory(projectID, projectMems, replaced)
 	globalRows := reflectMemoriesToMemory("_global", keptCrossProject, replaced)
@@ -50,7 +54,7 @@ func applyReflection(ctx context.Context, store reflectionApplier, projectID str
 			KeptGlobal:  keptCrossProject,
 		}, err
 	}
-	if credDropped > 0 && len(projectRows) > 0 {
+	if credDropped > 0 && len(projectRows) > 0 && len(recovery) == 0 {
 		fmt.Fprintln(os.Stderr,
 			"note: the project replace has just removed any stored memory the dropped proposal(s) were carrying forward, because it held a credential value. A manual, builtin, pinned or resolved row is not replaceable and would still be there: check the project")
 	}
@@ -98,8 +102,8 @@ func humanStoredText(content string, limit int) string {
 	return assemble.PreviewLine(content, limit)
 }
 
-func dropCredentialProposals(projectMems, globalMems []reflection.ReflectMemory) (keptProject, keptGlobal []reflection.ReflectMemory, dropped int) {
-	keep := func(in []reflection.ReflectMemory) (out []reflection.ReflectMemory, n int) {
+func dropCredentialProposals(projectMems, globalMems []reflection.ReflectMemory) (keptProject, keptGlobal []reflection.ReflectMemory, dropped int, droppedProject, droppedGlobal []reflection.ReflectMemory) {
+	keep := func(in []reflection.ReflectMemory) (out, droppedOut []reflection.ReflectMemory, n int) {
 		out = make([]reflection.ReflectMemory, 0, len(in))
 		for _, m := range in {
 			finding, ok := secret.Detect(m.Content)
@@ -108,15 +112,87 @@ func dropCredentialProposals(projectMems, globalMems []reflection.ReflectMemory)
 				continue
 			}
 			n++
+			droppedOut = append(droppedOut, m)
 			fmt.Fprintf(os.Stderr,
 				"note: consolidation proposal not applied — it holds a credential value (format=%s category=%s scope=%s bytes=%d)\n",
 				finding.Label, m.Category, m.Scope, len(m.Content))
 		}
-		return out, n
+		return out, droppedOut, n
 	}
-	keptProject, n := keep(projectMems)
-	keptGlobal, m := keep(globalMems)
-	return keptProject, keptGlobal, n + m
+	var n, m int
+	keptProject, droppedProject, n = keep(projectMems)
+	keptGlobal, droppedGlobal, m = keep(globalMems)
+	return keptProject, keptGlobal, n + m, droppedProject, droppedGlobal
+}
+
+func claimedIDs(m reflection.ReflectMemory, replaced map[replacedKey][]string) []string {
+	var ids []string
+	switch {
+	case len(m.SourceIDs) > 0:
+		ids = append(ids, m.SourceIDs...)
+		for _, id := range m.SourceIDs {
+			ids = append(ids, replaced[replacedKey{id: id}]...)
+		}
+	case m.RestatesID == "":
+		ids = append(ids, replaced[replacedKey{text: m.Content}]...)
+		carriers := append([]string(nil), ids...)
+		for _, id := range carriers {
+			ids = append(ids, replaced[replacedKey{id: id}]...)
+		}
+	default:
+		ids = append(ids, m.RestatesID)
+		ids = append(ids, replaced[replacedKey{id: m.RestatesID}]...)
+	}
+	return ids
+}
+
+func recoverDroppedSources(droppedProject, droppedGlobal, keptProject, keptGlobal []reflection.ReflectMemory, replaced map[replacedKey][]string, fed []memory.CorpusRow) []reflection.ReflectMemory {
+	if len(fed) == 0 || (len(droppedProject) == 0 && len(droppedGlobal) == 0) {
+		return nil
+	}
+	fedByID := make(map[string]memory.CorpusRow, len(fed))
+	for _, r := range fed {
+		fedByID[r.ID] = r
+	}
+	claimedByKept := make(map[string]bool)
+	for _, mems := range [][]reflection.ReflectMemory{keptProject, keptGlobal} {
+		for _, m := range mems {
+			for _, id := range claimedIDs(m, replaced) {
+				claimedByKept[id] = true
+			}
+		}
+	}
+	seen := make(map[string]bool)
+	var out []reflection.ReflectMemory
+	for _, mems := range [][]reflection.ReflectMemory{droppedProject, droppedGlobal} {
+		for _, m := range mems {
+			for _, id := range claimedIDs(m, replaced) {
+				if id == "" || seen[id] || claimedByKept[id] {
+					continue
+				}
+				row, ok := fedByID[id]
+				if !ok {
+					continue
+				}
+				if _, isCred := secret.Detect(row.Content); isCred {
+					continue
+				}
+				seen[id] = true
+				tags := row.Tags
+				if tags == nil {
+					tags = []string{}
+				}
+				out = append(out, reflection.ReflectMemory{
+					Category:   row.Category,
+					Content:    row.Content,
+					Importance: row.Importance,
+					Tags:       tags,
+					RestatesID: row.ID,
+				})
+			}
+		}
+	}
+	return out
 }
 
 type replacedKey struct {
