@@ -558,7 +558,7 @@ func reportReflectOverBound(w io.Writer, store *memory.Store) {
 	if len(overs) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "  ! reflect: %d project(s) above the %d consolidatable-memory limit for a single consolidation and skipped by unattended reflect — to consolidate, bring to at most %d: `ghost resolve <project> --apply` or `ghost prune --project <project> --apply` (pinned, manual and persistent memories do not count). Then run `ghost reflect <project> --apply`.\n",
+	_, _ = fmt.Fprintf(w, "  ! reflect: %d project(s) above the %d consolidatable-memory limit for a single consolidation and not consolidated automatically — to consolidate, bring to at most %d: `ghost resolve <project> --apply` or `ghost prune --project <project> --apply` (pinned, manual and persistent memories do not count). Then run `ghost reflect <project> --apply`.\n",
 		len(overs), reflection.MaxConsolidationInput, reflection.MaxConsolidationInput)
 	for _, o := range overs {
 		_, _ = fmt.Fprintf(w, "    - %s (%s): %d consolidatable memories\n", maintenanceProjectLabel(o.name), maintenanceProjectID(o.id), o.count)
@@ -641,7 +641,12 @@ func reportGlobalNearDuplicates(w io.Writer, store *memory.Store) {
 		if more > 0 {
 			line += fmt.Sprintf(" ... and %d more", more)
 		}
-		line += " — run `ghost reflect _global --apply` to consolidate"
+		n, countErr := store.CountConsolidatableMemories(context.Background(), memory.GlobalProjectID)
+		if countErr == nil && n > reflection.MaxConsolidationInput {
+			line += fmt.Sprintf(" — over the %d-memory consolidation limit (%d consolidatable); bring _global to at most %d, then consolidate with `ghost reflect _global --apply`", reflection.MaxConsolidationInput, n, reflection.MaxConsolidationInput)
+		} else {
+			line += " — run `ghost reflect _global --apply` to consolidate"
+		}
 		_, _ = fmt.Fprintln(w, line)
 	}
 	if capped {

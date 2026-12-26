@@ -197,6 +197,98 @@ func TestStatusGlobalMCPSourceDoesNotContradictNearDuplicates(t *testing.T) {
 	}
 }
 
+func TestStatusOverBoundGlobalNearDuplicateWording(t *testing.T) {
+	statusEnv(t)
+	root := t.TempDir()
+	dataHome := filepath.Join(root, "data")
+	dataDir := filepath.Join(dataHome, "ghost")
+	dbPath := storeAt(t, dataDir)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	store := memory.NewStore(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		_ = db.Close()
+		t.Fatalf("EnsureProject _global: %v", err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("begin: %v", err)
+	}
+	insert := func(content, source string, offset int) {
+		t.Helper()
+		stamp := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(offset) * time.Second).Format("2006-01-02 15:04:05")
+		if _, err := tx.Exec(`INSERT INTO memories (project_id, category, content, source, importance, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
+			memory.GlobalProjectID, "fact", content, source, 0.6, stamp, stamp); err != nil {
+			_ = tx.Rollback()
+			_ = db.Close()
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	// Ordinary (non-reflection) consolidatable rows, including one near-duplicate pair.
+	insert("global alpha beta gamma delta epsilon", "mcp", 0)
+	insert("global alpha beta gamma delta zeta", "mcp", 1)
+	for i := 2; i < reflection.MaxConsolidationInput+1; i++ {
+		insert(fmt.Sprintf("ordinary row %05d unique content", i), "mcp", i)
+	}
+	if err := tx.Commit(); err != nil {
+		_ = db.Close()
+		t.Fatalf("commit: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
+
+	db, err = memory.OpenReadDB(dbPath)
+	if err != nil {
+		t.Fatalf("open read db: %v", err)
+	}
+	store = memory.NewStore(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer store.Close() //nolint:errcheck
+
+	var buf bytes.Buffer
+	reportGlobalConsolidation(&buf, store)
+	reportReflectOverBound(&buf, store)
+	out := buf.String()
+
+	if !strings.Contains(out, "Near duplicates:") {
+		t.Fatalf("missing near-duplicate line:\n%s", out)
+	}
+	if !strings.Contains(out, "live near-duplicate pair(s) in _global") {
+		t.Fatalf("missing _global near-duplicate pair count:\n%s", out)
+	}
+	if strings.Contains(out, "skipped by unattended reflect") {
+		t.Errorf("over-bound line misstates _global as skipped by unattended reflect:\n%s", out)
+	}
+	if !strings.Contains(out, "above the") || !strings.Contains(out, "2000") {
+		t.Errorf("missing over-bound limit wording:\n%s", out)
+	}
+	if !strings.Contains(out, "_global") {
+		t.Errorf("missing _global in over-bound report:\n%s", out)
+	}
+	// The near-duplicate line must not recommend the refused direct reflect command.
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.Contains(line, "Near duplicates:") {
+			continue
+		}
+		if strings.Contains(line, "run `ghost reflect _global --apply` to consolidate") {
+			t.Errorf("near-duplicate line recommends a direct reflect command that is refused when _global is over the consolidation limit:\n%s", line)
+		}
+		if !strings.Contains(line, "over the") || !strings.Contains(line, "bring _global to at most") {
+			t.Errorf("near-duplicate line should name the over-limit condition and shrink-first guidance:\n%s", line)
+		}
+	}
+	// The over-bound report should still give the shrink-then-reflect path.
+	if !strings.Contains(out, "Then run `ghost reflect <project> --apply`") {
+		t.Errorf("missing over-bound shrink-then-reflect guidance:\n%s", out)
+	}
+}
+
 func TestStatusNearDuplicateScanCappedWithoutPair(t *testing.T) {
 	statusEnv(t)
 	root := t.TempDir()

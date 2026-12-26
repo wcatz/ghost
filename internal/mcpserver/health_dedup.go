@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/wcatz/ghost/internal/memory"
+	"github.com/wcatz/ghost/internal/reflection"
 )
 
 const maxHealthNearDuplicateProjects = 10
@@ -24,6 +25,7 @@ func (s *Server) writeNearDuplicateBlock(ctx context.Context, sb *strings.Builde
 	var stats []projStat
 	totalPairs := 0
 	scanCapped := false
+	overBound := false
 	for _, p := range projects {
 		pairs, capped, err := store.NearDuplicatePairsForProject(ctx, p.ID)
 		if err != nil {
@@ -35,6 +37,10 @@ func (s *Server) writeNearDuplicateBlock(ctx context.Context, sb *strings.Builde
 		}
 		if len(pairs) == 0 {
 			continue
+		}
+		n, countErr := store.CountConsolidatableMemories(ctx, p.ID)
+		if countErr == nil && n > reflection.MaxConsolidationInput {
+			overBound = true
 		}
 		totalPairs += len(pairs)
 		stats = append(stats, projStat{name: p.Name, id: p.ID, pairs: pairs})
@@ -50,7 +56,11 @@ func (s *Server) writeNearDuplicateBlock(ctx context.Context, sb *strings.Builde
 		}
 		return
 	}
-	fmt.Fprintf(sb, "**Near duplicates:** %d live near-duplicate pair(s) across %d project(s) — these pairs read as duplicates and each loser costs a candidate slot before it is cut; `ghost reflect <project> --apply` merges them (grounded, drop-guarded)\n", totalPairs, len(stats))
+	if overBound {
+		fmt.Fprintf(sb, "**Near duplicates:** %d live near-duplicate pair(s) across %d project(s) — these pairs read as duplicates and each loser costs a candidate slot before it is cut; if a project is over the consolidation limit, shrink it first, then run `ghost reflect <project> --apply` to merge (grounded, drop-guarded)\n", totalPairs, len(stats))
+	} else {
+		fmt.Fprintf(sb, "**Near duplicates:** %d live near-duplicate pair(s) across %d project(s) — these pairs read as duplicates and each loser costs a candidate slot before it is cut; `ghost reflect <project> --apply` merges them (grounded, drop-guarded)\n", totalPairs, len(stats))
+	}
 	if scanCapped {
 		fmt.Fprintf(sb, "  _near-duplicate scan capped at %d rows for at least one project; rows beyond the bound were not considered (scan capped/cut)\n", memory.MaxNearDuplicateScanRows)
 	}
