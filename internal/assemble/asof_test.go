@@ -142,3 +142,39 @@ func TestAsOfLeavesACurrentRequestUntouched(t *testing.T) {
 		t.Errorf("a current read carries qualifiers %v, want none", res.Qualifiers)
 	}
 }
+
+func TestAsOfCategoryFilterMismatchReportsOutOfCategory(t *testing.T) {
+	ctx := context.Background()
+	db, err := memory.OpenDB(":memory:")
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	s := memory.NewStore(db, nil)
+	if err := s.EnsureProject(ctx, "proj", "/src/proj", "proj"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	for _, content := range []string{
+		"deploy runbook step one",
+		"deploy runbook step two",
+	} {
+		if _, err := s.Create(ctx, "proj", memory.Memory{
+			Category: "fact", Content: content, Source: "manual", Importance: 0.7,
+		}); err != nil {
+			t.Fatalf("Create(%q): %v", content, err)
+		}
+	}
+	asOf := time.Now().UTC().Add(time.Minute)
+	req := baseRequest()
+	req.Query = "deploy"
+	req.Category = "gotcha"
+	req.Now = time.Now().UTC()
+	req.AsOf = &asOf
+	res := run(t, s, req)
+	if res.Outcome != OutcomeEmpty {
+		t.Fatalf("outcome = %q, want empty (reason %s)", res.Outcome, res.Reason)
+	}
+	if res.Reason != reasonAllOutOfCategory {
+		t.Fatalf("reason = %q, want %q", res.Reason, reasonAllOutOfCategory)
+	}
+}
