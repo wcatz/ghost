@@ -5031,6 +5031,15 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 	}
 
 	if len(deleteIDs) > 0 {
+		moving := slices.Clone(deleteIDs)
+		slices.Sort(moving)
+		for _, id := range moving {
+			if successorID := successorOf[id]; successorID != "" {
+				if err := moveLinksToSuccessorTx(ctx, tx, id, successorID); err != nil {
+					return nil, EmissionDrops{}, 0, nil, err
+				}
+			}
+		}
 		if err := appendHistoryForIDsTx(ctx, tx, deleteIDs, phaseDelete, Provenance{}); err != nil {
 			return nil, EmissionDrops{}, 0, nil, err
 		}
