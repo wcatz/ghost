@@ -2345,19 +2345,15 @@ type applyView struct {
 	crossProjectFrom    int
 	crossProjectDropped EmissionDrops
 	promotions          []pendingPromotion
+	returnToProject     []pendingPromotion
+	returnedMemories    []Memory
 	promoted            int
-	failedPromotions    []failedPromotion
 	promotionDropped    EmissionDrops
 }
 
 type pendingPromotion struct {
 	m     Memory
 	scope map[string]string
-}
-
-type failedPromotion struct {
-	pendingPromotion
-	err error
 }
 
 func withApplyView(ctx context.Context, view *applyView) context.Context {
@@ -4618,6 +4614,62 @@ func (s *Store) fedGuardFor(ctx context.Context, tx *sql.Tx, projectID, consolid
 	return newFedGuard(candidates, fed, concurrent, sameSecond), nil
 }
 
+// reuseReflectionRowTx rewrites a stored row as the successor of a merge,
+// carrying the sources' retention, claims and evidence. It reports whether the
+// row's provenance was stamped and whether the rewrite belongs in the reflect
+// history.
+func reuseReflectionRowTx(ctx context.Context, tx *sql.Tx, projectID string, stored replaceCandidate, m, folded Memory, keptLive, consumed map[string]bool) (stamped, reflects bool, err error) {
+	id := stored.id
+	tags, _ := json.Marshal(m.Tags)
+	verbatim := reuseChangesNothing(stored, m)
+	reflects = true
+	switch {
+	case verbatim:
+		reflects = false
+	case reusePreservesAge(stored, m):
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE memories
+			SET category = ?, content = ?, importance = ?, tags = ?,
+			    scope = COALESCE(?, scope),
+			    updated_at = datetime('now')
+			WHERE id = ?
+		`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), id); err != nil {
+			return false, false, fmt.Errorf("update retained memory: %w", err)
+		}
+	default:
+		if stored.content != m.Content {
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM memory_embeddings WHERE memory_id = ?`, id); err != nil {
+				return false, false, fmt.Errorf("invalidate embedding for reused memory: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM link_scans WHERE memory_id = ?`, id); err != nil {
+				return false, false, fmt.Errorf("invalidate link scan for reused memory: %w", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE memories
+			SET category = ?, content = ?, importance = ?, source = 'reflection', tags = ?,
+			    scope = COALESCE(?, scope),
+			    created_at = datetime('now'), updated_at = datetime('now')
+			WHERE id = ?
+		`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), id); err != nil {
+			return false, false, fmt.Errorf("update reused memory: %w", err)
+		}
+	}
+	if err := raiseReusedRetentionTx(ctx, tx, projectID, id, folded); err != nil {
+		return false, false, err
+	}
+	stamped, err = absorbSourcesTx(ctx, tx, projectID, id, m, folded, keptLive, consumed)
+	if err != nil {
+		return false, false, err
+	}
+	if stamped && verbatim {
+		reflects = true
+	}
+	return stamped, reflects, nil
+}
+
 // consolidatedSince is a timestamp (CurrentTimestamp) captured before the
 // caller fetched the corpus: reflect and the MCP server are separate processes,
 // so a save landing mid-round-trip would otherwise be deleted as unreviewed.
@@ -4935,81 +4987,16 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			keptLive[c.id] = true
 		}
 	}
-	for i, m := range memories {
-		if dropEmission[i] {
-			continue
-		}
-		folded := m
-		folded.ReplacesIDs = sourcesNotKeptLive(m.ReplacesIDs, keptLive)
-		appliedByCategory[m.Category]++
-		if keptAsIs[i] {
-			continue
-		}
-		tags, _ := json.Marshal(m.Tags)
-		if stored, reusedRow := reuseFor[i]; reusedRow {
-			id := stored.id
-			reusedIDs = append(reusedIDs, id)
-			verbatim := reuseChangesNothing(stored, m)
-			switch {
-			case verbatim:
-			case reusePreservesAge(stored, m):
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE memories
-					SET category = ?, content = ?, importance = ?, tags = ?,
-					    scope = COALESCE(?, scope),
-					    updated_at = datetime('now')
-					WHERE id = ?
-				`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), id); err != nil {
-					return nil, EmissionDrops{}, 0, nil, fmt.Errorf("update retained memory: %w", err)
-				}
-				reflected = append(reflected, id)
-			default:
-				if stored.content != m.Content {
-					if _, err := tx.ExecContext(ctx,
-						`DELETE FROM memory_embeddings WHERE memory_id = ?`, id); err != nil {
-						return nil, EmissionDrops{}, 0, nil, fmt.Errorf("invalidate embedding for reused memory: %w", err)
-					}
-					if _, err := tx.ExecContext(ctx,
-						`DELETE FROM link_scans WHERE memory_id = ?`, id); err != nil {
-						return nil, EmissionDrops{}, 0, nil, fmt.Errorf("invalidate link scan for reused memory: %w", err)
-					}
-				}
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE memories
-					SET category = ?, content = ?, importance = ?, source = 'reflection', tags = ?,
-					    scope = COALESCE(?, scope),
-					    created_at = datetime('now'), updated_at = datetime('now')
-					WHERE id = ?
-				`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), id); err != nil {
-					return nil, EmissionDrops{}, 0, nil, fmt.Errorf("update reused memory: %w", err)
-				}
-				reflected = append(reflected, id)
-			}
-			if err := raiseReusedRetentionTx(ctx, tx, projectID, id, folded); err != nil {
-				return nil, EmissionDrops{}, 0, nil, err
-			}
-			stamped, err := absorbSourcesTx(ctx, tx, projectID, id, m, folded, keptLive, consumed)
-			if err != nil {
-				return nil, EmissionDrops{}, 0, nil, err
-			}
-			if stamped && verbatim {
-				reflected = append(reflected, id)
-			}
-			reused++
-			for _, replaced := range folded.ReplacesIDs {
-				successorOf[replaced] = id
-			}
-			continue
-		}
+	insertSuccessor := func(m, folded Memory, scope map[string]string) (string, error) {
 		claims, err := inheritedClaims(ctx, tx, projectID, m, keptLive)
 		if err != nil {
-			return nil, EmissionDrops{}, 0, nil, err
+			return "", err
 		}
 		tier, err := foldedRetention(ctx, tx, projectID, m, folded)
 		if err != nil {
-			return nil, EmissionDrops{}, 0, nil, err
+			return "", err
 		}
-		scope := emittedScope[i]
+		tags, _ := json.Marshal(m.Tags)
 		var newID string
 		if err = tx.QueryRowContext(ctx, `
 			INSERT INTO memories (project_id, category, content, source, importance, tags, scope,
@@ -5024,9 +5011,41 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			nullIfEmptyPtr(claims.validFrom), nullIfEmptyPtr(claims.validUntil), nullIfEmptyPtr(claims.verifiedAt),
 			claims.confidence, nullIfEmpty(claims.agent), nullIfEmpty(claims.sessionID),
 			nullIfEmpty(claims.sourceRef), tier, sessionExpiry(tier, time.Now())).Scan(&newID); err != nil {
-			return nil, EmissionDrops{}, 0, nil, fmt.Errorf("insert memory: %w", err)
+			return "", fmt.Errorf("insert memory: %w", err)
 		}
 		if err := carryEvidenceTx(ctx, tx, newID, folded.ReplacesIDs); err != nil {
+			return "", err
+		}
+		return newID, nil
+	}
+	for i, m := range memories {
+		if dropEmission[i] {
+			continue
+		}
+		folded := m
+		folded.ReplacesIDs = sourcesNotKeptLive(m.ReplacesIDs, keptLive)
+		appliedByCategory[m.Category]++
+		if keptAsIs[i] {
+			continue
+		}
+		if stored, reusedRow := reuseFor[i]; reusedRow {
+			id := stored.id
+			reusedIDs = append(reusedIDs, id)
+			_, reflects, err := reuseReflectionRowTx(ctx, tx, projectID, stored, m, folded, keptLive, consumed)
+			if err != nil {
+				return nil, EmissionDrops{}, 0, nil, err
+			}
+			if reflects {
+				reflected = append(reflected, id)
+			}
+			reused++
+			for _, replaced := range folded.ReplacesIDs {
+				successorOf[replaced] = id
+			}
+			continue
+		}
+		newID, err := insertSuccessor(m, folded, emittedScope[i])
+		if err != nil {
 			return nil, EmissionDrops{}, 0, nil, err
 		}
 		inserted = append(inserted, newID)
@@ -5034,6 +5053,124 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		for _, replaced := range folded.ReplacesIDs {
 			successorOf[replaced] = newID
 		}
+	}
+
+	removeDeleteID := func(id string) {
+		for i, did := range deleteIDs {
+			if did == id {
+				deleteIDs = append(deleteIDs[:i], deleteIDs[i+1:]...)
+				return
+			}
+		}
+	}
+	writeReturned := func(m Memory, scope map[string]string) error {
+		if err := CheckUpsertArguments(m.Content, m.Tags, UpsertOptions{
+			Provenance: provenanceFromMemory(m), Scope: scope,
+		}); err != nil {
+			return err
+		}
+		written := m
+		if !IsValidCategory(written.Category) {
+			written.Category = "fact"
+		}
+		// usable reports whether the candidate may be written onto a stored
+		// row. A row under another scope than the one it would inherit is
+		// taken out of the delete set and left as it is.
+		usable := func(c replaceCandidate) bool {
+			if _, taken := successorOf[c.id]; taken {
+				return false
+			}
+			if written.Scope == nil && len(written.ReplacesIDs) > 0 && !ScopeEquals(scope, parseScope(c.scope)) {
+				removeDeleteID(c.id)
+				delete(consumed, c.id)
+				keptLive[c.id] = true
+				concurrent[c.id] = true
+				scopeKept[c.id] = true
+				return false
+			}
+			return true
+		}
+		var stored replaceCandidate
+		useStored := false
+		// The restated row is claimed by id before any same-text row, as the
+		// project emissions claim theirs.
+		if content, ok := reusableByID[written.RestatesID]; ok {
+			bucket := reusable[content]
+			for j, c := range bucket {
+				if c.id != written.RestatesID {
+					continue
+				}
+				reusable[content] = append(bucket[:j:j], bucket[j+1:]...)
+				if usable(c) {
+					stored, useStored = c, true
+				}
+				break
+			}
+		}
+		// Every same-text row is checked even after a claim by id: usable is
+		// what takes a row under another scope out of the delete set.
+		var eligible []replaceCandidate
+		for _, c := range reusable[written.Content] {
+			if usable(c) {
+				eligible = append(eligible, c)
+			}
+		}
+		if useStored {
+			reusable[written.Content] = eligible
+		} else {
+			stored, reusable[written.Content], useStored = takeReusableRow(eligible, written)
+		}
+		// The keptAsIs rule of the project emissions: a sourceless, unscoped
+		// restatement of a row a refusal kept is already stored.
+		if !useStored && len(written.ReplacesIDs) == 0 && written.Scope == nil {
+			for _, c := range candidates {
+				if c.content == written.Content && refusalKept(c.id) && !keptClaimed[c.id] {
+					keptClaimed[c.id] = true
+					appliedByCategory[m.Category]++
+					view.returnedMemories = append(view.returnedMemories, m)
+					return nil
+				}
+			}
+		}
+		if useStored {
+			id := stored.id
+			removeDeleteID(id)
+			delete(consumed, id)
+			keptLive[id] = true
+			folded := written
+			folded.ReplacesIDs = sourcesNotKeptLive(written.ReplacesIDs, keptLive)
+			reusedIDs = append(reusedIDs, id)
+			_, reflects, err := reuseReflectionRowTx(ctx, tx, projectID, stored, written, folded, keptLive, consumed)
+			if err != nil {
+				return err
+			}
+			if reflects {
+				reflected = append(reflected, id)
+			}
+			reused++
+			for _, replaced := range folded.ReplacesIDs {
+				if _, taken := successorOf[replaced]; !taken {
+					successorOf[replaced] = id
+				}
+			}
+		} else {
+			folded := written
+			folded.ReplacesIDs = sourcesNotKeptLive(written.ReplacesIDs, keptLive)
+			newID, err := insertSuccessor(written, folded, scope)
+			if err != nil {
+				return err
+			}
+			inserted = append(inserted, newID)
+			fresh++
+			for _, replaced := range folded.ReplacesIDs {
+				if _, taken := successorOf[replaced]; !taken {
+					successorOf[replaced] = newID
+				}
+			}
+		}
+		appliedByCategory[m.Category]++
+		view.returnedMemories = append(view.returnedMemories, m)
+		return nil
 	}
 
 	if shared {
@@ -5071,7 +5208,9 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 				continue
 			}
 			if promoteErr != nil {
-				view.failedPromotions = append(view.failedPromotions, failedPromotion{pendingPromotion: p, err: promoteErr})
+				if err := writeReturned(p.m, p.scope); err != nil {
+					return nil, EmissionDrops{}, 0, nil, fmt.Errorf("global promotion failed: %v; return candidate to project: %w", promoteErr, err)
+				}
 				continue
 			}
 			view.promoted++
@@ -5082,6 +5221,11 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 				if _, taken := successorOf[replaced]; !taken {
 					successorOf[replaced] = id
 				}
+			}
+		}
+		for _, p := range view.returnToProject {
+			if err := writeReturned(p.m, p.scope); err != nil {
+				return nil, EmissionDrops{}, 0, nil, fmt.Errorf("return candidate to project: %w", err)
 			}
 		}
 		deleted = len(deleteIDs)
