@@ -184,6 +184,7 @@ func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p S
 
 	terms := historicalTerms(req.Query, cand.logger)
 	var hits []asOfHit
+	var catMismatches []asOfHit
 	// No extracted term means no term matched, never "no keyword filter": the
 	if len(terms) > 0 {
 		for _, row := range asof.Rows {
@@ -197,7 +198,18 @@ func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p S
 			if n == 0 {
 				continue
 			}
-			hits = append(hits, asOfHit{row: row, hits: n})
+			h := asOfHit{row: row, hits: n}
+			if req.Category != "" && row.Category != req.Category {
+				catMismatches = append(catMismatches, h)
+				continue
+			}
+			hits = append(hits, h)
+		}
+		// Category is applied before the window closes. Keep mismatches only when no
+		// matching-category row exists so the predicate stage can still report
+		// all_out_of_category rather than no_candidates.
+		if len(hits) == 0 && len(catMismatches) > 0 {
+			hits = catMismatches
 		}
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
