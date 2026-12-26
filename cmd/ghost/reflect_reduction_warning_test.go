@@ -121,15 +121,13 @@ func liveRowCount(t *testing.T, dataHome, project string) int {
 }
 
 // TestRunReflectReportsTheReductionTheApplyMade: a merge the write boundary
-// drops is not a memory the project holds, so the count has to be taken after
-// the write and from the proposals that were written.
+// drops is not written, but its clean source rows stay. The count reflects the
+// rows the project holds after the write.
 //
 // Six live rows in three pairs, three merges proposed, and the third
-// replacement holds a token-shaped value. Two of the three merges are written,
-// so the project ends with 2 of 6 rows — a 67% reduction, over the half the
-// warning names. The pre-drop count was 3, and 3 of 6 is exactly half, so the
-// warning stayed silent on the one report an unattended apply has of a hard
-// compression.
+// replacement holds a token-shaped value. Two merges are written and the two
+// clean sources of the dropped merge are preserved, so the project ends with
+// 4 of 6 rows and no >50% reduction is reported.
 func TestRunReflectReportsTheReductionTheApplyMade(t *testing.T) {
 	dataHome, stdout, stderr := reflectReductionRound(t, "reducez",
 		[]string{reduceBastionA, reduceBastionB, reduceQueueA, reduceQueueB, reduceDeployA, reduceDeployB},
@@ -141,18 +139,14 @@ func TestRunReflectReportsTheReductionTheApplyMade(t *testing.T) {
 			}
 		})
 
-	if !strings.Contains(stderr, "left 2 memories in the project vs 6") {
-		t.Errorf("the project ended with 2 of 6 rows, so the reduction warning is the only report of it; stderr:\n%s", stderr)
+	if strings.Contains(stderr, ">50% reduction") {
+		t.Errorf("4 of 6 rows remain, so no >50%% reduction should be reported; stderr:\n%s", stderr)
 	}
-	if n := strings.Count(stderr, ">50% reduction"); n != 1 {
-		t.Errorf("the reduction warning was printed %d times, want 1:\n%s", n, stderr)
+	if !strings.Contains(stdout, "Applied: 4 memories") {
+		t.Errorf("the two merges and two preserved source rows were not reported as written; stdout:\n%s", stdout)
 	}
-	// The write happened, and it is the write the count describes.
-	if !strings.Contains(stdout, "Applied: 2 memories consolidated") {
-		t.Errorf("the two merges that survived the drop were not reported as written; stdout:\n%s", stdout)
-	}
-	if got := liveRowCount(t, dataHome, "reducez"); got != 2 {
-		t.Errorf("the project holds %d live rows, want the 2 the warning names", got)
+	if got := liveRowCount(t, dataHome, "reducez"); got != 4 {
+		t.Errorf("the project holds %d live rows, want 4 (2 merged + 2 preserved sources)", got)
 	}
 }
 

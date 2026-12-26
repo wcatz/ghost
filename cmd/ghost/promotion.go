@@ -35,7 +35,7 @@ type reflectionApplied struct {
 func applyReflection(ctx context.Context, store reflectionApplier, projectID string, projectMems, globalMems []reflection.ReflectMemory, consolidatedSince string, promoteGlobals bool, replaced map[replacedKey][]string, fed []memory.CorpusRow) (reflectionApplied, error) {
 	keptProject, keptCrossProject, credDropped, droppedProject, droppedGlobal := dropCredentialProposals(projectMems, globalMems)
 	recovery := recoverDroppedSources(droppedProject, droppedGlobal, keptProject, keptCrossProject, replaced, fed)
-	if len(recovery) > 0 {
+	if len(recovery) > 0 && (len(keptProject) > 0 || len(keptCrossProject) > 0) {
 		keptProject = append(keptProject, recovery...)
 	}
 	projectMems = keptProject
