@@ -61,18 +61,23 @@ func TestProjectContextRecordsTheCallItRendered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RetrievalRecords: %v", err)
 	}
-	if len(records) != 1 {
-		t.Fatalf("one project-context call recorded %d rows, want exactly 1 — the tool reads the union window once and "+
-			"renders its Global section out of that same window, so a second row would be a read that never happened. "+
-			"Recorded: %+v", len(records), records)
+	if len(records) != 2 {
+		t.Fatalf("one project-context call recorded %d rows, want 2 (one per bucket: the project and its _global slice). Recorded: %+v", len(records), records)
+	}
+	byProject := map[string]memory.RetrievalRecord{}
+	for _, rec := range records {
+		if _, exists := byProject[rec.ProjectID]; exists {
+			t.Fatalf("two retrieval_record rows for project_id %q, want one per bucket: %+v", rec.ProjectID, records)
+		}
+		byProject[rec.ProjectID] = rec
 	}
 
-	got := records[0]
+	got, ok := byProject["vproj"]
+	if !ok {
+		t.Fatalf("no record attributed to vproj: %+v", records)
+	}
 	if got.Source != "project_context" {
 		t.Errorf("source = %q, want project_context — the audit splits its denominators by this column", got.Source)
-	}
-	if got.ProjectID != "vproj" {
-		t.Errorf("project_id = %q, want vproj", got.ProjectID)
 	}
 	if got.QueryHash != "" {
 		t.Errorf("query_hash = %q, want empty — this call carried no question, and a digest of \"\" would be the same "+
@@ -91,6 +96,67 @@ func TestProjectContextRecordsTheCallItRendered(t *testing.T) {
 	}
 	if len(got.Verdicts) != 1 || got.Verdicts[0].ID != id || !got.Verdicts[0].Kept {
 		t.Errorf("verdicts = %+v, want the one rendered row %s kept", got.Verdicts, id)
+	}
+
+	glob, ok := byProject[memory.GlobalProjectID]
+	if !ok {
+		t.Fatalf("no record attributed to %s: %+v", memory.GlobalProjectID, records)
+	}
+	if glob.Source != "project_context" {
+		t.Errorf("global source = %q, want project_context", glob.Source)
+	}
+	if len(glob.Verdicts) != 0 {
+		t.Errorf("global verdicts = %+v, want none — no global rows were rendered", glob.Verdicts)
+	}
+}
+
+func TestProjectContextRecordsGlobalVerdictsUnderGlobalBucket(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	st, _ := projectRecordStore(t)
+	_, session := validityServerFor(t, st)
+	projID := saveValidityRow(t, session, "project sentinel", nil)
+	globID := saveGlobalValidityRow(t, session, "global sentinel", nil)
+
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "vproj"}))
+	if !strings.Contains(out, "project sentinel") || !strings.Contains(out, "global sentinel") {
+		t.Fatalf("the block did not render both rows, so the record is not being compared against a mixed read:\n%s", out)
+	}
+
+	records, err := st.RetrievalRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("one project-context call that rendered a project row and a _global row recorded %d rows, want 2 (one per bucket). Recorded: %+v", len(records), records)
+	}
+	byProject := map[string]memory.RetrievalRecord{}
+	for _, rec := range records {
+		if _, exists := byProject[rec.ProjectID]; exists {
+			t.Fatalf("two retrieval_record rows for project_id %q, want one per bucket: %+v", rec.ProjectID, records)
+		}
+		byProject[rec.ProjectID] = rec
+	}
+	proj, ok := byProject["vproj"]
+	if !ok {
+		t.Fatalf("no record attributed to vproj: %+v", records)
+	}
+	glob, ok := byProject[memory.GlobalProjectID]
+	if !ok {
+		t.Fatalf("no record attributed to %s: %+v", memory.GlobalProjectID, records)
+	}
+	if len(proj.Verdicts) != 1 || proj.Verdicts[0].ID != projID || !proj.Verdicts[0].Kept {
+		t.Errorf("project verdicts = %+v, want only the project row %s kept", proj.Verdicts, projID)
+	}
+	if len(glob.Verdicts) != 1 || glob.Verdicts[0].ID != globID || !glob.Verdicts[0].Kept {
+		t.Errorf("global verdicts = %+v, want only the global row %s kept", glob.Verdicts, globID)
+	}
+	for name, rec := range map[string]memory.RetrievalRecord{"project": proj, "global": glob} {
+		if rec.Source != "project_context" {
+			t.Errorf("%s source = %q, want project_context", name, rec.Source)
+		}
+		if rec.QueryHash != "" {
+			t.Errorf("%s query_hash = %q, want empty", name, rec.QueryHash)
+		}
 	}
 }
 

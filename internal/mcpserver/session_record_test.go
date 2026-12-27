@@ -80,8 +80,17 @@ func TestProjectContextRecordsTheHostsSessionID(t *testing.T) {
 	srv, session := validityServerFor(t, st)
 	saveValidityRow(t, session, projectContextSentinel, nil)
 	_ = callTool(t, session, "ghost_project_context", map[string]any{"project_id": "vproj"})
-	if got, n := lastRecordSession(t, srv); n != 1 || got != "host-session-2" {
-		t.Fatalf("project context recorded %d row(s) with session %q, want 1 row naming host-session-2", n, got)
+	recs, err := srv.store.(*memory.Store).RetrievalRecords(context.Background(), 100)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("project context recorded %d row(s), want 2 (one per bucket)", len(recs))
+	}
+	for _, rec := range recs {
+		if rec.SessionID != "host-session-2" {
+			t.Fatalf("project context recorded a row with session %q, want host-session-2: %+v", rec.SessionID, rec)
+		}
 	}
 }
 
@@ -204,8 +213,17 @@ func TestProjectContextRecordsNoSessionForAnInheritedChild(t *testing.T) {
 	srv, session := validityServerFor(t, st)
 	saveValidityRow(t, session, projectContextSentinel, nil)
 	_ = callTool(t, session, "ghost_project_context", map[string]any{"project_id": "vproj"})
-	if got, n := lastRecordSession(t, srv); n != 1 || got != "" {
-		t.Fatalf("child project context recorded %d row(s) with session %q, want 1 row with none", n, got)
+	recs, err := srv.store.(*memory.Store).RetrievalRecords(context.Background(), 100)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("child project context recorded %d row(s), want 2 (one per bucket)", len(recs))
+	}
+	for _, rec := range recs {
+		if rec.SessionID != "" {
+			t.Fatalf("child project context recorded a row with session %q, want none: %+v", rec.SessionID, rec)
+		}
 	}
 }
 

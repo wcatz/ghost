@@ -206,41 +206,57 @@ func TestSessionStartRecordsTheCallItRendered(t *testing.T) {
 	block := renderSessionStartBlock(t, projDir)
 
 	calls := recordedCalls(t, dbPath)
-	if len(calls) != 1 {
-		t.Fatalf("a session start that rendered %d rows recorded %d calls, want exactly 1 — the audit's denominator is "+
-			"one row per call, and two rows for one session would double-count every injection", len(block.shown), len(calls))
+	if len(calls) != 2 {
+		t.Fatalf("a session start that rendered %d rows recorded %d calls, want 2 (one per bucket) — attribution follows "+
+			"the read, so the project and _global verdicts land in separate rows. Recorded: %+v", len(block.shown), len(calls), calls)
 	}
-	rec := calls[0]
-	if rec.source != "session_start" {
-		t.Errorf("source = %q, want session_start — the audit splits its denominators by this column, so a row under "+
-			"another value is counted as a search", rec.source)
-	}
-	if rec.projectID != block.projectID {
-		t.Errorf("project_id = %q, want %q — the row must name the project whose session this was", rec.projectID, block.projectID)
-	}
-	if rec.sessionID != "" {
-		t.Errorf("session_id = %q, want empty: this fixture drives loadSessionContext, the caller with no hook payload, "+
-			"so no session id was ever named for the record to carry", rec.sessionID)
-	}
-	if rec.queryHash != "" {
-		t.Errorf("query_hash = %q, want empty — a session start carries no question, and the digest of \"\" would be the "+
-			"same constant on every injection, which reads as a fingerprint of something", rec.queryHash)
-	}
-	if rec.asOf != "" {
-		t.Errorf("as_of = %q, want empty for a current read", rec.asOf)
-	}
-	if rec.outcome == "" {
-		t.Error("outcome = \"\", want the assembler's own verdict: the audit reads it, and an absent one is a hole rather than an answer")
-	}
-	kept := keptIDs(t, rec.verdicts)
-	if len(kept) != len(block.shown) {
-		t.Fatalf("the record kept %d rows (%v) and the block rendered %d (%v): the record must be the block's own "+
-			"verdicts, or the audit's \"used\" ratio is a claim about rows nobody was shown", len(kept), kept, len(block.shown), block.shown)
-	}
-	for i, id := range block.shown {
-		if kept[i] != id {
-			t.Errorf("kept[%d] = %q, want %q — the kept ids are the rendered ones, in order", i, kept[i], id)
+
+	byProject := map[string]recordedCall{}
+	for _, c := range calls {
+		if _, exists := byProject[c.projectID]; exists {
+			t.Fatalf("two retrieval_record rows for project_id %q, want one per bucket: %+v", c.projectID, calls)
 		}
+		byProject[c.projectID] = c
+	}
+
+	proj, ok := byProject[block.projectID]
+	if !ok {
+		t.Fatalf("no record was attributed to %q: %+v", block.projectID, calls)
+	}
+	glob, ok := byProject[memory.GlobalProjectID]
+	if !ok {
+		t.Fatalf("no record was attributed to %q: %+v", memory.GlobalProjectID, calls)
+	}
+
+	for name, rec := range map[string]recordedCall{"project": proj, "global": glob} {
+		if rec.source != "session_start" {
+			t.Errorf("%s source = %q, want session_start — the audit splits its denominators by this column, so a row under "+
+				"another value is counted as a search", name, rec.source)
+		}
+		if rec.sessionID != "" {
+			t.Errorf("%s session_id = %q, want empty: this fixture drives loadSessionContext, the caller with no hook payload, "+
+				"so no session id was ever named for the record to carry", name, rec.sessionID)
+		}
+		if rec.queryHash != "" {
+			t.Errorf("%s query_hash = %q, want empty — a session start carries no question, and the digest of \"\" would be the "+
+				"same constant on every injection, which reads as a fingerprint of something", name, rec.queryHash)
+		}
+		if rec.asOf != "" {
+			t.Errorf("%s as_of = %q, want empty for a current read", name, rec.asOf)
+		}
+		if rec.outcome == "" {
+			t.Errorf("%s outcome = \"\", want the assembler's own verdict: the audit reads it, and an absent one is a hole rather "+
+				"than an answer", name)
+		}
+	}
+
+	projKept := keptIDs(t, proj.verdicts)
+	if len(projKept) != 1 || projKept[0] != block.shown[0] {
+		t.Errorf("project record kept %v, want [%s] — only the project row belongs to the project bucket", projKept, block.shown[0])
+	}
+	globKept := keptIDs(t, glob.verdicts)
+	if len(globKept) != 1 || globKept[0] != block.shown[1] {
+		t.Errorf("global record kept %v, want [%s] — only the global row belongs to the _global bucket", globKept, block.shown[1])
 	}
 }
 
@@ -316,9 +332,12 @@ func TestASessionStartRecordsNothingIntoANewerGhostsStore(t *testing.T) {
 func TestTheSessionStoreCarriesTheRecordToo(t *testing.T) {
 	src := mcpinitSource(t)
 	body := funcBody(t, src["session_passive.go"], "loadSessionPassive")
-	if !strings.Contains(body, "Record:") {
-		t.Errorf("loadSessionPassive does not put a Record sink on the session-start request, so nothing records the "+
+	if !strings.Contains(body, "Record") {
+		t.Errorf("loadSessionPassive does not carry a Record sink, so nothing records the "+
 			"injection:\n%s", body)
+	}
+	if !strings.Contains(body, "RecordResult") {
+		t.Errorf("loadSessionPassive does not write the retrieval record, so the injection is never recorded:\n%s", body)
 	}
 	if !strings.Contains(body, "Logger:") {
 		t.Errorf("loadSessionPassive does not put a Logger on the session-start request: nothing on the hook path calls "+

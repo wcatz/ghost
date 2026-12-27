@@ -420,8 +420,20 @@ func (s *Server) projectContextBlock(ctx context.Context, projectID, asked strin
 	var memories assemble.Result
 	var cutIDs map[string]bool
 	defer func() {
-		if projectID != "" && memories.Trace != nil {
-			assemble.RecordResult(ctx, projectContextRecordRequest(s, projectID), narrowProjectContextResult(memories, cutIDs))
+		if memories.Trace == nil {
+			return
+		}
+		if projectID != "" && projectID != memory.GlobalProjectID {
+			assemble.RecordResult(ctx, projectContextRecordRequest(s, projectID),
+				narrowProjectContextResult(projectContextBucketResult(memories, projectID), cutIDs))
+			assemble.RecordResult(ctx, projectContextRecordRequest(s, memory.GlobalProjectID),
+				narrowProjectContextResult(projectContextBucketResult(memories, memory.GlobalProjectID), cutIDs))
+		} else {
+			rid := projectID
+			if rid == "" {
+				rid = memory.GlobalProjectID
+			}
+			assemble.RecordResult(ctx, projectContextRecordRequest(s, rid), narrowProjectContextResult(memories, cutIDs))
 		}
 	}()
 	var summaryAt int
