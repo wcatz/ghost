@@ -282,8 +282,27 @@ func TestProjectContextToolProjectBucketNotNoMemoriesWhenWindowFilledByGlobal(t 
 	if !ok {
 		t.Fatalf("no record attributed to vproj: %+v", records)
 	}
-	if proj.Outcome == "empty" && proj.Reason == "no_memories" {
-		t.Fatalf("project record claims no_memories, but the project holds memories outside the union window: %+v", proj)
+	glob, ok := byProject[memory.GlobalProjectID]
+	if !ok {
+		t.Fatalf("no record attributed to %s: %+v", memory.GlobalProjectID, records)
+	}
+	if len(records) != 2 {
+		t.Fatalf("recorded %d rows, want 2 (one per bucket). Recorded: %+v", len(records), records)
+	}
+	if proj.Outcome != "empty" || proj.Reason != "no_candidates" {
+		t.Fatalf("project outcome/reason = (%q, %q), want (empty, no_candidates): %+v", proj.Outcome, proj.Reason, proj)
+	}
+	if glob.Outcome != "answerable" || glob.Reason != "not_applicable" {
+		t.Fatalf("global outcome/reason = (%q, %q), want (answerable, not_applicable): %+v", glob.Outcome, glob.Reason, glob)
+	}
+	kept := 0
+	for _, v := range glob.Verdicts {
+		if v.Kept {
+			kept++
+		}
+	}
+	if kept == 0 {
+		t.Fatalf("global record kept no rows, want rendered global rows: %+v", glob)
 	}
 }
 

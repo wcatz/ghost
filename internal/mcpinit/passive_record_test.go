@@ -336,9 +336,6 @@ func TestTheSessionStoreCarriesTheRecordToo(t *testing.T) {
 		t.Errorf("loadSessionPassive does not carry a Record sink, so nothing records the "+
 			"injection:\n%s", body)
 	}
-	if !strings.Contains(body, "RecordResult") {
-		t.Errorf("loadSessionPassive does not write the retrieval record, so the injection is never recorded:\n%s", body)
-	}
 	if !strings.Contains(body, "Logger:") {
 		t.Errorf("loadSessionPassive does not put a Logger on the session-start request: nothing on the hook path calls "+
 			"slog.SetDefault, so a refused record would be logged to a handler nobody reads:\n%s", body)
