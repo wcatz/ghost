@@ -478,6 +478,22 @@ func TestReflectMaySkipDoesNotSkipExplicitAllowDrops(t *testing.T) {
 	}
 }
 
+func TestReflectPromotionOutcomeAfterApplyCountsReturnedCandidateOnce(t *testing.T) {
+	// A project replace ran and one promotion failed. The returned candidate was
+	// written inside the replace, so Retained already counts it.
+	promotion := promotionOutcome{applied: true, kept: 1}
+	got := reflectPromotionOutcomeAfterApply(promotion, 10, 4, true)
+	if !got.retainedKnown || got.retained != 4 {
+		t.Fatalf("retained = %d (known=%v), want 4 (replace Retained already includes the returned candidate)", got.retained, got.retainedKnown)
+	}
+	var buf bytes.Buffer
+	live := make([]memory.Memory, 10)
+	reportReductionWarning(&buf, live, make([]reflection.ReflectMemory, 3), make([]reflection.ReflectMemory, 1), true, got)
+	if !strings.Contains(buf.String(), "left 4 memories in the project vs 10") {
+		t.Fatalf("warning = %q, want retained count 4", buf.String())
+	}
+}
+
 // TestReportReductionWarningCountsCandidatesPromotionFailed is the case the
 // pre-apply count got wrong. With --promote-globals a candidate that cannot
 // become a _global row is written back into the PROJECT, so it is a row the
