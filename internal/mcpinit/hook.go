@@ -843,7 +843,7 @@ func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[s
 			}
 		}
 
-		out = append(out, assemble.Item{
+		item := assemble.Item{
 			ID:            row.ID,
 			Category:      row.Category,
 			Content:       row.Content,
@@ -862,7 +862,11 @@ func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[s
 			Confidence:    row.Confidence,
 			Agent:         row.Agent,
 			SourceRef:     row.SourceRef,
-		})
+		}
+		if row.SupersededBy != "" {
+			item.SupersededBy = []string{row.SupersededBy}
+		}
+		out = append(out, item)
 	}
 	return out, withheld, rankedOut
 }

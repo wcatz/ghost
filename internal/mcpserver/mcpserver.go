@@ -1732,8 +1732,8 @@ func (s *Server) registerTools() {
 			if len(live) > 0 {
 				parts = append(parts, responsePart{text: "\n\n" + dataDelimiterNote})
 				own, globals := splitAsOfRowsByProject(live)
-				parts = append(parts, responseSection(responsePartsLen(parts), memorySectionHeading, memoryLines(asOfRowMemories(own), asOf), nil, "")...)
-				parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, memoryLines(asOfRowMemories(globals), asOf), nil, "")...)
+				parts = append(parts, responseSection(responsePartsLen(parts), memorySectionHeading, asOfMemoryLines(own, asOf), nil, "")...)
+				parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, asOfMemoryLines(globals, asOf), nil, "")...)
 				rendered = append(append(rendered, own...), globals...)
 			}
 			if note := set.UnknownNote(); note != "" {
@@ -3719,6 +3719,47 @@ func memoryLines(memories []memory.Memory, asOf *time.Time) []string {
 
 func searchAllLines(memories []memory.Memory) []string {
 	return renderMemoryLines(memories, nil, true)
+}
+
+func asOfMemoryLines(rows []memory.AsOfRow, asOf *time.Time) []string {
+	lines := make([]string, 0, len(rows))
+	now := time.Now().UTC()
+	for _, r := range rows {
+		m := r.Memory
+		pin := ""
+		if m.Pinned {
+			pin = " [pinned]"
+		}
+		tags := assemble.TagsLabel(m.Tags)
+		resolved := ""
+		if m.ResolvedAt != nil {
+			resolved = " [resolved]"
+		}
+		if r.SupersededBy != "" {
+			resolved += " " + assemble.SupersededMarker
+		}
+		var verdict string
+		if asOf == nil {
+			verdict = assemble.ValidityStateOf(m.ValidFrom, m.ValidUntil, m.VerifiedAt, now)
+		} else {
+			state, withheld := memory.ValidityAt(m.ValidFrom, m.ValidUntil, m.VerifiedAt, *asOf)
+			if withheld {
+				continue
+			}
+			verdict = state
+		}
+		validity := assemble.ValidityLabel(verdict, m.ValidFrom, m.ValidUntil, m.VerifiedAt)
+		superseded := ""
+		if r.SupersededBy != "" {
+			superseded = assemble.SupersededByLabel([]string{r.SupersededBy})
+		}
+		lines = append(lines, fmt.Sprintf("- [%s] `%s` (%.1f%s%s%s%s%s%s%s%s%s%s%s) %s\n", m.Category, assemble.Token(m.ID), m.Importance, "", pin, tags, resolved,
+			assemble.ScopeLabel(m.Scope),
+			validity,
+			assemble.ConfidenceLabel(m.Confidence), assemble.AgentLabel(m.Agent), assemble.SourceRefLabel(m.SourceRef),
+			sourceLabelForMemory(m), superseded, assemble.Data(m.Content)))
+	}
+	return lines
 }
 
 func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bool) []string {
