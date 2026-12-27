@@ -306,6 +306,63 @@ func TestProjectContextToolProjectBucketNotNoMemoriesWhenWindowFilledByGlobal(t 
 	}
 }
 
+func TestProjectContextToolMixedExpiredAndUnfetchedProjectRows(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	st, _ := projectRecordStore(t)
+	ctx := t.Context()
+	_, session := validityServerFor(t, st)
+	saveValidityRow(t, session, "expired project row", map[string]any{
+		"valid_from": "2020-01-01", "valid_until": "2021-01-01",
+	})
+	for i := 0; i < 3; i++ {
+		saveValidityRow(t, session, fmt.Sprintf("live project row %d", i), nil)
+	}
+	for i := 0; i < 5; i++ {
+		saveGlobalValidityRow(t, session, fmt.Sprintf("global row %d", i), nil)
+	}
+
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "vproj", "limit": 2}))
+	if !strings.Contains(out, "global row") {
+		t.Fatalf("expected global rows in block:\n%s", out)
+	}
+
+	records, err := st.RetrievalRecords(ctx, 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	byProject := map[string]memory.RetrievalRecord{}
+	for _, rec := range records {
+		byProject[rec.ProjectID] = rec
+	}
+
+	proj, ok := byProject["vproj"]
+	if !ok {
+		t.Fatalf("no record attributed to vproj: %+v", records)
+	}
+	glob, ok := byProject[memory.GlobalProjectID]
+	if !ok {
+		t.Fatalf("no record attributed to %s: %+v", memory.GlobalProjectID, records)
+	}
+	if len(records) != 2 {
+		t.Fatalf("recorded %d rows, want 2 (one per bucket). Recorded: %+v", len(records), records)
+	}
+	if proj.Outcome != "empty" || proj.Reason != "no_candidates" {
+		t.Fatalf("project outcome/reason = (%q, %q), want (empty, no_candidates): %+v", proj.Outcome, proj.Reason, proj)
+	}
+	if glob.Outcome != "answerable" || glob.Reason != "not_applicable" {
+		t.Fatalf("global outcome/reason = (%q, %q), want (answerable, not_applicable): %+v", glob.Outcome, glob.Reason, glob)
+	}
+	kept := 0
+	for _, v := range glob.Verdicts {
+		if v.Kept {
+			kept++
+		}
+	}
+	if kept == 0 {
+		t.Fatalf("global record kept no rows, want rendered global rows: %+v", glob)
+	}
+}
+
 func TestProjectContextAsOfRecordsTheCallItRendered(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	st, dbPath := projectRecordStore(t)

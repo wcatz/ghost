@@ -2,9 +2,10 @@ package assemble
 
 // BucketResult narrows a result to the rows and decisions of one bucket and
 // recomputes its outcome and reason with the assembler's removal precedence.
-// A bucket with no kept rows is all_invalid if its fetch withheld rows for
-// validity, no_memories when it also has no drop decisions, and otherwise
-// names the dominant removal stage.
+// A bucket with kept rows is answerable. With no kept rows: response-fit and
+// the dominant removal stage win first; then eligible rows that were not
+// fetched yield no_candidates; then validity-excluded rows yield all_invalid;
+// then any other drop yields no_candidates; otherwise the bucket is no_memories.
 func BucketResult(res Result, bucket string) Result {
 	out := res
 	out.Items = nil
@@ -42,16 +43,16 @@ func BucketResult(res Result, bucket string) Result {
 		out.Reason = reason
 		return out
 	}
+	if out.Trace.EligibleRowsNotFetchedByProject[bucket] > 0 {
+		out.Reason = reasonNoCandidates
+		return out
+	}
 	if out.Trace.ValidityExcludedByBucket[bucket] > 0 {
 		out.Reason = ReasonAllInvalid
 		return out
 	}
 	if dropped {
 		out.Reason = reasonNoCandidates
-	}
-	if out.Trace.EligibleRowsNotFetchedByProject[bucket] > 0 {
-		out.Reason = reasonNoCandidates
-		return out
 	}
 	return out
 }

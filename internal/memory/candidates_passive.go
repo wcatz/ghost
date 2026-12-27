@@ -153,6 +153,32 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 					}
 					set.EligibleRowsNotFetchedByProject[proj] = c.read - c.invalid
 				}
+				if capped && fetchedByProject[proj] == 0 && set.EligibleRowsNotFetchedByProject[proj] == 0 {
+					if set.EligibleRowsNotFetchedByProject == nil {
+						set.EligibleRowsNotFetchedByProject = map[string]int{}
+					}
+					set.EligibleRowsNotFetchedByProject[proj] = 1
+				}
+			}
+			if capped {
+				expected := []string{pol.Bucket}
+				if pol.IncludeGlobal {
+					expected = append(expected, GlobalProjectID)
+				}
+				for _, proj := range expected {
+					if _, seen := byProject[proj]; seen {
+						continue
+					}
+					if fetchedByProject[proj] > 0 {
+						continue
+					}
+					if set.EligibleRowsNotFetchedByProject == nil {
+						set.EligibleRowsNotFetchedByProject = map[string]int{}
+					}
+					if set.EligibleRowsNotFetchedByProject[proj] == 0 {
+						set.EligibleRowsNotFetchedByProject[proj] = 1
+					}
+				}
 			}
 			set.ValidityCensusCapped = set.ValidityCensusCapped || capped
 		}
@@ -806,11 +832,10 @@ func (s *Store) PassiveEligibleCount(ctx context.Context, pol SlicePolicy, now t
 
 // passiveValidityCensus reads at most PassiveEligibleCountCap rows of the
 // population where selects, and reports how many it read, how many of those the
-// validity predicate removes, and whether it stopped at the cap. It is the one
-// capped rule behind PassiveEligibleCount. The caller has checked that the
-// validity columns exist, and the per-project breakdown lives in
-// passiveValidityCensusByProject for both PassiveEligibleCount and
-// passiveValidityExcluded to consume.
+// validity predicate removes, and whether it stopped at the cap. The capped
+// SQL lives in passiveValidityCensusByProject; this wrapper returns only the
+// totals for PassiveEligibleCount, while passiveValidityExcluded consumes the
+// per-project breakdown.
 func (s *Store) passiveValidityCensus(ctx context.Context, where string, popArgs []any, now time.Time) (read, invalid int, capped bool, err error) {
 	read, invalid, _, capped, err = s.passiveValidityCensusByProject(ctx, where, popArgs, now)
 	return read, invalid, capped, err
