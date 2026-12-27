@@ -91,7 +91,7 @@ func (i Item) Line() string {
 		origin = SourceLabel(label)
 	}
 	conflicts := ConflictsLabel(i.ConflictsWith)
-	return "- [" + i.Category + "] `" + Token(i.ID) + "` (" +
+	return "- [" + Token(i.Category) + "] `" + Token(i.ID) + "` (" +
 		strconv.FormatFloat(i.Importance, 'f', 1, 64) + pin + tags + resolved + ScopeLabel(i.Scope) +
 		validityLabel(i.ValidityState, i.ValidFrom, i.ValidUntil, i.VerifiedAt) +
 		ConfidenceLabel(i.Confidence) + AgentLabel(i.Agent) + SourceRefLabel(i.SourceRef) + origin + conflicts + ContradictedByLabel(i.ContradictedBy) +
