@@ -40,9 +40,13 @@ func applyReflection(ctx context.Context, store reflectionApplier, projectID str
 	projectRows := reflectMemoriesToMemory(projectID, projectMems, replaced)
 	globalRows := reflectMemoriesToMemory("_global", keptCrossProject, replaced)
 	if len(projectRows) == 0 && len(globalRows) == 0 {
+		// The drop emptied the emitted set, so the store never runs; the
+		// credential drop count still travels, because the caller reads it
+		// for the refusal report even though nothing was written.
 		return reflectionApplied{
 			KeptProject: keptProject,
 			KeptGlobal:  keptCrossProject,
+			CredDropped: credDropped,
 		}, nil
 	}
 	preserved, promoted, kept, projectDropped, globalDropped, deleted, appliedByCategory, replaceRan, err := store.ApplyReflection(ctx, projectID, projectRows, globalRows, consolidatedSince, promoteGlobals, fed, protectedIDs)
@@ -50,6 +54,7 @@ func applyReflection(ctx context.Context, store reflectionApplier, projectID str
 		return reflectionApplied{
 			KeptProject: keptProject,
 			KeptGlobal:  keptCrossProject,
+			CredDropped: credDropped,
 		}, err
 	}
 	if credDropped > 0 && replaceRan && (claimed == 0 || unrecovered > 0) {

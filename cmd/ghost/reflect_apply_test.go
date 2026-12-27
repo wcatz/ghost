@@ -64,6 +64,30 @@ func TestApplyReflectionPropagatesStoreFailure(t *testing.T) {
 	}
 }
 
+// TestApplyReflectionDropsCredentialProposal pins that a round whose every
+// proposal held a token-shaped value still reports the drop count: the
+// result's CredDropped feeds the refusal report, which reads it even though
+// applyReflection returns before calling the store.
+func TestApplyReflectionDropsCredentialProposal(t *testing.T) {
+	store := &fakeReflectionApplier{}
+	project := []reflection.ReflectMemory{{
+		Category:   "fact",
+		Content:    reflectCredential(),
+		Importance: 0.8,
+		Tags:       []string{},
+	}}
+	res, err := applyReflection(context.Background(), store, "p1", project, nil, "", false, nil, nil)
+	if err != nil {
+		t.Fatalf("applyReflection: %v", err)
+	}
+	if res.CredDropped != 1 {
+		t.Fatalf("CredDropped=%d want 1", res.CredDropped)
+	}
+	if store.calls != 0 {
+		t.Fatalf("store.ApplyReflection called %d times, want 0", store.calls)
+	}
+}
+
 func TestApplyReflectionCoversPromotionMatrix(t *testing.T) {
 	for _, projectEmpty := range []bool{false, true} {
 		for _, promote := range []bool{false, true} {
