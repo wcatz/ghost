@@ -152,3 +152,29 @@ func TestSearchAsOfKeepsARowWhoseCurrentWindowIsClosedOrUnopened(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectContextAsOfUnknownProjectEchoBoundMatchesPresent(t *testing.T) {
+	_, session := newCapSession(t)
+	asked := strings.Repeat("u", 300)
+
+	present := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": asked,
+	}))
+	if !strings.Contains(present, asked) {
+		t.Fatalf("present-tense not-registered answer withheld a 300-byte id: %s", present)
+	}
+	if strings.Contains(present, "longer than 256 bytes") {
+		t.Fatalf("present-tense not-registered answer should echo a 300-byte id: %s", present)
+	}
+
+	asOf := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": asked,
+		"as_of":      asOfToolFuture,
+	}))
+	if !strings.Contains(asOf, asked) {
+		t.Fatalf("as_of not-registered answer withheld a 300-byte id: %s", asOf)
+	}
+	if strings.Contains(asOf, "longer than 256 bytes") {
+		t.Fatalf("as_of not-registered answer should echo a 300-byte id: %s", asOf)
+	}
+}

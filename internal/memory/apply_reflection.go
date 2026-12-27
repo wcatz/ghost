@@ -16,6 +16,11 @@ type EmissionDrops struct {
 	OverflowLinks int
 	Scope         int
 	Retained      int
+	// RefusalKept is the number of rows kept only because a scope or overflow
+	// refusal named them (not because they were concurrently changed). These
+	// rows are included in preserved per contract but do not by themselves
+	// suppress the skip fingerprint: the refusal will recur on every run.
+	RefusalKept int
 }
 
 // Total reports the number of emissions refused for any reason.
@@ -53,6 +58,7 @@ func (d EmissionDrops) add(o EmissionDrops) EmissionDrops {
 		OverflowLinks: d.OverflowLinks + o.OverflowLinks,
 		Scope:         d.Scope + o.Scope,
 		Retained:      d.Retained + o.Retained,
+		RefusalKept:   d.RefusalKept + o.RefusalKept,
 	}
 }
 
@@ -64,13 +70,14 @@ func (d EmissionDrops) sub(o EmissionDrops) EmissionDrops {
 		OverflowLinks: d.OverflowLinks - o.OverflowLinks,
 		Scope:         d.Scope - o.Scope,
 		Retained:      d.Retained - o.Retained,
+		RefusalKept:   d.RefusalKept - o.RefusalKept,
 	}
 }
 
 // ApplyReflection replaces project-scoped reflection results and may promote global candidates in the same transaction.
-func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMems, globalMems []Memory, consolidatedSince string, promoteGlobals bool, fed []CorpusRow) (preserved []string, promoted int, keptMems []Memory, projectDropped, globalDropped EmissionDrops, deleted int, appliedByCategory map[string]int, err error) {
+func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMems, globalMems []Memory, consolidatedSince string, promoteGlobals bool, fed []CorpusRow, protectedIDs []string) (preserved []string, promoted int, keptMems []Memory, projectDropped, globalDropped EmissionDrops, deleted int, appliedByCategory map[string]int, replaceRan bool, err error) {
 	if len(projectMems) == 0 && len(globalMems) == 0 {
-		return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, nil
+		return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, nil
 	}
 
 	// Caller-visible return must be non-nil even when no project replace runs.
@@ -81,15 +88,20 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 
 	tx, lock, err := s.beginWrite(ctx, "reflect-apply")
 	if err != nil {
-		return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, fmt.Errorf("begin reflection apply tx: %w", err)
+		return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, fmt.Errorf("begin reflection apply tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
 
 	txCtx := withStoreTx(ctx, tx)
-	view := &applyView{concurrent: make(map[string]bool), scopeKept: make(map[string]bool), overflowKept: make(map[string]bool), crossProjectFrom: -1}
+	view := &applyView{concurrent: make(map[string]bool), scopeKept: make(map[string]bool), overflowKept: make(map[string]bool), protected: make(map[string]bool), crossProjectFrom: -1}
+	for _, id := range protectedIDs {
+		if id != "" {
+			view.protected[id] = true
+		}
+	}
 	globalGuard, guardErr := s.fedGuardFor(txCtx, tx, projectID, consolidatedSince, fed, view.concurrent)
 	if guardErr != nil {
-		return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, guardErr
+		return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, guardErr
 	}
 	txCtx = withApplyView(txCtx, view)
 
@@ -110,7 +122,7 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 	for _, m := range globalMems {
 		links, over, overErr := decisionLinksOverflowTx(txCtx, tx, projectID, emissionClaimIDs(globalGuard.candidates, m))
 		if overErr != nil {
-			return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, overErr
+			return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, overErr
 		}
 		if over {
 			moved := make(map[string]bool, len(view.concurrent))
@@ -128,7 +140,7 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 		sc, scopeErr := inheritedScope(txCtx, tx, projectID, m)
 		if scopeErr != nil {
 			if !errors.Is(scopeErr, errScopeConflict) {
-				return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, fmt.Errorf("resolve cross-project scope: %w", scopeErr)
+				return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, fmt.Errorf("resolve cross-project scope: %w", scopeErr)
 			}
 			for _, id := range claimedSourceIDs(m) {
 				if candidateIDs[id] {
@@ -160,12 +172,21 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 		var projectDrop EmissionDrops
 		preserved, projectDrop, deleted, appliedByCategory, err = s.ReplaceNonManual(txCtx, projectID, projectMems, consolidatedSince, fed)
 		if err != nil {
-			return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, fmt.Errorf("replace project memories: %w", err)
+			return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, fmt.Errorf("replace project memories: %w", err)
 		}
+		replaceRan = true
 		projectDropped = projectDrop
 		projectDropped = projectDropped.sub(view.crossProjectDropped)
 		globalDropped = globalDropped.add(view.crossProjectDropped)
 		globalDropped = globalDropped.add(view.promotionDropped)
+	} else if len(view.concurrent) > 0 {
+		preserved = make([]string, 0, len(view.concurrent))
+		for id := range view.concurrent {
+			preserved = append(preserved, id)
+			if view.scopeKept[id] || view.overflowKept[id] {
+				globalDropped.RefusalKept++
+			}
+		}
 	}
 
 	if len(globalMems) > 0 {
@@ -176,7 +197,7 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 			var recoveryErr error
 			keptMems, recoveryErr = s.upsertMemoriesTx(ctx, tx, projectID, globalMems)
 			if recoveryErr != nil {
-				return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, fmt.Errorf("ensure _global: %v; return candidates to project: %w", ensureFailure, recoveryErr)
+				return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, fmt.Errorf("ensure _global: %v; return candidates to project: %w", ensureFailure, recoveryErr)
 			}
 			for _, m := range keptMems {
 				appliedByCategory[m.Category]++
@@ -185,7 +206,7 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 			for i, m := range globalMems {
 				_, _, promoteErr, candidateErr := s.promoteReflectionCandidate(ctx, tx, projectID, m, globalScope[i], nil)
 				if candidateErr != nil {
-					return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, candidateErr
+					return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, candidateErr
 				}
 				if promoteErr != nil {
 					failed = append(failed, failedPromotion{pendingPromotion: pendingPromotion{m: m, scope: globalScope[i]}, err: promoteErr})
@@ -198,7 +219,7 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 			back := f.m
 			back.Scope = f.scope
 			if _, err := s.upsertMemoriesTx(ctx, tx, projectID, []Memory{back}); err != nil {
-				return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, fmt.Errorf("global promotion failed: %v; return candidate to project: %w", f.err, err)
+				return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, fmt.Errorf("global promotion failed: %v; return candidate to project: %w", f.err, err)
 			}
 			keptMems = append(keptMems, f.m)
 			appliedByCategory[f.m.Category]++
@@ -206,7 +227,7 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, fmt.Errorf("commit reflection apply tx: %w", err)
+		return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, fmt.Errorf("commit reflection apply tx: %w", err)
 	}
 	lock.reportHold("reflect-apply", time.Now())
 	if s.onSave != nil {
@@ -217,7 +238,7 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 			s.onSave("_global")
 		}
 	}
-	return preserved, promoted, keptMems, projectDropped, globalDropped, deleted, appliedByCategory, nil
+	return preserved, promoted, keptMems, projectDropped, globalDropped, deleted, appliedByCategory, replaceRan, nil
 }
 
 func dropConcurrentClaims(g *fedGuard, memories []Memory) (live []Memory, dropped EmissionDrops) {

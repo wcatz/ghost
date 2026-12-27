@@ -149,6 +149,85 @@ func projectContextToolText(t *testing.T, session *mcp.ClientSession, projectID 
 	return text
 }
 
+func TestProjectContextToolCapKeepsOwnRowsNoteWhenOnlyOwnRowIsCut(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, "_global", "_global", "global"); err != nil {
+		t.Fatalf("EnsureProject _global: %v", err)
+	}
+
+	ownID, _, _, err := store.Upsert(ctx, "abc123", "fact", "project memory "+strings.Repeat("p", 7942), "mcp", 0.5, nil)
+	if err != nil {
+		t.Fatalf("Upsert project: %v", err)
+	}
+	globalID, _, _, err := store.Upsert(ctx, "_global", "fact", "global memory "+strings.Repeat("g", 7944), "mcp", 0.5, nil)
+	if err != nil {
+		t.Fatalf("Upsert global: %v", err)
+	}
+	if err := store.TogglePin(ctx, globalID, true); err != nil {
+		t.Fatalf("TogglePin global: %v", err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	srv := New(store, logger, "test")
+	session := connectedClient(t, srv)
+
+	text := projectContextToolText(t, session, "abc123")
+	if len(text) > searchResponseMaxBytes {
+		t.Fatalf("answer is %d bytes, budget is %d", len(text), searchResponseMaxBytes)
+	}
+	if !strings.Contains(text, "global memory ") {
+		t.Fatalf("pinned global row missing from answer: %.400s", text)
+	}
+	if strings.Contains(text, "project memory ") {
+		t.Fatalf("own row should have been cut to fit the budget: %.400s", text)
+	}
+	if !strings.Contains(text, "1 row was cut") {
+		t.Fatalf("cut notice missing: %.400s", text)
+	}
+	if !strings.Contains(text, "Ghost holds 1 memory for this project and none of it is in the block above.") {
+		t.Fatalf("own-rows note missing after cap removed the only own row: %.800s", text)
+	}
+	_ = ownID
+}
+
+func TestProjectContextResourceCapKeepsOwnRowsNoteWhenOnlyOwnRowIsCut(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, "_global", "_global", "global"); err != nil {
+		t.Fatalf("EnsureProject _global: %v", err)
+	}
+
+	_, _, _, err := store.Upsert(ctx, "abc123", "fact", "project memory "+strings.Repeat("p", 7942), "mcp", 0.5, nil)
+	if err != nil {
+		t.Fatalf("Upsert project: %v", err)
+	}
+	globalID, _, _, err := store.Upsert(ctx, "_global", "fact", "global memory "+strings.Repeat("g", 7944), "mcp", 0.5, nil)
+	if err != nil {
+		t.Fatalf("Upsert global: %v", err)
+	}
+	if err := store.TogglePin(ctx, globalID, true); err != nil {
+		t.Fatalf("TogglePin global: %v", err)
+	}
+
+	text, err := ProjectResourceAt(ctx, store, "abc123", pinCtxNow)
+	if err != nil {
+		t.Fatalf("ProjectResourceAt: %v", err)
+	}
+	if len(text) > searchResponseMaxBytes {
+		t.Fatalf("answer is %d bytes, budget is %d", len(text), searchResponseMaxBytes)
+	}
+	if !strings.Contains(text, "global memory ") {
+		t.Fatalf("pinned global row missing from answer: %.400s", text)
+	}
+	if strings.Contains(text, "project memory ") {
+		t.Fatalf("own row should have been cut to fit the budget: %.400s", text)
+	}
+	if !strings.Contains(text, "Ghost holds 1 memory for this project and none of it is in the block above.") {
+		t.Fatalf("own-rows note missing after cap removed the only own row: %.800s", text)
+	}
+}
+
 func TestProjectContextToolWithAnUnknownProjectIDStaysWithinBudget(t *testing.T) {
 	const notRegistered = `Project "no-such-project" is not registered with Ghost yet — nothing has ever been ` +
 		`saved for it. Call ghost_memory_save to create it.`
