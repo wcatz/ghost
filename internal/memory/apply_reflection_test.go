@@ -147,8 +147,9 @@ func TestApplyReflectionKeepsCandidatesWhenGlobalProjectCannotBeEnsured(t *testi
 // promotion half: a cross-project candidate refused over its sources' scopes
 // keeps those sources through the shared view, and the project replace must not
 // then report them as preserved survivors — they did not move, and every later
-// run refuses the same candidate again. Reporting them is what withheld the
-// skip fingerprint on the --promote-globals path.
+// run refuses the same candidate again. The kept sources are reported as
+// preserved (contract) and counted as refusal-kept so the caller does not
+// suppress the skip fingerprint on the --promote-globals path.
 func TestApplyReflectionPromotionScopeRefusalIsNotASurvivor(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
@@ -178,8 +179,15 @@ func TestApplyReflectionPromotionScopeRefusalIsNotASurvivor(t *testing.T) {
 	if globalDropped.Scope != 1 || globalDropped.Changed != 0 || projectDropped.Total() != 0 {
 		t.Errorf("drops = project %+v / global %+v, want one global scope refusal and nothing else", projectDropped, globalDropped)
 	}
-	if len(preserved) != 0 {
-		t.Errorf("preserved = %v, want empty: the sources a scope refusal keeps are not survivors a later run can merge", preserved)
+	got := map[string]bool{}
+	for _, id := range preserved {
+		got[id] = true
+	}
+	if len(got) != 2 || !got[src1] || !got[src2] {
+		t.Errorf("preserved = %v, want scope-refusal-kept sources %q and %q", preserved, src1, src2)
+	}
+	if globalDropped.RefusalKept+projectDropped.RefusalKept != 2 {
+		t.Errorf("RefusalKept = project %d + global %d, want 2", projectDropped.RefusalKept, globalDropped.RefusalKept)
 	}
 	project, err := s.GetAll(ctx, testProject, -1)
 	if err != nil {

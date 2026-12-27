@@ -208,8 +208,8 @@ func TestRerunningAPromotedApplyCarriesNothingTwice(t *testing.T) {
 
 // R4: a promoted merge whose decision links do not fit in one source_ref is
 // refused as the project path refuses it (#1228): its sources are kept live,
-// it is counted as an overflow of the global half, and the kept sources are not
-// reported as survivors a later run has to merge.
+// it is counted as an overflow of the global half, and the kept sources are
+// reported as preserved and counted as refusal-kept (not actionable survivors).
 func TestAnOverflowingPromotedMergeIsRefusedAndItsSourcesKept(t *testing.T) {
 	for _, withProject := range []bool{true, false} {
 		t.Run(fmt.Sprintf("project-half=%v", withProject), func(t *testing.T) {
@@ -229,7 +229,7 @@ func TestAnOverflowingPromotedMergeIsRefusedAndItsSourcesKept(t *testing.T) {
 			if withProject {
 				projectMems = []Memory{reflectionMemory("fact", "an unrelated project fact")}
 			}
-			preserved, promoted, kept, _, globalDropped, _, _, _, err := s.ApplyReflection(ctx, testProject, projectMems, []Memory{candidate}, "", true, nil, nil)
+			preserved, promoted, kept, projectDropped, globalDropped, _, _, _, err := s.ApplyReflection(ctx, testProject, projectMems, []Memory{candidate}, "", true, nil, nil)
 			if err != nil {
 				t.Fatalf("ApplyReflection: %v", err)
 			}
@@ -243,11 +243,19 @@ func TestAnOverflowingPromotedMergeIsRefusedAndItsSourcesKept(t *testing.T) {
 				if !rowExists(t, s, mem) {
 					t.Errorf("companion %s was deleted by a refused merge", mem)
 				}
+				found := false
 				for _, id := range preserved {
 					if id == mem {
-						t.Errorf("companion %s reported as preserved", mem)
+						found = true
+						break
 					}
 				}
+				if !found {
+					t.Errorf("companion %s missing from preserved; refusal-kept sources must be reported", mem)
+				}
+			}
+			if globalDropped.RefusalKept+projectDropped.RefusalKept != len(mems) {
+				t.Errorf("RefusalKept = project %d + global %d, want %d", projectDropped.RefusalKept, globalDropped.RefusalKept, len(mems))
 			}
 			var n int
 			if err := s.db.QueryRow(`SELECT count(*) FROM memories WHERE content = ?`, text).Scan(&n); err != nil {
