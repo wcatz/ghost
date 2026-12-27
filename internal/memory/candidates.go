@@ -146,6 +146,12 @@ type CandidateSet struct {
 	// can hold a slot. A caller deriving how many eligible rows lie past the
 	// window must count them as inside it, or it counts them twice.
 	WindowExtra map[string]int
+	// EligibleRowsNotFetchedByProject is, per project, how many eligible rows
+	// the passive set did not fetch (beyond the over-fetch), so a bucket that
+	// fetched none can distinguish "no_memories" from "all_invalid" when rows
+	// exist outside the union window but were not selected. The census result
+	// lives in passiveValidityCensusByProject and is consumed by BucketResult.
+	EligibleRowsNotFetchedByProject map[string]int
 
 	// buys, and with it false these fields are never touched, so the plain
 

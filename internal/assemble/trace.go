@@ -26,6 +26,12 @@ type Trace struct {
 	// passive bucket, which never produce a decision but decide an empty bucket's
 	// reason.
 	ValidityExcludedByBucket map[string]int
+	// EligibleRowsNotFetchedByProject is, per project, how many eligible rows
+	// the passive set did not fetch (beyond the over-fetch), so a bucket that
+	// fetched none can distinguish "no_memories" from "all_invalid" when rows
+	// exist outside the union window but were not selected. The census result
+	// lives in passiveValidityCensusByProject and is consumed here.
+	EligibleRowsNotFetchedByProject map[string]int
 }
 
 // Floors records the thresholds a relevance floor used.
@@ -111,6 +117,12 @@ func newTrace(req Request, set *memory.CandidateSet) *Trace {
 		t.AsOf = req.AsOf.UTC().Format(time.RFC3339)
 	}
 	t.WindowExtra = set.WindowExtra
+	if len(set.EligibleRowsNotFetchedByProject) > 0 {
+		t.EligibleRowsNotFetchedByProject = make(map[string]int, len(set.EligibleRowsNotFetchedByProject))
+		for bucket, n := range set.EligibleRowsNotFetchedByProject {
+			t.EligibleRowsNotFetchedByProject[bucket] = n
+		}
+	}
 	if len(set.ValidityExcludedByBucket) > 0 {
 		t.ValidityExcludedByBucket = make(map[string]int, len(set.ValidityExcludedByBucket))
 		for bucket, n := range set.ValidityExcludedByBucket {

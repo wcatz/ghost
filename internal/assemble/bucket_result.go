@@ -33,14 +33,6 @@ func BucketResult(res Result, bucket string) Result {
 	if out.Trace == nil {
 		return out
 	}
-	if out.Trace.ValidityExcludedByBucket[bucket] > 0 {
-		out.Reason = ReasonAllInvalid
-		return out
-	}
-	if out.Trace.WindowExtra[bucket] > 0 {
-		out.Reason = reasonNoCandidates
-		return out
-	}
 	counts, dropped := removalCountsForDecisions(out.Trace.Decisions)
 	if counts.responseFit > 0 {
 		out.Reason = reasonAllOverBudget
@@ -50,8 +42,16 @@ func BucketResult(res Result, bucket string) Result {
 		out.Reason = reason
 		return out
 	}
+	if out.Trace.ValidityExcludedByBucket[bucket] > 0 {
+		out.Reason = ReasonAllInvalid
+		return out
+	}
 	if dropped {
 		out.Reason = reasonNoCandidates
+	}
+	if out.Trace.EligibleRowsNotFetchedByProject[bucket] > 0 {
+		out.Reason = reasonNoCandidates
+		return out
 	}
 	return out
 }

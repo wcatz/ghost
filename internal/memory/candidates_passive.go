@@ -148,12 +148,10 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 					set.ValidityExcludedByBucket[proj] += c.invalid
 				}
 				if fetchedByProject[proj] == 0 && c.read > c.invalid {
-					if set.WindowExtra == nil {
-						set.WindowExtra = map[string]int{}
+					if set.EligibleRowsNotFetchedByProject == nil {
+						set.EligibleRowsNotFetchedByProject = map[string]int{}
 					}
-					if set.WindowExtra[proj] == 0 {
-						set.WindowExtra[proj] = c.read - c.invalid
-					}
+					set.EligibleRowsNotFetchedByProject[proj] = c.read - c.invalid
 				}
 			}
 			set.ValidityCensusCapped = set.ValidityCensusCapped || capped
@@ -809,12 +807,10 @@ func (s *Store) PassiveEligibleCount(ctx context.Context, pol SlicePolicy, now t
 // passiveValidityCensus reads at most PassiveEligibleCountCap rows of the
 // population where selects, and reports how many it read, how many of those the
 // validity predicate removes, and whether it stopped at the cap. It is the one
-// statement and the one capped rule behind PassiveEligibleCount and
-// passiveValidityCensus reads at most PassiveEligibleCountCap rows of the
-// population where selects, and reports how many it read, how many of those the
-// validity predicate removes, and whether it stopped at the cap. It is the one
 // capped rule behind PassiveEligibleCount. The caller has checked that the
-// validity columns exist.
+// validity columns exist, and the per-project breakdown lives in
+// passiveValidityCensusByProject for both PassiveEligibleCount and
+// passiveValidityExcluded to consume.
 func (s *Store) passiveValidityCensus(ctx context.Context, where string, popArgs []any, now time.Time) (read, invalid int, capped bool, err error) {
 	read, invalid, _, capped, err = s.passiveValidityCensusByProject(ctx, where, popArgs, now)
 	return read, invalid, capped, err
