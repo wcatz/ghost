@@ -1726,26 +1726,33 @@ func (s *Server) registerTools() {
 				}
 				live = live[:args.Limit]
 			}
-			var parts []responsePart
-			parts = append(parts, responsePart{text: memory.AsOfSourceNote(*asOf)})
+			buildParts := func(rows []memory.AsOfRow) []responsePart {
+				out := []responsePart{{text: memory.AsOfSourceNote(*asOf)}}
+				if len(rows) > 0 {
+					out = append(out, responsePart{text: "\n\n" + dataDelimiterNote})
+					own, globals := splitAsOfRowsByProject(rows)
+					supersededBy := asOfSupersededBy(rows)
+					out = append(out, responseSection(responsePartsLen(out), memorySectionHeading, asOfMemoryLinesFromRows(own, asOf, supersededBy), nil, "")...)
+					out = append(out, responseSection(responsePartsLen(out), globalSectionHeading, asOfMemoryLinesFromRows(globals, asOf, supersededBy), nil, "")...)
+				}
+				if note := set.UnknownNote(); note != "" {
+					out = append(out, responsePart{text: "\n" + note + "\n"})
+				}
+				if len(inScope) > 0 {
+					out = append(out, responsePart{text: "\n(" + memory.AsOfValidityNote(*asOf, withheldAtT) + ")\n"})
+				}
+				out = append(out, responsePart{text: "\n(" + memory.AsOfUnversionedNote() + ")\n"})
+				if unknownProject {
+					out = append(out, responsePart{text: "\n" + projectNotRegisteredAsOf(asked, *asOf)})
+				}
+				return out
+			}
 			var rendered []memory.AsOfRow
 			if len(live) > 0 {
-				parts = append(parts, responsePart{text: "\n\n" + dataDelimiterNote})
 				own, globals := splitAsOfRowsByProject(live)
-				parts = append(parts, responseSection(responsePartsLen(parts), memorySectionHeading, asOfMemoryLines(own, asOf), nil, "")...)
-				parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, asOfMemoryLines(globals, asOf), nil, "")...)
 				rendered = append(append(rendered, own...), globals...)
 			}
-			if note := set.UnknownNote(); note != "" {
-				parts = append(parts, responsePart{text: "\n" + note + "\n"})
-			}
-			if len(inScope) > 0 {
-				parts = append(parts, responsePart{text: "\n(" + memory.AsOfValidityNote(*asOf, withheldAtT) + ")\n"})
-			}
-			parts = append(parts, responsePart{text: "\n(" + memory.AsOfUnversionedNote() + ")\n"})
-			if unknownProject {
-				parts = append(parts, responsePart{text: "\n" + projectNotRegisteredAsOf(asked, *asOf)})
-			}
+			parts := buildParts(rendered)
 			text, cut := capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
 			if cut > 0 {
 				cutRows := rendered[len(rendered)-cut:]
@@ -1755,6 +1762,7 @@ func (s *Server) registerTools() {
 						ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
 					})
 				}
+				text, _ = capResponseParts(buildParts(rendered), s.searchResponseCap(), projectContextCutAdvice)
 			}
 			recordID := args.ProjectID
 			if unknownProject {
@@ -3714,55 +3722,39 @@ func formatMemoriesInternal(memories []memory.Memory, asOf *time.Time) string {
 }
 
 func memoryLines(memories []memory.Memory, asOf *time.Time) []string {
-	return renderMemoryLines(memories, asOf, false)
+	return renderMemoryLines(memories, asOf, false, nil)
 }
 
 func searchAllLines(memories []memory.Memory) []string {
-	return renderMemoryLines(memories, nil, true)
+	return renderMemoryLines(memories, nil, true, nil)
 }
 
-func asOfMemoryLines(rows []memory.AsOfRow, asOf *time.Time) []string {
-	lines := make([]string, 0, len(rows))
-	now := time.Now().UTC()
+func asOfSupersededBy(rows []memory.AsOfRow) map[string]string {
+	present := make(map[string]bool, len(rows))
 	for _, r := range rows {
-		m := r.Memory
-		pin := ""
-		if m.Pinned {
-			pin = " [pinned]"
-		}
-		tags := assemble.TagsLabel(m.Tags)
-		resolved := ""
-		if m.ResolvedAt != nil {
-			resolved = " [resolved]"
-		}
-		if r.SupersededBy != "" {
-			resolved += " " + assemble.SupersededMarker
-		}
-		var verdict string
-		if asOf == nil {
-			verdict = assemble.ValidityStateOf(m.ValidFrom, m.ValidUntil, m.VerifiedAt, now)
-		} else {
-			state, withheld := memory.ValidityAt(m.ValidFrom, m.ValidUntil, m.VerifiedAt, *asOf)
-			if withheld {
-				continue
-			}
-			verdict = state
-		}
-		validity := assemble.ValidityLabel(verdict, m.ValidFrom, m.ValidUntil, m.VerifiedAt)
-		superseded := ""
-		if r.SupersededBy != "" {
-			superseded = assemble.SupersededByLabel([]string{r.SupersededBy})
-		}
-		lines = append(lines, fmt.Sprintf("- [%s] `%s` (%.1f%s%s%s%s%s%s%s%s%s%s%s) %s\n", m.Category, assemble.Token(m.ID), m.Importance, "", pin, tags, resolved,
-			assemble.ScopeLabel(m.Scope),
-			validity,
-			assemble.ConfidenceLabel(m.Confidence), assemble.AgentLabel(m.Agent), assemble.SourceRefLabel(m.SourceRef),
-			sourceLabelForMemory(m), superseded, assemble.Data(m.Content)))
+		present[r.ID] = true
 	}
-	return lines
+	out := make(map[string]string, len(rows))
+	for _, r := range rows {
+		if r.SupersededBy != "" && present[r.SupersededBy] {
+			out[r.ID] = r.SupersededBy
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
-func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bool) []string {
+func asOfMemoryLinesFromRows(rows []memory.AsOfRow, asOf *time.Time, supersededBy map[string]string) []string {
+	memories := make([]memory.Memory, 0, len(rows))
+	for _, r := range rows {
+		memories = append(memories, r.Memory)
+	}
+	return renderMemoryLines(memories, asOf, false, supersededBy)
+}
+
+func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bool, supersededBy map[string]string) []string {
 	lines := make([]string, 0, len(memories))
 	now := time.Now().UTC()
 	for _, m := range memories {
@@ -3774,6 +3766,9 @@ func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bo
 		resolved := ""
 		if m.ResolvedAt != nil {
 			resolved = " [resolved]"
+		}
+		if sb := supersededBy[m.ID]; sb != "" {
+			resolved += " " + assemble.SupersededMarker
 		}
 		var verdict string
 		if asOf == nil {
@@ -3790,11 +3785,15 @@ func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bo
 		if withProject {
 			project = assemble.ProjectLabel(m.ProjectID)
 		}
-		lines = append(lines, fmt.Sprintf("- [%s] `%s` (%.1f%s%s%s%s%s%s%s%s%s%s) %s\n", assemble.Token(m.Category), assemble.Token(m.ID), m.Importance, project, pin, tags, resolved,
+		superseded := ""
+		if sb := supersededBy[m.ID]; sb != "" {
+			superseded = assemble.SupersededByLabel([]string{sb})
+		}
+		lines = append(lines, fmt.Sprintf("- [%s] `%s` (%.1f%s%s%s%s%s%s%s%s%s%s%s) %s\n", assemble.Token(m.Category), assemble.Token(m.ID), m.Importance, project, pin, tags, resolved,
 			assemble.ScopeLabel(m.Scope),
 			validity,
 			assemble.ConfidenceLabel(m.Confidence), assemble.AgentLabel(m.Agent), assemble.SourceRefLabel(m.SourceRef),
-			sourceLabelForMemory(m), assemble.Data(m.Content)))
+			sourceLabelForMemory(m), superseded, assemble.Data(m.Content)))
 	}
 	return lines
 }
