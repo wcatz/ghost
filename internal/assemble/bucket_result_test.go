@@ -54,3 +54,17 @@ func TestBucketResultEligibleRowsNotFetchedSignalsNoCandidates(t *testing.T) {
 		t.Fatalf("zero eligible rows not fetched: outcome/reason = (%q, %q), want (%q, %q)", got.Outcome, got.Reason, OutcomeEmpty, ReasonNoMemories)
 	}
 }
+
+func TestBucketResultIgnoresWindowExtraForProjectWithNoMemories(t *testing.T) {
+	res := Result{
+		Outcome: OutcomeEmpty,
+		Reason:  ReasonNoMemories,
+		Trace: &Trace{
+			WindowExtra: map[string]int{"proj": 5},
+		},
+	}
+	got := BucketResult(res, "proj")
+	if got.Outcome != OutcomeEmpty || got.Reason != ReasonNoMemories {
+		t.Fatalf("outcome/reason = (%q, %q), want (%q, %q)", got.Outcome, got.Reason, OutcomeEmpty, ReasonNoMemories)
+	}
+}
