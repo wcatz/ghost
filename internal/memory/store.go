@@ -4677,11 +4677,12 @@ func reuseReflectionRowTx(ctx context.Context, tx *sql.Tx, projectID string, sto
 // Non-manual memories created at or after it are preserved; "" skips the check
 // in tests that do not exercise the race.
 //
-// preserved (rows kept, including sources a refused emission named) and dropped
-// (emissions the corpus guard refused) both mean the next run must revisit the
-// corpus. dropped is split by reason (EmissionDrops): only a live claimed row
-// suppresses the skip fingerprint and warrants a re-merge; overflowing links
-// and conflicting scopes will be refused again on every run.
+// preserved reports rows kept untouched, including sources a refused emission
+// named. dropped counts refused emissions by reason (EmissionDrops).
+// Scope/overflow refusals are permanent: their kept sources are reported in
+// preserved and counted in EmissionDrops.RefusalKept, and reflect decides the
+// skip fingerprint from len(preserved)-RefusalKept. Changed/same-second drops
+// still mean the next run must revisit the corpus.
 func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories []Memory, consolidatedSince string, fed []CorpusRow) (preserved []string, dropped EmissionDrops, deleted int, appliedByCategory map[string]int, err error) {
 	if len(memories) == 0 {
 		return nil, EmissionDrops{}, 0, nil, fmt.Errorf("refusing to replace memories with empty set — reflection likely malformed")
@@ -4963,10 +4964,10 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 
 	preserved = make([]string, 0, len(concurrent)+len(protected))
 	for id := range concurrent {
-		if (overflowKept[id] || scopeKept[id]) && !moved[id] {
-			continue
-		}
 		preserved = append(preserved, id)
+		if (overflowKept[id] || scopeKept[id]) && !moved[id] {
+			dropped.RefusalKept++
+		}
 	}
 	for id := range protected {
 		if !concurrent[id] {
@@ -5218,6 +5219,17 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 					remaining = append(remaining, id)
 				}
 				deleteIDs = remaining
+				already := make(map[string]bool, len(preserved))
+				for _, id := range preserved {
+					already[id] = true
+				}
+				for id := range keep {
+					if already[id] {
+						continue
+					}
+					preserved = append(preserved, id)
+					view.promotionDropped.RefusalKept++
+				}
 				view.promotionDropped.record(dropOverflow, overflow.links)
 				continue
 			}

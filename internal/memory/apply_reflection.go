@@ -16,6 +16,11 @@ type EmissionDrops struct {
 	OverflowLinks int
 	Scope         int
 	Retained      int
+	// RefusalKept is the number of rows kept only because a scope or overflow
+	// refusal named them (not because they were concurrently changed). These
+	// rows are included in preserved per contract but do not by themselves
+	// suppress the skip fingerprint: the refusal will recur on every run.
+	RefusalKept int
 }
 
 // Total reports the number of emissions refused for any reason.
@@ -53,6 +58,7 @@ func (d EmissionDrops) add(o EmissionDrops) EmissionDrops {
 		OverflowLinks: d.OverflowLinks + o.OverflowLinks,
 		Scope:         d.Scope + o.Scope,
 		Retained:      d.Retained + o.Retained,
+		RefusalKept:   d.RefusalKept + o.RefusalKept,
 	}
 }
 
@@ -64,6 +70,7 @@ func (d EmissionDrops) sub(o EmissionDrops) EmissionDrops {
 		OverflowLinks: d.OverflowLinks - o.OverflowLinks,
 		Scope:         d.Scope - o.Scope,
 		Retained:      d.Retained - o.Retained,
+		RefusalKept:   d.RefusalKept - o.RefusalKept,
 	}
 }
 
@@ -178,6 +185,14 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 		projectDropped = projectDropped.sub(view.crossProjectDropped)
 		globalDropped = globalDropped.add(view.crossProjectDropped)
 		globalDropped = globalDropped.add(view.promotionDropped)
+	} else if len(view.concurrent) > 0 {
+		preserved = make([]string, 0, len(view.concurrent))
+		for id := range view.concurrent {
+			preserved = append(preserved, id)
+			if view.scopeKept[id] || view.overflowKept[id] {
+				globalDropped.RefusalKept++
+			}
+		}
 	}
 
 	if len(globalMems) > 0 {
