@@ -82,8 +82,8 @@ func TestAnOverflowingPromotionLeavesASourceAnEarlierEmissionTook(t *testing.T) 
 	const projectText = "the arc runners deploy every chart, merged in the project"
 	projectMerge := reflectionMemory("fact", projectText)
 	projectMerge.ReplacesIDs = []string{f.save}
-	_, promoted, kept, _, globalDropped, deleted, _, err := f.s.ApplyReflection(ctx, testProject,
-		[]Memory{projectMerge}, []Memory{f.candidate}, "", true, nil)
+	_, promoted, kept, _, globalDropped, deleted, _, _, err := f.s.ApplyReflection(ctx, testProject,
+		[]Memory{projectMerge}, []Memory{f.candidate}, "", true, nil, nil)
 	if err != nil {
 		t.Fatalf("ApplyReflection: %v", err)
 	}
@@ -119,8 +119,8 @@ func TestAnOverflowingPromotionKeepsAnUnnamedRowHoldingItsText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, promoted, kept, _, globalDropped, deleted, _, err := f.s.ApplyReflection(ctx, testProject,
-		[]Memory{f.unrelatedProjectMm}, []Memory{f.candidate}, "", true, nil)
+	_, promoted, kept, _, globalDropped, deleted, _, _, err := f.s.ApplyReflection(ctx, testProject,
+		[]Memory{f.unrelatedProjectMm}, []Memory{f.candidate}, "", true, nil, nil)
 	if err != nil {
 		t.Fatalf("ApplyReflection: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestASecondPromotionBesideAManualRowFoldsIntoTheFirstCarrier(t *testing.T) 
 	}
 	second := f.candidate
 	second.ReplacesIDs = []string{comp2, save2}
-	_, promoted, kept, _, _, _, _, err := f.s.ApplyReflection(ctx, testProject, []Memory{f.unrelatedProjectMm}, []Memory{second}, "", true, nil)
+	_, promoted, kept, _, _, _, _, _, err := f.s.ApplyReflection(ctx, testProject, []Memory{f.unrelatedProjectMm}, []Memory{second}, "", true, nil, nil)
 	if err != nil {
 		t.Fatalf("round 2: ApplyReflection: %v", err)
 	}

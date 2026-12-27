@@ -16,6 +16,7 @@ type fakeReflectionApplier struct {
 	calls                 int
 	projectMems           []memory.Memory
 	globalMems            []memory.Memory
+	protectedIDs          []string
 	promote               bool
 	consolidated          string
 	resultPreserved       []string
@@ -25,16 +26,18 @@ type fakeReflectionApplier struct {
 	resultGlobalDropped   memory.EmissionDrops
 	resultDeleted         int
 	resultAppliedCategory map[string]int
+	resultReplaceRan      bool
 	err                   error
 }
 
-func (f *fakeReflectionApplier) ApplyReflection(_ context.Context, _ string, projectMems, globalMems []memory.Memory, consolidatedSince string, promote bool, _ []memory.CorpusRow) (preserved []string, promoted int, keptMems []memory.Memory, projectDropped, globalDropped memory.EmissionDrops, deleted int, appliedByCategory map[string]int, err error) {
+func (f *fakeReflectionApplier) ApplyReflection(_ context.Context, _ string, projectMems, globalMems []memory.Memory, consolidatedSince string, promote bool, _ []memory.CorpusRow, protectedIDs []string) (preserved []string, promoted int, keptMems []memory.Memory, projectDropped, globalDropped memory.EmissionDrops, deleted int, appliedByCategory map[string]int, replaceRan bool, err error) {
 	f.calls++
 	f.projectMems = append([]memory.Memory(nil), projectMems...)
 	f.globalMems = append([]memory.Memory(nil), globalMems...)
+	f.protectedIDs = append([]string(nil), protectedIDs...)
 	f.promote = promote
 	f.consolidated = consolidatedSince
-	return f.resultPreserved, f.resultPromoted, f.resultKept, f.resultProjectDropped, f.resultGlobalDropped, f.resultDeleted, f.resultAppliedCategory, f.err
+	return f.resultPreserved, f.resultPromoted, f.resultKept, f.resultProjectDropped, f.resultGlobalDropped, f.resultDeleted, f.resultAppliedCategory, f.resultReplaceRan, f.err
 }
 
 func projectMemories(contents ...string) []reflection.ReflectMemory {

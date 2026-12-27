@@ -2342,6 +2342,7 @@ type applyView struct {
 	concurrent          map[string]bool
 	scopeKept           map[string]bool
 	overflowKept        map[string]bool
+	protected           map[string]bool
 	crossProjectFrom    int
 	crossProjectDropped EmissionDrops
 	promotions          []pendingPromotion
@@ -4676,6 +4677,14 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 	for _, c := range candidates {
 		candidatesByID[c.id] = c
 	}
+	protected := make(map[string]bool)
+	if shared {
+		for id := range view.protected {
+			if _, ok := candidatesByID[id]; ok {
+				protected[id] = true
+			}
+		}
+	}
 	fedIDs := make(map[string]bool, len(fed))
 	for _, row := range fed {
 		fedIDs[row.ID] = true
@@ -4780,7 +4789,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 
 	reusable := make(map[string][]replaceCandidate)
 	for _, c := range candidates {
-		if concurrent[c.id] {
+		if concurrent[c.id] || protected[c.id] {
 			continue
 		}
 		reusable[c.content] = append(reusable[c.content], c)
@@ -4900,18 +4909,23 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		}
 	}
 
-	preserved = make([]string, 0, len(concurrent))
+	preserved = make([]string, 0, len(concurrent)+len(protected))
 	for id := range concurrent {
 		if (overflowKept[id] || scopeKept[id]) && !moved[id] {
 			continue
 		}
 		preserved = append(preserved, id)
 	}
+	for id := range protected {
+		if !concurrent[id] {
+			preserved = append(preserved, id)
+		}
+	}
 
 	var deleteIDs []string
 	for _, unmatched := range reusable {
 		for _, c := range unmatched {
-			if concurrent[c.id] {
+			if concurrent[c.id] || protected[c.id] {
 				continue
 			}
 			deleteIDs = append(deleteIDs, c.id)

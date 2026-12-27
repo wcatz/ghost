@@ -147,7 +147,7 @@ func newIssueFixture(t *testing.T) issueFixture {
 
 func (f issueFixture) apply(t *testing.T, projectMems []Memory, promote bool) (promoted int, globalDropped EmissionDrops) {
 	t.Helper()
-	_, promoted, kept, _, globalDropped, _, _, err := f.s.ApplyReflection(context.Background(), testProject, projectMems, []Memory{f.candidate}, "", promote, nil)
+	_, promoted, kept, _, globalDropped, _, _, _, err := f.s.ApplyReflection(context.Background(), testProject, projectMems, []Memory{f.candidate}, "", promote, nil, nil)
 	if err != nil {
 		t.Fatalf("ApplyReflection(promote=%v): %v", promote, err)
 	}
@@ -229,7 +229,7 @@ func TestAnOverflowingPromotedMergeIsRefusedAndItsSourcesKept(t *testing.T) {
 			if withProject {
 				projectMems = []Memory{reflectionMemory("fact", "an unrelated project fact")}
 			}
-			preserved, promoted, kept, _, globalDropped, _, _, err := s.ApplyReflection(ctx, testProject, projectMems, []Memory{candidate}, "", true, nil)
+			preserved, promoted, kept, _, globalDropped, _, _, _, err := s.ApplyReflection(ctx, testProject, projectMems, []Memory{candidate}, "", true, nil, nil)
 			if err != nil {
 				t.Fatalf("ApplyReflection: %v", err)
 			}
