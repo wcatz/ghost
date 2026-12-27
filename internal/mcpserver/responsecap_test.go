@@ -572,7 +572,7 @@ func TestProjectContextLowerLimitCheckRecordsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RetrievalRecords: %v", err)
 	}
-	if len(records) != 1 {
-		t.Errorf("recorded %d rows, want 1", len(records))
+	if len(records) != 2 {
+		t.Errorf("recorded %d rows, want 2 (one per bucket, and none from the lower-limit check)", len(records))
 	}
 }

@@ -876,8 +876,8 @@ func TestAProjectContextWhoseRecordIsRefusedStillRendersTheSameBlock(t *testing.
 	if err != nil {
 		t.Fatalf("RetrievalRecords: %v", err)
 	}
-	if len(records) != 1 {
-		t.Errorf("the table holds %d row(s) after a refused record, want the control run's 1 — a refused write must "+
+	if len(records) != 2 {
+		t.Errorf("the table holds %d row(s) after a refused record, want the control run's 2 (one per bucket) — a refused write must "+
 			"leave nothing behind. Recorded: %+v", len(records), records)
 	}
 }
@@ -953,7 +953,7 @@ func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 		render  func(t *testing.T, srv *Server, session *mcp.ClientSession) string
 	}{
 		{
-			name: "project context tool", records: 1,
+			name: "project context tool", records: 2,
 			render: func(t *testing.T, _ *Server, session *mcp.ClientSession) string {
 				return resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "vproj"}))
 			},
