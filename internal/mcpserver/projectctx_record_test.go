@@ -160,6 +160,133 @@ func TestProjectContextRecordsGlobalVerdictsUnderGlobalBucket(t *testing.T) {
 	}
 }
 
+func TestProjectContextRecordsExpiredGlobalBucketAsAllInvalid(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	st, _ := projectRecordStore(t)
+	_, session := validityServerFor(t, st)
+	saveGlobalValidityRow(t, session, "expired global rule", map[string]any{
+		"valid_from": "2020-01-01", "valid_until": "2021-01-01",
+	})
+
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "vproj"}))
+	if strings.Contains(out, "expired global rule") {
+		t.Fatalf("expired global row rendered:\n%s", out)
+	}
+
+	records, err := st.RetrievalRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	byProject := map[string]memory.RetrievalRecord{}
+	for _, rec := range records {
+		byProject[rec.ProjectID] = rec
+	}
+
+	proj, ok := byProject["vproj"]
+	if !ok {
+		t.Fatalf("no record attributed to vproj: %+v", records)
+	}
+	if proj.Outcome != "empty" || proj.Reason != "no_memories" {
+		t.Errorf("project outcome/reason = (%q, %q), want (empty, no_memories)", proj.Outcome, proj.Reason)
+	}
+
+	glob, ok := byProject[memory.GlobalProjectID]
+	if !ok {
+		t.Fatalf("no record attributed to %s: %+v", memory.GlobalProjectID, records)
+	}
+	if glob.Outcome != "empty" || glob.Reason != "all_invalid" {
+		t.Errorf("global outcome/reason = (%q, %q), want (empty, all_invalid)", glob.Outcome, glob.Reason)
+	}
+}
+
+func TestProjectContextRecordsExpiredGlobalBucketWhenProjectHasRows(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	st, _ := projectRecordStore(t)
+	_, session := validityServerFor(t, st)
+	saveValidityRow(t, session, "live project fact", nil)
+	saveGlobalValidityRow(t, session, "expired global rule", map[string]any{
+		"valid_from": "2020-01-01", "valid_until": "2021-01-01",
+	})
+
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "vproj"}))
+	if !strings.Contains(out, "live project fact") {
+		t.Fatalf("live project row missing:\n%s", out)
+	}
+	if strings.Contains(out, "expired global rule") {
+		t.Fatalf("expired global row rendered:\n%s", out)
+	}
+
+	records, err := st.RetrievalRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	byProject := map[string]memory.RetrievalRecord{}
+	for _, rec := range records {
+		byProject[rec.ProjectID] = rec
+	}
+
+	proj, ok := byProject["vproj"]
+	if !ok {
+		t.Fatalf("no record attributed to vproj: %+v", records)
+	}
+	if proj.Outcome != "answerable" || proj.Reason != "not_applicable" {
+		t.Errorf("project outcome/reason = (%q, %q), want (answerable, not_applicable)", proj.Outcome, proj.Reason)
+	}
+
+	glob, ok := byProject[memory.GlobalProjectID]
+	if !ok {
+		t.Fatalf("no record attributed to %s: %+v", memory.GlobalProjectID, records)
+	}
+	if glob.Outcome != "empty" || glob.Reason != "all_invalid" {
+		t.Errorf("global outcome/reason = (%q, %q), want (empty, all_invalid)", glob.Outcome, glob.Reason)
+	}
+}
+
+func TestProjectContextToolProjectBucketNotNoMemoriesWhenWindowFilledByGlobal(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	st, _ := projectRecordStore(t)
+	ctx := t.Context()
+	for i := 0; i < 3; i++ {
+		_, err := st.Create(ctx, "vproj", memory.Memory{
+			Category: "fact", Content: fmt.Sprintf("project row %d", i), Source: "manual", Importance: 0.1,
+		})
+		if err != nil {
+			t.Fatalf("seed project: %v", err)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		_, err := st.Create(ctx, memory.GlobalProjectID, memory.Memory{
+			Category: "fact", Content: fmt.Sprintf("global row %d", i), Source: "manual", Importance: 0.9,
+		})
+		if err != nil {
+			t.Fatalf("seed global: %v", err)
+		}
+	}
+
+	_, session := validityServerFor(t, st)
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{"project_id": "vproj", "limit": 2}))
+	if !strings.Contains(out, "global row") {
+		t.Fatalf("expected global rows in block:\n%s", out)
+	}
+
+	records, err := st.RetrievalRecords(ctx, 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	byProject := map[string]memory.RetrievalRecord{}
+	for _, rec := range records {
+		byProject[rec.ProjectID] = rec
+	}
+
+	proj, ok := byProject["vproj"]
+	if !ok {
+		t.Fatalf("no record attributed to vproj: %+v", records)
+	}
+	if proj.Outcome == "empty" && proj.Reason == "no_memories" {
+		t.Fatalf("project record claims no_memories, but the project holds memories outside the union window: %+v", proj)
+	}
+}
+
 func TestProjectContextAsOfRecordsTheCallItRendered(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	st, dbPath := projectRecordStore(t)

@@ -217,9 +217,13 @@ func TestPassiveValidityExcludedCountsAnEntirelyInvalidBucket(t *testing.T) {
 		req := passiveRequest(testProject, pol)
 		req.Now = now
 
-		n, capped, err := s.passiveValidityExcluded(ctx, req, pol, cols)
+		byProject, capped, err := s.passiveValidityExcluded(ctx, req, pol, cols)
 		if err != nil {
 			t.Fatalf("passiveValidityExcluded(%s): %v", pol.Bucket, err)
+		}
+		n := 0
+		for _, c := range byProject {
+			n += c.invalid
 		}
 		if n != 2 || capped {
 			t.Errorf("passiveValidityExcluded(%s) = %d (capped=%v); want 2 (the expired and the not-yet-open row), not capped", pol.Bucket, n, capped)
@@ -264,9 +268,13 @@ func TestPassiveValidityExcludedStopsAtTheCap(t *testing.T) {
 	}
 	pol := SlicePolicy{Bucket: "p", Order: OrderDecay, OverFetch: 20}
 	req := CandidateRequest{ProjectID: "p", Mode: ProjectScoped, Now: now, Condition: CondHybrid, Passive: []SlicePolicy{pol}}
-	got, capped, err := st.passiveValidityExcluded(context.Background(), req, pol, cols)
+	byProject, capped, err := st.passiveValidityExcluded(context.Background(), req, pol, cols)
 	if err != nil {
 		t.Fatal(err)
+	}
+	got := 0
+	for _, c := range byProject {
+		got += c.invalid
 	}
 	if got != PassiveEligibleCountCap || !capped {
 		t.Fatalf("passiveValidityExcluded = %d (capped=%v), want %d capped=true", got, capped, PassiveEligibleCountCap)

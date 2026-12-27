@@ -37,6 +37,10 @@ func BucketResult(res Result, bucket string) Result {
 		out.Reason = ReasonAllInvalid
 		return out
 	}
+	if out.Trace.WindowExtra[bucket] > 0 {
+		out.Reason = reasonNoCandidates
+		return out
+	}
 	counts, dropped := removalCountsForDecisions(out.Trace.Decisions)
 	if counts.responseFit > 0 {
 		out.Reason = reasonAllOverBudget
