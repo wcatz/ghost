@@ -838,7 +838,7 @@ func (s *Store) passiveValidityCensusByProject(ctx context.Context, where string
 	if err != nil {
 		return 0, 0, nil, false, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	byProject = map[string]passiveBucketCensus{}
 	for rows.Next() {
 		var project string
