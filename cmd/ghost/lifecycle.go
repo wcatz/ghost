@@ -2143,6 +2143,7 @@ func runReflect() {
 		overflowed:    droppedProject.Overflow + droppedGlobal.Overflow,
 		overflowLinks: droppedProject.OverflowLinks + droppedGlobal.OverflowLinks,
 		credDropped:   credDropped,
+		refusalKept:   droppedProject.RefusalKept + droppedGlobal.RefusalKept,
 	}
 	if promoted > 0 {
 		fmt.Printf("Promoted %d/%d global memories\n", promoted, len(globalMems))
@@ -2217,8 +2218,7 @@ func runReflect() {
 		// nothing, so the project still holds every consolidatable row it held,
 		// and the candidates it could not promote are written back on top of
 		// those.
-		replaceRan := len(keptProjectMems) > 0 ||
-			((!parsed.promoteGlobals || projectID == memory.GlobalProjectID) && len(keptGlobalMems) > 0)
+		replaceRan := appliedRes.ReplaceRan
 		switch {
 		case replaceRan:
 			// The replace's Retained is the corpus rows it left live plus the
@@ -2287,6 +2287,10 @@ func runReflect() {
 		fmt.Fprintf(os.Stderr, "note: %d proposal(s) were held back because their memories were written in the same second this pass started; run the pass again to apply them\n", refusals.sameSecond)
 	}
 
+	actionablePreserved := len(preserved) - refusals.refusalKept
+	if actionablePreserved < 0 {
+		actionablePreserved = 0
+	}
 	// A save that raced the LLM round trip is preserved untouched by
 	// ReplaceNonManual and is merged by the NEXT reflection. Recording a
 	// fingerprint over the post-apply corpus would absorb that survivor and make
@@ -2306,12 +2310,8 @@ func runReflect() {
 		// permanently, which is how a stored credential stops being revisited at
 		// all. The round did not happen; it must not be recorded as having.
 		fmt.Fprintln(os.Stderr, "note: nothing was written this round, so no skip fingerprint is recorded — the next run will reconsider this project")
-	} else if len(preserved) > 0 && refusals.dropped() > 0 {
-		fmt.Fprintf(os.Stderr, "note: %d memory(ies) were kept untouched (edited, saved, or claimed by a dropped emission), and %s were dropped; not recording the skip fingerprint so the next run re-merges them\n", len(preserved), refusals.droppedPhrase())
-	} else if len(preserved) > 0 {
-		fmt.Fprintf(os.Stderr, "note: %d memory(ies) were kept untouched (edited, saved, or claimed by a dropped emission); not recording the skip fingerprint so the next run re-merges them\n", len(preserved))
-	} else if refusals.dropped() > 0 {
-		fmt.Fprintf(os.Stderr, "note: %s and were dropped; not recording the skip fingerprint so the next run can consolidate the project again\n", refusals.claimedPhrase())
+	} else if note := reflectPreservedNote(actionablePreserved, refusals); note != "" {
+		fmt.Fprintf(os.Stderr, "note: %s\n", note)
 	} else if postMemories, err := store.GetAll(ctx, projectID, -1); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: record reflect signature: reload memories: %v\n", err)
 	} else if err := store.SetReflectInputSignature(ctx, projectID, reflection.InputSignature(consolidatable(postMemories))); err != nil {
@@ -5357,11 +5357,28 @@ type reflectRefusals struct {
 	// credDropped is the proposals dropped because they held a token-shaped
 	// value (#1565).
 	credDropped int
+	// refusalKept is the number of preserved rows kept only because a
+	// scope/overflow refusal named them. They are preserved per contract but
+	// are not a reason to suppress the skip fingerprint.
+	refusalKept int
 }
 
 // dropped is every refused emission, whatever the reason: the ones whose
 // claimed row moved and the ones held back by the window's fail-safe.
 func (r reflectRefusals) dropped() int { return r.changed + r.sameSecond }
+
+func reflectPreservedNote(actionablePreserved int, refusals reflectRefusals) string {
+	if actionablePreserved > 0 && refusals.dropped() > 0 {
+		return fmt.Sprintf("%d memory(ies) were kept untouched (edited, saved, or claimed by a dropped emission), and %s were dropped; not recording the skip fingerprint so the next run re-merges them", actionablePreserved, refusals.droppedPhrase())
+	}
+	if actionablePreserved > 0 {
+		return fmt.Sprintf("%d memory(ies) were kept untouched (edited, saved, or claimed by a dropped emission); not recording the skip fingerprint so the next run re-merges them", actionablePreserved)
+	}
+	if refusals.dropped() > 0 {
+		return fmt.Sprintf("%s and were dropped; not recording the skip fingerprint so the next run can consolidate the project again", refusals.claimedPhrase())
+	}
+	return ""
+}
 
 // droppedPhrase names the refused emissions for the note that counts them
 // beside the rows that were kept untouched.

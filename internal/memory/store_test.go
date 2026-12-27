@@ -981,11 +981,11 @@ func TestReplaceNonManualReportsTheRowsItLeavesLive(t *testing.T) {
 
 		// A cross-project candidate alone: no project half, so no replace runs
 		// and the store reports no project retention at all.
-		_, promoted, kept, projectDropped, globalDropped, _, _, err := s.ApplyReflection(ctx, testProject, nil,
+		_, promoted, kept, projectDropped, globalDropped, _, _, _, err := s.ApplyReflection(ctx, testProject, nil,
 			[]Memory{{
 				Category: "fact", Content: "the deploy host is alpha, everywhere", Importance: 0.6,
 				Tags: []string{}, ReplacesIDs: []string{aID},
-			}}, "", true, fed)
+			}}, "", true, fed, nil)
 		if err != nil {
 			t.Fatalf("ApplyReflection: %v", err)
 		}

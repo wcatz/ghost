@@ -321,9 +321,9 @@ func TestApplyReflectionGuardsTheGlobalHalf(t *testing.T) {
 			t.Fatalf("Delete B: %v", err)
 		}
 
-		_, promoted, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject,
+		_, promoted, _, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject,
 			nil, []Memory{{Category: "gotcha", Content: "unrelated note beta", Importance: 0.5, Tags: []string{}}},
-			"", true, fed)
+			"", true, fed, nil)
 		if err != nil {
 			t.Fatalf("ApplyReflection: %v", err)
 		}
@@ -366,12 +366,12 @@ func TestApplyReflectionGuardsTheGlobalHalf(t *testing.T) {
 		}
 
 		// A cross-project merge naming the row that was just edited.
-		_, promoted, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject,
+		_, promoted, _, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject,
 			nil, []Memory{{
 				Category: "fact", Content: "the relay host, one fact across projects", Importance: 0.7,
 				Tags: []string{}, ReplacesIDs: []string{aID},
 			}},
-			"", true, fed)
+			"", true, fed, nil)
 		if err != nil {
 			t.Fatalf("ApplyReflection: %v", err)
 		}
@@ -431,13 +431,13 @@ func TestApplyReflectionGuardsTheGlobalHalf(t *testing.T) {
 		// delete the unchanged B as unaccounted. That is the project replace doing
 		// exactly what the guard exists to prevent — the merge was not allowed to
 		// consume A or B, so neither may be taken.
-		_, promoted, kept, projectDropped, globalDropped, _, _, err := s.ApplyReflection(ctx, testProject,
+		_, promoted, kept, projectDropped, globalDropped, _, _, _, err := s.ApplyReflection(ctx, testProject,
 			[]Memory{{Category: "fact", Content: "unrelated stable fact", Importance: 0.6, Tags: []string{}}},
 			[]Memory{{
 				Category: "fact", Content: "alpha and beta, one fact across projects", Importance: 0.7,
 				Tags: []string{}, ReplacesIDs: []string{aID, bID},
 			}},
-			"", false, fed)
+			"", false, fed, nil)
 		if err != nil {
 			t.Fatalf("ApplyReflection: %v", err)
 		}
@@ -502,13 +502,13 @@ func TestApplyReflectionGuardsTheGlobalHalf(t *testing.T) {
 			t.Fatalf("UpdateMemory Y: %v", err)
 		}
 
-		_, promoted, kept, projectDropped, globalDropped, _, appliedByCategory, err := s.ApplyReflection(ctx, testProject,
+		_, promoted, kept, projectDropped, globalDropped, _, appliedByCategory, _, err := s.ApplyReflection(ctx, testProject,
 			[]Memory{{
 				Category: "fact", Content: "alpha and beta, one fact", Importance: 0.7,
 				Tags: []string{}, ReplacesIDs: []string{xID, yID},
 			}},
 			[]Memory{{Category: "fact", Content: "the relay host is alpha", Importance: 0.6, Tags: []string{}}},
-			"", false, fed)
+			"", false, fed, nil)
 		if err != nil {
 			t.Fatalf("ApplyReflection: %v", err)
 		}
@@ -560,10 +560,10 @@ func TestApplyReflectionGuardsTheGlobalHalf(t *testing.T) {
 
 		fed := corpusRows(t, s, aID)
 
-		_, promoted, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject,
+		_, promoted, _, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject,
 			[]Memory{{Category: "fact", Content: "the relay host is alpha", Importance: 0.6, Tags: []string{}}},
 			[]Memory{{Category: "fact", Content: "always run the linter before pushing", Importance: 0.6, Tags: []string{}}},
-			"", true, fed)
+			"", true, fed, nil)
 		if err != nil {
 			t.Fatalf("ApplyReflection: %v", err)
 		}

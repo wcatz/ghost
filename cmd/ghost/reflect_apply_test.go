@@ -16,6 +16,7 @@ type fakeReflectionApplier struct {
 	calls                 int
 	projectMems           []memory.Memory
 	globalMems            []memory.Memory
+	protectedIDs          []string
 	promote               bool
 	consolidated          string
 	resultPreserved       []string
@@ -25,16 +26,18 @@ type fakeReflectionApplier struct {
 	resultGlobalDropped   memory.EmissionDrops
 	resultDeleted         int
 	resultAppliedCategory map[string]int
+	resultReplaceRan      bool
 	err                   error
 }
 
-func (f *fakeReflectionApplier) ApplyReflection(_ context.Context, _ string, projectMems, globalMems []memory.Memory, consolidatedSince string, promote bool, _ []memory.CorpusRow) (preserved []string, promoted int, keptMems []memory.Memory, projectDropped, globalDropped memory.EmissionDrops, deleted int, appliedByCategory map[string]int, err error) {
+func (f *fakeReflectionApplier) ApplyReflection(_ context.Context, _ string, projectMems, globalMems []memory.Memory, consolidatedSince string, promote bool, _ []memory.CorpusRow, protectedIDs []string) (preserved []string, promoted int, keptMems []memory.Memory, projectDropped, globalDropped memory.EmissionDrops, deleted int, appliedByCategory map[string]int, replaceRan bool, err error) {
 	f.calls++
 	f.projectMems = append([]memory.Memory(nil), projectMems...)
 	f.globalMems = append([]memory.Memory(nil), globalMems...)
+	f.protectedIDs = append([]string(nil), protectedIDs...)
 	f.promote = promote
 	f.consolidated = consolidatedSince
-	return f.resultPreserved, f.resultPromoted, f.resultKept, f.resultProjectDropped, f.resultGlobalDropped, f.resultDeleted, f.resultAppliedCategory, f.err
+	return f.resultPreserved, f.resultPromoted, f.resultKept, f.resultProjectDropped, f.resultGlobalDropped, f.resultDeleted, f.resultAppliedCategory, f.resultReplaceRan, f.err
 }
 
 func projectMemories(contents ...string) []reflection.ReflectMemory {
@@ -58,6 +61,30 @@ func TestApplyReflectionPropagatesStoreFailure(t *testing.T) {
 	f := &fakeReflectionApplier{err: want}
 	if _, err := applyReflection(context.Background(), f, "p1", projectMemories("x"), nil, "", true, nil, nil); !errors.Is(err, want) {
 		t.Fatalf("error = %v, want %v", err, want)
+	}
+}
+
+// TestApplyReflectionDropsCredentialProposal pins that a round whose every
+// proposal held a token-shaped value still reports the drop count: the
+// result's CredDropped feeds the refusal report, which reads it even though
+// applyReflection returns before calling the store.
+func TestApplyReflectionDropsCredentialProposal(t *testing.T) {
+	store := &fakeReflectionApplier{}
+	project := []reflection.ReflectMemory{{
+		Category:   "fact",
+		Content:    reflectCredential(),
+		Importance: 0.8,
+		Tags:       []string{},
+	}}
+	res, err := applyReflection(context.Background(), store, "p1", project, nil, "", false, nil, nil)
+	if err != nil {
+		t.Fatalf("applyReflection: %v", err)
+	}
+	if res.CredDropped != 1 {
+		t.Fatalf("CredDropped=%d want 1", res.CredDropped)
+	}
+	if store.calls != 0 {
+		t.Fatalf("store.ApplyReflection called %d times, want 0", store.calls)
 	}
 }
 
