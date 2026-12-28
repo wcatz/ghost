@@ -2,16 +2,16 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.wcatz/ghost",
   "title": "Ghost",
-  "description": "MCP memory server — pure Go, single binary, local SQLite, hybrid search, auto-consolidation.",
+  "description": "MCP memory server \u2014 pure Go, single binary, local SQLite, hybrid search, auto-consolidation.",
   "repository": {
     "url": "https://github.com/wcatz/ghost",
     "source": "github"
   },
-  "version": "0.59.1",
+  "version": "0.60.0",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/wcatz/ghost:0.59.1",
+      "identifier": "ghcr.io/wcatz/ghost:0.60.0",
       "transport": {
         "type": "stdio"
       }
