@@ -63,18 +63,19 @@ func reportInputAccounting(w io.Writer, run reflectRun) {
 
 	_, _ = fmt.Fprintf(w, "Refused because the merge folds more decision links than one source_ref can hold (%d):\n", overflowed)
 	for _, r := range acc.LinkOverflows {
-		line := fmt.Sprintf("  %s <- the merge folds %d decision links, whose joined source_ref would exceed the %d-byte bound; the sources are kept unchanged",
-			tokenList(r.IDs), r.Links, r.Bound)
+		kind := refusalKind(r.Kind)
+		line := fmt.Sprintf("  %s <- the %s folds %d decision links, whose joined source_ref would exceed the %d-byte bound; the sources are kept unchanged",
+			tokenList(r.IDs), kind, r.Links, r.Bound)
 		if len(r.Carriers) > 0 {
-			line += fmt.Sprintf(", and so is %s, which already carries the merge's text", tokenList(r.Carriers))
+			line += fmt.Sprintf(", and so is %s, which already carries the %s's text", tokenList(r.Carriers), kind)
 		}
 		_, _ = fmt.Fprintln(w, line)
 	}
 
 	_, _ = fmt.Fprintf(w, "Refused because the sources' scopes disagree (%d):\n", scopeRefused)
 	for _, r := range acc.ScopeRefusals {
-		_, _ = fmt.Fprintf(w, "  %s <- the merge is refused because its sources' scopes disagree (%s); the sources are kept unchanged\n",
-			tokenList(r.IDs), scopeList(r.Scopes))
+		_, _ = fmt.Fprintf(w, "  %s <- the %s is refused because its sources' scopes disagree (%s); the sources are kept unchanged\n",
+			tokenList(r.IDs), refusalKind(r.Kind), scopeList(r.Scopes))
 	}
 
 	_, _ = fmt.Fprintf(w, "Rewrites (%d):\n", len(acc.Rewrites))
@@ -111,6 +112,16 @@ func reportInputAccounting(w io.Writer, run reflectRun) {
 	}
 
 	_, _ = fmt.Fprintf(w, "Kept verbatim: %d    Passed through (not named): %d\n", len(acc.Kept), len(acc.Passed))
+}
+
+// refusalKind is the operation a refusal line names. A keep, rewrite or
+// pass-through is refused by the same rule as a merge once a superseded drop
+// hands it a row, and the line says which one the response asked for.
+func refusalKind(kind string) string {
+	if kind == "" {
+		return "merge"
+	}
+	return kind
 }
 
 func scopeList(scopes []map[string]string) string {

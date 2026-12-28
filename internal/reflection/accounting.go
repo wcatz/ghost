@@ -15,14 +15,20 @@ type AccountMerge struct {
 	Guarded     int
 }
 
-// AccountScopeRefusal describes one merge refused because source scopes disagree.
+// AccountScopeRefusal describes one emission refused because the scopes of the
+// rows it claims disagree. Kind is the operation it came from: merge, rewrite,
+// keep, pass-through, or output.
 type AccountScopeRefusal struct {
+	Kind   string
 	IDs    []string
 	Scopes []map[string]string
 }
 
-// AccountLinkOverflow describes one merge refused because its folded links do not fit.
+// AccountLinkOverflow describes one emission refused because the decision links
+// of the rows it claims do not fit one source_ref. Kind is as for
+// AccountScopeRefusal.
 type AccountLinkOverflow struct {
+	Kind     string
 	IDs      []string
 	Carriers []string
 	Links    int
@@ -191,46 +197,107 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 	for _, key := range order {
 		rows = append(rows, byID[key])
 	}
-	overflowLinks := make(map[int]int)
-	overflowClaims := make(map[int][]string)
-	scopeRefused := make(map[int]bool)
-	refusedText := make(map[string]int)
-	for i, m := range result.Merges {
-		if !present[m.Text] {
-			continue
-		}
-		named := make(map[string]bool, len(m.IDs))
-		for _, id := range m.IDs {
-			named[storedID(id)] = true
-		}
-		var refs, claims []string
-		for _, key := range order {
-			if row := byID[key]; memory.EmissionClaimsRow(named, m.Text, row.ID, row.Content) {
-				refs = append(refs, row.SourceRef)
-				claims = append(claims, key)
-			}
-		}
-		if links, over := memory.DecisionLinksOverflow(refs); over {
-			overflowLinks[i] = links
-			overflowClaims[i] = claims
-			refusedText[m.Text]++
-			continue
-		}
-		sources := make([]memory.SourceScope, 0, len(m.IDs))
-		for _, id := range m.IDs {
-			if src, ok := byID[memIDKey(id)]; ok {
-				sources = append(sources, memory.SourceScope{ID: src.ID, Scope: src.Scope})
-			}
-		}
-		if _, err := memory.FoldSourceScopes(sources); memory.IsScopeConflict(err) {
-			scopeRefused[i] = true
-			refusedText[m.Text]++
+	refused := make(map[string]bool)
+	for _, r := range result.Refusals {
+		for _, id := range r.IDs {
+			refused[memIDKey(id)] = true
 		}
 	}
+	mergeSource := make(map[string]bool)
+	for _, m := range result.Merges {
+		for _, id := range m.IDs {
+			mergeSource[memIDKey(id)] = true
+		}
+	}
+	kept := make(map[string]bool, len(result.Kept))
+	for _, id := range result.Kept {
+		kept[memIDKey(id)] = true
+	}
+
+	// Every surviving emission is checked the way the replace checks it, over
+	// the rows it claims: the row it restates, its merge or rewrite sources and
+	// every row a superseded drop hands to it (ReplacedIDs, the rule the apply's
+	// ReplacesIDs come from), plus any row already holding its text. The overflow
+	// is asked first, then the scopes, and a refused emission keeps every row it
+	// claims — so a keep carrying a superseded drop is refused exactly as a merge
+	// is, and its rows are listed under the refusal rather than as kept or dropped.
+	replaced := ReplacedIDs(&result)
+	type emissionRefusal struct {
+		overflow bool
+		line     int
+		claims   []string
+		twins    []string
+	}
+	var refusals []emissionRefusal
+	refusedEmission := make([]bool, len(result.Memories))
+	for i, m := range result.Memories {
+		claimKeys, twins, refs := emissionClaims(m, replaced, byID, order)
+		kind := emissionKind(m, kept)
+		if links, over := memory.DecisionLinksOverflow(refs); over {
+			refusedEmission[i] = true
+			refusals = append(refusals, emissionRefusal{overflow: true, line: len(acc.LinkOverflows), claims: claimKeys, twins: twins})
+			acc.LinkOverflows = append(acc.LinkOverflows, AccountLinkOverflow{Kind: kind, Links: links, Bound: memory.MaxSourceRefLen})
+			continue
+		}
+		sources := make([]memory.SourceScope, 0, len(claimKeys))
+		for _, key := range claimKeys {
+			sources = append(sources, memory.SourceScope{ID: byID[key].ID, Scope: byID[key].Scope})
+		}
+		if _, err := memory.FoldSourceScopes(sources); memory.IsScopeConflict(err) {
+			refusedEmission[i] = true
+			refusals = append(refusals, emissionRefusal{line: len(acc.ScopeRefusals), claims: claimKeys})
+			acc.ScopeRefusals = append(acc.ScopeRefusals, AccountScopeRefusal{Kind: kind})
+		}
+	}
+	// The rows a refusal names come first and the rows it keeps only because they
+	// already hold its text second, so a twin one refusal carries never takes a
+	// row another refusal names. A row a merge or the grounding check already
+	// accounts for stays on that line.
+	refusalOwned := make(map[string]bool)
+	for _, r := range refusals {
+		for _, key := range r.claims {
+			if refused[key] || refusalOwned[key] {
+				continue
+			}
+			refusalOwned[key] = true
+			if r.overflow {
+				acc.LinkOverflows[r.line].IDs = append(acc.LinkOverflows[r.line].IDs, byID[key].ID)
+				continue
+			}
+			line := &acc.ScopeRefusals[r.line]
+			line.IDs = append(line.IDs, byID[key].ID)
+			line.Scopes = append(line.Scopes, byID[key].Scope)
+		}
+	}
+	for _, r := range refusals {
+		for _, key := range r.twins {
+			if mergeSource[key] || refused[key] || refusalOwned[key] {
+				continue
+			}
+			refusalOwned[key] = true
+			acc.LinkOverflows[r.line].Carriers = append(acc.LinkOverflows[r.line].Carriers, byID[key].ID)
+		}
+	}
+	// A refusal whose every row another line already accounts for has no id of
+	// its own to list; its emission is still refused and still left out below.
+	overflows := acc.LinkOverflows[:0]
+	for _, line := range acc.LinkOverflows {
+		if len(line.IDs)+len(line.Carriers) > 0 {
+			overflows = append(overflows, line)
+		}
+	}
+	acc.LinkOverflows = overflows
+	scopes := acc.ScopeRefusals[:0]
+	for _, line := range acc.ScopeRefusals {
+		if len(line.IDs) > 0 {
+			scopes = append(scopes, line)
+		}
+	}
+	acc.ScopeRefusals = scopes
+
 	emitted := make([]emission, 0, len(result.Memories))
-	for _, m := range result.Memories {
-		if refusedText[m.Content] > 0 {
-			refusedText[m.Content]--
+	for i, m := range result.Memories {
+		if refusedEmission[i] {
 			continue
 		}
 		emitted = append(emitted, emission{content: m.Content, category: m.Category, restates: m.RestatesID})
@@ -254,38 +321,9 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 		}
 		rewriteOf[key] = AccountRewrite{ID: storedID(r.ID), Text: r.Text, In: present[r.Text], Guarded: flagged[key]}
 	}
-	refused := make(map[string]bool)
-	for _, r := range result.Refusals {
-		for _, id := range r.IDs {
-			refused[memIDKey(id)] = true
-		}
-	}
-	kept := make(map[string]bool, len(result.Kept))
-	for _, id := range result.Kept {
-		kept[memIDKey(id)] = true
-	}
 	mergeOf := make(map[string]int, len(result.Merges))
-	scopeOwned := make(map[string]bool)
-	overflowOwned := make(map[string]bool)
-	overflowLine := make(map[int]int)
-	for i, m := range result.Merges {
-		if links, ok := overflowLinks[i]; ok {
-			overflowLine[i] = len(acc.LinkOverflows)
-			acc.LinkOverflows = append(acc.LinkOverflows, AccountLinkOverflow{
-				IDs: storedIDs(m.IDs), Links: links, Bound: memory.MaxSourceRefLen,
-			})
-			for _, id := range m.IDs {
-				overflowOwned[memIDKey(id)] = true
-			}
-			continue
-		}
-		if scopeRefused[i] {
-			line := AccountScopeRefusal{IDs: storedIDs(m.IDs)}
-			for _, id := range m.IDs {
-				line.Scopes = append(line.Scopes, byID[memIDKey(id)].Scope)
-				scopeOwned[memIDKey(id)] = true
-			}
-			acc.ScopeRefusals = append(acc.ScopeRefusals, line)
+	for _, m := range result.Merges {
+		if refusedMerge(m, refusalOwned) {
 			continue
 		}
 		line := AccountMerge{IDs: storedIDs(m.IDs), Text: m.Text, In: present[m.Text]}
@@ -297,25 +335,6 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 		}
 		acc.Merges = append(acc.Merges, line)
 	}
-	mergeSource := make(map[string]bool)
-	for _, m := range result.Merges {
-		for _, id := range m.IDs {
-			mergeSource[memIDKey(id)] = true
-		}
-	}
-	for i := range result.Merges {
-		idx, ok := overflowLine[i]
-		if !ok {
-			continue
-		}
-		for _, key := range overflowClaims[i] {
-			if mergeSource[key] || refused[key] || overflowOwned[key] {
-				continue
-			}
-			overflowOwned[key] = true
-			acc.LinkOverflows[idx].Carriers = append(acc.LinkOverflows[idx].Carriers, byID[key].ID)
-		}
-	}
 
 	for _, key := range order {
 		if idx, ok := mergeOf[key]; ok {
@@ -324,7 +343,7 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 			}
 			continue
 		}
-		if overflowOwned[key] {
+		if refusalOwned[key] {
 			continue
 		}
 		if rw, ok := rewriteOf[key]; ok {
@@ -333,9 +352,6 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 		}
 		if d, ok := dropOf[key]; ok {
 			acc.Drops = append(acc.Drops, d)
-			continue
-		}
-		if scopeOwned[key] {
 			continue
 		}
 		if refused[key] {
@@ -357,4 +373,67 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 		acc.Deleted = append(acc.Deleted, AccountDeleted{ID: row.ID, Reason: reason})
 	}
 	return acc
+}
+
+// emissionClaims is the replace's view of one emission's sources: the input rows
+// it names (claimedSourceIDs — the row it restates and its ReplacesIDs), the
+// input rows it does not name that already hold its text, and the source_refs of
+// both, which is the set decisionLinksOverflowTx reads. The scope fold reads the
+// named rows only, as inheritedScope does.
+func emissionClaims(m ReflectMemory, replaced map[ReplacedKey][]string, byID map[string]memory.Memory, order []string) (named, twins, refs []string) {
+	// The apply clamps each emission before it looks the text up, and the keys
+	// are clamped, so the dry run looks up the clamped text too.
+	lookup := m
+	lookup.Content, _ = memory.ClampContent(m.Content)
+	ids := ProposalReplaces(lookup, replaced)
+	if m.RestatesID != "" {
+		ids = append([]string{m.RestatesID}, ids...)
+	}
+	isNamed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		key := memIDKey(id)
+		if _, ok := byID[key]; !ok || isNamed[key] {
+			continue
+		}
+		isNamed[key] = true
+		named = append(named, key)
+	}
+	for _, key := range order {
+		row := byID[key]
+		if !memory.EmissionClaimsRow(isNamed, m.Content, key, row.Content) {
+			continue
+		}
+		refs = append(refs, row.SourceRef)
+		if !isNamed[key] {
+			twins = append(twins, key)
+		}
+	}
+	return named, twins, refs
+}
+
+// emissionKind names the operation a refused emission came from, for its line.
+func emissionKind(m ReflectMemory, kept map[string]bool) string {
+	switch {
+	case len(m.SourceIDs) > 1:
+		return "merge"
+	case len(m.SourceIDs) == 1:
+		return "rewrite"
+	case m.RestatesID != "" && kept[memIDKey(m.RestatesID)]:
+		return "keep"
+	case m.RestatesID != "":
+		return "pass-through"
+	default:
+		return "output"
+	}
+}
+
+// refusedMerge reports whether a refusal line already owns the merge's sources:
+// the merge's own emission was refused, so it is listed there and not here.
+func refusedMerge(m Merge, refusalOwned map[string]bool) bool {
+	for _, id := range m.IDs {
+		if refusalOwned[memIDKey(id)] {
+			return true
+		}
+	}
+	return false
 }
