@@ -238,8 +238,9 @@ func TestMemoriesAsOfReportsAMemoryWhoseFirstVersionIsAfterT(t *testing.T) {
 			if _, err := s.SetResolved(context.Background(), []string{id}); err != nil {
 				t.Fatalf("SetResolved: %v", err)
 			}
-			if _, err := s.ClearResolved(context.Background(), testProject, []string{id}); err != nil {
-				t.Fatalf("ClearResolved: %v", err)
+			cleared, err := s.ClearResolved(context.Background(), testProject, []string{id})
+			if err != nil || len(cleared) != 1 {
+				t.Fatalf("ClearResolved: %v (%d rows)", err, len(cleared))
 			}
 		}},
 		{name: "delete", first: func(t *testing.T, s *Store, id string) {

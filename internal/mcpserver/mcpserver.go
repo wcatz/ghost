@@ -1618,7 +1618,7 @@ func (s *Server) registerTools() {
 	type contextArgs struct {
 		ProjectID string `json:"project_id" jsonschema:"Project name (e.g. 'ghost', 'platform-ops')"`
 		Limit     int    `json:"limit,omitempty" jsonschema:"Max memories to return (default 20)"`
-		AsOf      string `json:"as_of,omitempty" jsonschema:"Show the project as it stood at this instant, RFC 3339 (e.g. '2026-09-20T09:00:00Z'): the wording each memory held then, including memories deleted since, and without memories that did not exist yet. Omit it for the present. Learned context, tasks and decisions are not historical — they are omitted rather than shown as they are now. A project name Ghost has never been registered is refused for as_of rather than read from the present, and the answer names the instant."`
+		AsOf      string `json:"as_of,omitempty" jsonschema:"Show the project as it stood at this instant, RFC 3339 (e.g. '2026-09-20T09:00:00Z'): the wording each memory held then, including memories deleted since, and without memories that did not exist yet. Omit it for the present. Learned context, tasks and decisions are not historical — they are omitted rather than shown as they are now. For a project name Ghost has never registered, the cross-project memories are read as they stood at that instant and the answer reports the project not registered, naming the instant."`
 	}
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -1678,22 +1678,27 @@ func (s *Server) registerTools() {
 			}
 		}
 
-		if args.ProjectID == "" {
-			if asOf != nil {
-				return &mcp.CallToolResult{
-					Content: []mcp.Content{&mcp.TextContent{Text: projectNotRegisteredAsOf(asked, *asOf)}},
-				}, nil, nil
-			}
-			rows, globalLine, err := s.projectContextGlobalRows(ctx, args.Limit, nil, nil, "")
+		if args.ProjectID == "" && asOf == nil {
+			rows, globalLine, globalRead, err := s.projectContextGlobalRows(ctx, args.Limit)
 			if err != nil {
 				return nil, nil, fmt.Errorf("get global memories: %w", err)
 			}
 			var text string
-			if parts := responseSection(0, globalSectionHeading, itemLines(rows), itemPins(rows), globalLine); len(parts) > 0 {
+			var cutIDs map[string]bool
+			parts := responseItemSection(0, globalSectionHeading, rows, globalLine)
+			if len(parts) > 0 {
+				if len(rows) > 0 {
+					parts = append([]responsePart{{text: dataDelimiterNote + "\n\n"}}, parts...)
+				}
 				parts = append(parts, responsePart{text: "\n" + projectNotRegistered(recallProjectPrefaceName(asked))})
-				text, _ = capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
+				var cutSet []bool
+				text, _, cutSet = capResponsePartsTracked(parts, s.searchResponseCap(), projectContextCutAdvice)
+				cutIDs = cutResponseItemIDs(parts, cutSet)
 			} else {
 				text = projectNotRegistered(recallProjectPrefaceName(asked))
+			}
+			if globalRead.Trace != nil {
+				assemble.RecordResult(ctx, projectContextRecordRequest(s, memory.GlobalProjectID), narrowProjectContextResult(globalRead, cutIDs))
 			}
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{&mcp.TextContent{Text: text}},
@@ -1701,7 +1706,12 @@ func (s *Server) registerTools() {
 		}
 
 		if asOf != nil {
-			set, err := historyReader.MemoriesAsOf(ctx, args.ProjectID, *asOf)
+			unknownProject := args.ProjectID == ""
+			readID := args.ProjectID
+			if unknownProject {
+				readID = memory.GlobalProjectID
+			}
+			set, err := historyReader.MemoriesAsOf(ctx, readID, *asOf)
 			if err != nil {
 				return nil, nil, fmt.Errorf("read memories as of %s: %w", asOf.Format(time.RFC3339), err)
 			}
@@ -1716,33 +1726,88 @@ func (s *Server) registerTools() {
 				}
 				live = live[:args.Limit]
 			}
-			var parts []responsePart
-			parts = append(parts, responsePart{text: memory.AsOfSourceNote(*asOf)})
+			buildParts := func(rows []memory.AsOfRow) []responsePart {
+				out := []responsePart{{text: memory.AsOfSourceNote(*asOf)}}
+				if len(rows) > 0 {
+					out = append(out, responsePart{text: "\n\n" + dataDelimiterNote})
+					own, globals := splitAsOfRowsByProject(rows)
+					supersededBy := asOfSupersededBy(rows)
+					out = append(out, responseSection(responsePartsLen(out), memorySectionHeading, asOfMemoryLinesFromRows(own, asOf, supersededBy), nil, "")...)
+					out = append(out, responseSection(responsePartsLen(out), globalSectionHeading, asOfMemoryLinesFromRows(globals, asOf, supersededBy), nil, "")...)
+				}
+				if note := set.UnknownNote(); note != "" {
+					out = append(out, responsePart{text: "\n" + note + "\n"})
+				}
+				if len(inScope) > 0 {
+					out = append(out, responsePart{text: "\n(" + memory.AsOfValidityNote(*asOf, withheldAtT) + ")\n"})
+				}
+				out = append(out, responsePart{text: "\n(" + memory.AsOfUnversionedNote() + ")\n"})
+				if unknownProject {
+					out = append(out, responsePart{text: "\n" + projectNotRegisteredAsOf(asked, *asOf)})
+				}
+				return out
+			}
 			var rendered []memory.AsOfRow
 			if len(live) > 0 {
 				own, globals := splitAsOfRowsByProject(live)
-				parts = append(parts, responseSection(responsePartsLen(parts), memorySectionHeading, memoryLines(asOfRowMemories(own), asOf), nil, "")...)
-				parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, memoryLines(asOfRowMemories(globals), asOf), nil, "")...)
 				rendered = append(append(rendered, own...), globals...)
 			}
-			if note := set.UnknownNote(); note != "" {
-				parts = append(parts, responsePart{text: "\n" + note + "\n"})
+			budget := s.searchResponseCap()
+			cappedAsOf := func(kept []memory.AsOfRow, alreadyCut int) (int, string) {
+				parts := buildParts(kept)
+				for i := 0; i < alreadyCut; i++ {
+					parts = append(parts, responsePart{text: "", cuttable: true})
+				}
+				_, cut, _, notice := capResponsePartsWithNotice(parts, budget, projectContextCutAdvice)
+				return cut, notice
 			}
-			if len(inScope) > 0 {
-				parts = append(parts, responsePart{text: "\n(" + memory.AsOfValidityNote(*asOf, withheldAtT) + ")\n"})
-			}
-			parts = append(parts, responsePart{text: "\n(" + memory.AsOfUnversionedNote() + ")\n"})
-			text, cut := capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
+
+			parts := buildParts(rendered)
+			text, cut, _, _ := capResponsePartsWithNotice(parts, budget, projectContextCutAdvice)
 			if cut > 0 {
+				// The first pass measures markers for rows that may be cut; shrink the
+				// cut to the smallest count that fits once off-page markers are gone.
+				for cut > 1 {
+					kept := rendered[:len(rendered)-(cut-1)]
+					tryCut, _ := cappedAsOf(kept, cut-1)
+					if tryCut > cut-1 {
+						break
+					}
+					cut--
+				}
+				kept := rendered[:len(rendered)-cut]
+				_, notice2 := cappedAsOf(kept, cut)
+				if notice2 == "" {
+					notice2 = responseCapNoticeFor(cut, budget, projectContextCutAdvice, false)
+				}
 				cutRows := rendered[len(rendered)-cut:]
-				rendered = rendered[:len(rendered)-cut]
+				rendered = kept
+				totalCut := cut
 				for _, r := range cutRows {
 					decisions = append(decisions, assemble.Decision{
 						ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
 					})
 				}
+				text = joinResponseParts(buildParts(rendered)) + notice2
+				for budget > 0 && len(text) > budget && len(rendered) > 1 {
+					more := rendered[len(rendered)-1]
+					rendered = rendered[:len(rendered)-1]
+					totalCut++
+					decisions = append(decisions, assemble.Decision{
+						ID: more.ID, ProjectID: more.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
+					})
+					_, notice2 = cappedAsOf(rendered, totalCut)
+					if notice2 == "" {
+						notice2 = responseCapNoticeFor(totalCut, budget, projectContextCutAdvice, false)
+					}
+					text = joinResponseParts(buildParts(rendered)) + notice2
+				}
 			}
-			s.recordAsOfProjectContext(ctx, args.ProjectID, *asOf, len(inScope), rendered, decisions)
+			recordID := args.ProjectID
+			if unknownProject {
+				recordID = memory.GlobalProjectID
+			}
+			s.recordAsOfProjectContext(ctx, recordID, *asOf, len(inScope), rendered, decisions)
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{&mcp.TextContent{Text: text}},
 			}, nil, nil
@@ -2699,7 +2764,7 @@ func (s *Server) registerTools() {
 			fmt.Fprintf(&sb, "\n**Pinned rows with open contradictions:** %d — unpin or update the pinned row\n", total)
 			for _, r := range pinned {
 				fmt.Fprintf(&sb, "- **%s** (%s): %s\n  contradicted by **%s**: %s\n",
-					memory.RefusalArg("memory_id", r.ID), shortID(r.ProjectID), assemble.PreviewLine(r.Content, 80),
+					memory.RefusalArg("memory_id", r.ID), healthProjectID(r.ProjectID), assemble.PreviewLine(r.Content, 80),
 					memory.RefusalArg("memory_id", r.ContradictedBy), assemble.PreviewLine(r.ContradictedByContent, 80))
 				if r.AlsoContradictedBy > 0 {
 					fmt.Fprintf(&sb, "  (+%d more contradicting rows)\n", r.AlsoContradictedBy)
@@ -2750,7 +2815,7 @@ func (s *Server) registerTools() {
 					cutStr = "none listed"
 				}
 				fmt.Fprintf(&sb, "- **%s** (%s): %d pinned (cap %d) — lowest-ranked by importance, most at risk of being cut: %s\n",
-					assemble.Label(ov.ProjectID), shortID(ov.ProjectID), ov.Count, ov.Cap, cutStr)
+					healthProjectLabel(ov.ProjectID), healthProjectID(ov.ProjectID), ov.Count, ov.Cap, cutStr)
 			}
 			if more := totalOverflow - len(overflows); more > 0 {
 				fmt.Fprintf(&sb, "  ... and %d more\n", more)
@@ -2825,7 +2890,7 @@ func (s *Server) registerTools() {
 			}
 		}
 		if len(overBound) > 0 {
-			fmt.Fprintf(&sb, "**Reflect:** %d project(s) above the %d consolidatable-memory limit for a single consolidation and skipped by unattended reflect — to consolidate, bring to at most %d: `ghost resolve <project> --apply` or `ghost prune --project <project> --apply` (pinned, manual and persistent memories do not count). Then run `ghost reflect <project> --apply`.\n",
+			fmt.Fprintf(&sb, "**Reflect:** %d project(s) above the %d consolidatable-memory limit for a single consolidation and not consolidated automatically — to consolidate, bring to at most %d: `ghost resolve <project> --apply` or `ghost prune --project <project> --apply` (pinned, manual and persistent memories do not count). Then run `ghost reflect <project> --apply`.\n",
 				len(overBound), reflection.MaxConsolidationInput, reflection.MaxConsolidationInput)
 			for _, o := range overBound {
 				fmt.Fprintf(&sb, "  - %s (%s): %d consolidatable memories\n", healthProjectLabel(o.name), healthProjectID(o.id), o.count)
@@ -3246,13 +3311,16 @@ func (s *Server) registerResources() {
 			return nil, fmt.Errorf("get global memories: %w", err)
 		}
 		text := "No global memories saved yet. Use ghost_save_global to add cross-project knowledge."
+		var cutIDs map[string]bool
 		if len(res.Items) > 0 {
 			pinnedLine := ""
 			if res.Trace != nil {
 				pinnedLine = projectContextPinnedLine(res.Trace.PinnedCut[memory.GlobalProjectID], "global ", len(res.Items))
 			}
-			parts := responseSection(0, "## Ghost Global Memories", itemLines(res.Items), itemPins(res.Items), pinnedLine)
-			text, _ = capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
+			parts := responseItemSection(0, "## Ghost Global Memories", res.Items, pinnedLine)
+			var cutSet []bool
+			text, _, cutSet = capResponsePartsTracked(parts, s.searchResponseCap(), projectContextCutAdvice)
+			cutIDs = cutResponseItemIDs(parts, cutSet)
 		} else if note := projectContextEmptyNote(res); note != "" {
 			text = note
 		} else {
@@ -3263,6 +3331,9 @@ func (s *Server) registerResources() {
 			if n > 0 {
 				text = crossProjectEmptyText
 			}
+		}
+		if res.Trace != nil {
+			assemble.RecordResult(ctx, projectContextRecordRequest(s, memory.GlobalProjectID), narrowProjectContextResult(res, cutIDs))
 		}
 		return &mcp.ReadResourceResult{
 			Contents: []*mcp.ResourceContents{{
@@ -3465,19 +3536,23 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 	askedName := asked
 	var parts []responsePart
 
-	var memories assemble.Result
+	var memories, globalRead assemble.Result
 	var own, globals []assemble.Item
 	var foldedOwn, globalLine string
 	if projectID != "" {
 		var err error
-		memories, err = s.projectContextMemories(ctx, projectID, projectContextMemoriesCap)
+		if projectID == memory.GlobalProjectID {
+			memories, err = s.projectContextMemories(ctx, projectID, projectContextMemoriesCap)
+		} else {
+			memories, err = s.projectContextResourceMemories(ctx, projectID, projectContextMemoriesCap)
+		}
 		if err != nil {
 			return "", fmt.Errorf("get memories for %s: %w", memory.RefusalArg("project_id", projectID), err)
 		}
 		own, globals = projectContextSplit(memories.Items)
 		var ownLine string
 		ownLine, foldedOwn, globalLine = projectContextPinnedLines(memories, projectID, own, globals)
-		parts = append(parts, responseSection(responsePartsLen(parts), memorySectionHeading, itemLines(own), itemPins(own), ownLine)...)
+		parts = append(parts, responseItemSection(responsePartsLen(parts), memorySectionHeading, own, ownLine)...)
 	}
 
 	if projectID != "" {
@@ -3519,19 +3594,18 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 		}
 	}
 
-	if projectID == memory.GlobalProjectID {
-		parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, itemLines(globals), itemPins(globals), foldedOwn+globalLine)...)
-	} else {
-		limit := projectContextGlobalsCap
-		if projectID == "" {
-			limit = projectContextMemoriesCap
-		}
-		rows, line, err := s.projectContextGlobalRows(ctx, limit, memories.Items, globals, globalLine)
+	switch projectID {
+	case memory.GlobalProjectID:
+		parts = append(parts, responseItemSection(responsePartsLen(parts), globalSectionHeading, globals, foldedOwn+globalLine)...)
+	case "":
+		rows, line, res, err := s.projectContextGlobalRows(ctx, projectContextMemoriesCap)
 		if err != nil {
 			return "", fmt.Errorf("get global memories: %w", err)
 		}
-		sectionNotes := foldedOwn + line
-		parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, itemLines(rows), itemPins(rows), sectionNotes)...)
+		globalRead = res
+		parts = append(parts, responseItemSection(responsePartsLen(parts), globalSectionHeading, rows, line)...)
+	default:
+		parts = append(parts, responseItemSection(responsePartsLen(parts), globalSectionHeading, globals, foldedOwn+globalLine)...)
 	}
 
 	ownNoted := false
@@ -3569,20 +3643,41 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 			parts = append(parts, responsePart{text: "\n\n" + note})
 		}
 	}
-	text, _ := capResponseParts(parts, budget, projectContextCutAdvice)
+	text, _, cutIDs := s.capProjectContextParts(ctx, projectID, memories, parts, budget)
+	if memories.Trace != nil {
+		if projectID != "" && projectID != memory.GlobalProjectID {
+			assemble.RecordResult(ctx, projectContextRecordRequest(s, projectID),
+				narrowProjectContextResult(projectContextBucketResult(memories, projectID), cutIDs))
+			assemble.RecordResult(ctx, projectContextRecordRequest(s, memory.GlobalProjectID),
+				narrowProjectContextResult(projectContextBucketResult(memories, memory.GlobalProjectID), cutIDs))
+		} else {
+			assemble.RecordResult(ctx, projectContextRecordRequest(s, projectID), narrowProjectContextResult(memories, cutIDs))
+		}
+	}
+	if globalRead.Trace != nil {
+		assemble.RecordResult(ctx, projectContextRecordRequest(s, memory.GlobalProjectID), narrowProjectContextResult(globalRead, cutIDs))
+	}
 	return text, nil
 }
 
 func (s *Server) projectContextMemories(ctx context.Context, projectID string, limit int) (assemble.Result, error) {
-	return assembleProjectContext(ctx, s, assemble.Request{
+	return assembleProjectContextTo(ctx, s, assemble.Request{
 		ProjectID: projectID,
 		Query:     "",
-		Budget:    projectContextBudget(projectID, limit),
+		Budget:    projectContextOwnBudget(projectID, limit),
+	})
+}
+
+func (s *Server) projectContextResourceMemories(ctx context.Context, projectID string, limit int) (assemble.Result, error) {
+	return assembleProjectContextTo(ctx, s, assemble.Request{
+		ProjectID: projectID,
+		Query:     "",
+		Budget:    projectContextResourceBudget(projectID, limit),
 	})
 }
 
 func (s *Server) projectContextGlobals(ctx context.Context, limit int) (assemble.Result, error) {
-	return assembleProjectContext(ctx, s, assemble.Request{
+	return assembleProjectContextTo(ctx, s, assemble.Request{
 		ProjectID: memory.GlobalProjectID,
 		Query:     "",
 		Budget:    projectContextGlobalBudget(limit),
@@ -3666,14 +3761,44 @@ func formatMemoriesInternal(memories []memory.Memory, asOf *time.Time) string {
 }
 
 func memoryLines(memories []memory.Memory, asOf *time.Time) []string {
-	return renderMemoryLines(memories, asOf, false)
+	return renderMemoryLines(memories, asOf, false, nil)
 }
 
 func searchAllLines(memories []memory.Memory) []string {
-	return renderMemoryLines(memories, nil, true)
+	return renderMemoryLines(memories, nil, true, nil)
 }
 
-func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bool) []string {
+func asOfSupersededBy(rows []memory.AsOfRow) map[string]string {
+	items := make([]assemble.Item, 0, len(rows))
+	for _, r := range rows {
+		it := assemble.Item{ID: r.ID}
+		if r.SupersededBy != "" {
+			it.SupersededBy = []string{r.SupersededBy}
+		}
+		items = append(items, it)
+	}
+	assemble.KeepSupersedersOnPage(items)
+	out := make(map[string]string, len(rows))
+	for i, it := range items {
+		if len(it.SupersededBy) > 0 {
+			out[rows[i].ID] = it.SupersededBy[0]
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func asOfMemoryLinesFromRows(rows []memory.AsOfRow, asOf *time.Time, supersededBy map[string]string) []string {
+	memories := make([]memory.Memory, 0, len(rows))
+	for _, r := range rows {
+		memories = append(memories, r.Memory)
+	}
+	return renderMemoryLines(memories, asOf, false, supersededBy)
+}
+
+func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bool, supersededBy map[string]string) []string {
 	lines := make([]string, 0, len(memories))
 	now := time.Now().UTC()
 	for _, m := range memories {
@@ -3686,6 +3811,12 @@ func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bo
 		if m.ResolvedAt != nil {
 			resolved = " [resolved]"
 		}
+		var superseders []string
+		if sb := supersededBy[m.ID]; sb != "" {
+			superseders = []string{sb}
+		}
+		supersededMarker, supersededLabel := assemble.SupersededFields(superseders)
+		resolved += supersededMarker
 		var verdict string
 		if asOf == nil {
 			verdict = assemble.ValidityStateOf(m.ValidFrom, m.ValidUntil, m.VerifiedAt, now)
@@ -3701,11 +3832,11 @@ func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bo
 		if withProject {
 			project = assemble.ProjectLabel(m.ProjectID)
 		}
-		lines = append(lines, fmt.Sprintf("- [%s] `%s` (%.1f%s%s%s%s%s%s%s%s%s%s) %s\n", m.Category, assemble.Token(m.ID), m.Importance, project, pin, tags, resolved,
+		lines = append(lines, fmt.Sprintf("- [%s] `%s` (%.1f%s%s%s%s%s%s%s%s%s%s%s) %s\n", assemble.Token(m.Category), assemble.Token(m.ID), m.Importance, project, pin, tags, resolved,
 			assemble.ScopeLabel(m.Scope),
 			validity,
 			assemble.ConfidenceLabel(m.Confidence), assemble.AgentLabel(m.Agent), assemble.SourceRefLabel(m.SourceRef),
-			sourceLabelForMemory(m), assemble.Data(m.Content)))
+			sourceLabelForMemory(m), supersededLabel, assemble.Data(m.Content)))
 	}
 	return lines
 }

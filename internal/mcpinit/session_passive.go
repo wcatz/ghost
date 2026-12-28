@@ -43,10 +43,12 @@ type sessionFrame struct {
 	decisions        [][4]string
 	interactionCount int
 	covered          func(memory.Candidate) bool
-	// budgetReserve is the byte length of the handoff a compact session-start
-	// puts ahead of this block. The block is fitted to the same cap minus the
-	// handoff, so the two together still fit the host's output limit.
+	// budgetReserve is the byte length of the handoff and separator a compact
+	// session-start puts ahead of this block. The block is fitted to the same
+	// cap minus that prefix. The handoff keeps its share: fitFraming first
+	// shrinks fixed text that would not fit beside it, recording that in cut.
 	budgetReserve int
+	cut           framingCut
 }
 
 func sessionGlobalReserve() map[string]int {
@@ -62,7 +64,7 @@ func sessionGlobalPinnedReserve() map[string]int {
 // The rest of each cap stays open to facts, which keeps the block bounded.
 const (
 	sessionRuleReserve = sessionMemoriesCap * 2 / 3
-	globalsRuleReserve = globalsCap * 3 / 4
+	globalsRuleReserve = memory.SessionGlobalRuleReserve
 )
 
 func sessionRuleBehaviorCategories() []string {
@@ -119,13 +121,12 @@ func sessionPassiveBudget(cfg *config.Config, projectID string) assemble.Budget 
 			Order:     memory.OrderDecay, TwoPass: floor > 0,
 			BehaviorFloor: floor, BehaviorCategories: sessionRuleBehaviorCategories(),
 			CategoryWeights: inj.CategoryWeights, CategoryCaps: sessionCategoryCaps(inj.CategoryCaps),
-			DemotionThreshold:     cfg.Linking.DemotionThreshold,
-			DemoteOnlyWhenOverCap: true,
+			DemotionThreshold: cfg.Linking.DemotionThreshold,
 		})
 	}
 	slices = append(slices, assemble.Slice{
 		Bucket: memory.GlobalProjectID, MaxItems: globalsCap,
-		OverFetch: globalsCap * 2,
+		OverFetch: memory.SessionGlobalOverFetch,
 		Order:     memory.OrderPinnedImportanceUpdated, TwoPass: true,
 		BehaviorFloor: globalsRuleReserve, BehaviorCategories: sessionRuleBehaviorCategories(),
 		DemotionThreshold: globalsDemotionThreshold,
@@ -143,6 +144,7 @@ type sessionTally struct {
 	globals      assemble.BucketTally
 	emptyNote    string
 	asOfWithheld int
+	cut          framingCut
 }
 
 func sessionRowsFrom(items []assemble.Item) (memories, globals []sessionMemory) {
@@ -261,6 +263,7 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	tallyFor := func(trace *assemble.Trace, nProject, nGlobals int) sessionTally {
 		t := sessionTally{
 			globals: assemble.CountsFor(trace, memory.GlobalProjectID, nGlobals),
+			cut:     frame.cut,
 		}
 		if projectID != "" && projectID != memory.GlobalProjectID {
 			t.project = assemble.CountsFor(trace, projectID, nProject)
@@ -299,7 +302,7 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	})
 	if err != nil {
 		slog.Warn("ghost: session-start assembly failed, so the block has no memory rows", "error", err)
-		return nil, nil, sessionTally{}
+		return nil, nil, sessionTally{cut: frame.cut}
 	}
 	memories, globals = sessionRowsFrom(res.Items)
 	tally = tallyFor(res.Trace, len(memories), len(globals))

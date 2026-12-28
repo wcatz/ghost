@@ -505,9 +505,9 @@ func TestCompactHistoryLeavesAStampWithNoRecordedStampWrite(t *testing.T) {
 	// unresolved by the current one.
 	dropAllHistory(t, s, id)
 	setResolvedAt(t, s, id, "2025-12-01 09:00:00")
-	n, err := s.ClearResolved(ctx, testProject, []string{id})
-	if err != nil || n != 1 {
-		t.Fatalf("ClearResolved: %d rows (err %v), want 1 — the fixture needs a real unresolve", n, err)
+	cleared, err := s.ClearResolved(ctx, testProject, []string{id})
+	if err != nil || len(cleared) != 1 {
+		t.Fatalf("ClearResolved: %d rows (err %v), want 1 — the fixture needs a real unresolve", len(cleared), err)
 	}
 	stampHistoryRow(t, s, id, phaseUnresolve, anchorChangeAt)
 	appendVerbatimVersion(t, s, id)

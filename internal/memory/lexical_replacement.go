@@ -313,8 +313,22 @@ func replacementRemovalVetoes(ctx context.Context, db Queryer, pairs []demotionP
 }
 
 func exemptReplacementPairs(ctx context.Context, db Queryer, pairs []demotionPairs, rows []Memory, now time.Time) ([]demotionPairs, error) {
-	if len(pairs) == 0 {
+	subset := replacementParties(pairs, rows)
+	if len(subset) < 2 {
 		return pairs, nil
+	}
+	repl, err := replacementPairsWithin(ctx, db, subset, now)
+	if err != nil {
+		return pairs, err
+	}
+	return withoutReplacementPairs(pairs, repl), nil
+}
+
+// replacementParties is the rows of the pairs whose two ends share a project,
+// the only ones a lexical replacement can name.
+func replacementParties(pairs []demotionPairs, rows []Memory) []Memory {
+	if len(pairs) == 0 {
+		return nil
 	}
 	project := make(map[string]string, len(rows))
 	for _, m := range rows {
@@ -330,7 +344,7 @@ func exemptReplacementPairs(ctx context.Context, db Queryer, pairs []demotionPai
 		party[pr.loser], party[pr.winner] = true, true
 	}
 	if len(party) < 2 {
-		return pairs, nil
+		return nil
 	}
 	subset := make([]Memory, 0, len(party))
 	for _, m := range rows {
@@ -339,9 +353,5 @@ func exemptReplacementPairs(ctx context.Context, db Queryer, pairs []demotionPai
 			delete(party, m.ID)
 		}
 	}
-	repl, err := replacementPairsWithin(ctx, db, subset, now)
-	if err != nil {
-		return pairs, err
-	}
-	return withoutReplacementPairs(pairs, repl), nil
+	return subset
 }

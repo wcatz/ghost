@@ -5,17 +5,145 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wcatz/ghost/internal/memory"
 	"github.com/wcatz/ghost/internal/reflection"
 )
 
+// TestHealthNearDuplicatesAlwaysListsGlobalUnderCap: _global has no
+// unattended consolidation path, so its pair line is never one the
+// per-project detail cap omits, even when ten other projects fill the list.
+// The cap still holds the detail list at maxHealthNearDuplicateProjects.
+func TestHealthNearDuplicatesAlwaysListsGlobalUnderCap(t *testing.T) {
+	store, _ := testStoreWithPath(t)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	srv := New(store, logger, "test")
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		t.Fatalf("EnsureProject _global: %v", err)
+	}
+	other := maxHealthNearDuplicateProjects + 1
+	for i := 0; i < other; i++ {
+		p := fmt.Sprintf("proj%02d", i)
+		if err := store.EnsureProject(ctx, p, filepath.Join(t.TempDir(), p), fmt.Sprintf("a%02d", i)); err != nil {
+			t.Fatalf("EnsureProject %s: %v", p, err)
+		}
+		for _, content := range []string{
+			fmt.Sprintf("project%02d alpha beta gamma delta epsilon", i),
+			fmt.Sprintf("project%02d alpha beta gamma delta zeta", i),
+		} {
+			if _, err := store.Create(ctx, p, memory.Memory{
+				Category: "fact", Content: content, Importance: 0.5, Source: "mcp",
+			}); err != nil {
+				t.Fatalf("Create in %s: %v", p, err)
+			}
+		}
+	}
+	var globalIDs []string
+	for _, content := range []string{
+		"global alpha beta gamma delta epsilon",
+		"global alpha beta gamma delta zeta",
+	} {
+		id, err := store.Create(ctx, memory.GlobalProjectID, memory.Memory{
+			Category: "fact", Content: content, Importance: 0.5, Source: "mcp",
+		})
+		if err != nil {
+			t.Fatalf("Create in _global: %v", err)
+		}
+		globalIDs = append(globalIDs, id)
+	}
+
+	out := ghostHealthText(t, srv)
+	if !strings.Contains(out, fmt.Sprintf("**Near duplicates:** %d live near-duplicate pair(s) across %d project(s)",
+		other+1, other+1)) {
+		t.Fatalf("ghost_health near-duplicate header wrong:\n%s", out)
+	}
+	_, near, ok := strings.Cut(out, "**Near duplicates:**")
+	if !ok {
+		t.Fatalf("ghost_health missing Near duplicates section:\n%s", out)
+	}
+	var globalLine string
+	details := 0
+	for _, line := range strings.Split(near, "\n")[1:] {
+		if !strings.HasPrefix(line, "  ") {
+			break
+		}
+		if !strings.HasPrefix(line, "  - ") {
+			continue
+		}
+		details++
+		if strings.Contains(line, "global (_global):") {
+			globalLine = line
+		}
+	}
+	if globalLine == "" {
+		t.Fatalf("ghost_health near-duplicate block omitted _global:\n%s", out)
+	}
+	for _, id := range globalIDs {
+		if !strings.Contains(globalLine, id) {
+			t.Errorf("_global near-duplicate line missing pair id %s:\n%s", id, globalLine)
+		}
+	}
+	if details != maxHealthNearDuplicateProjects {
+		t.Errorf("near-duplicate detail lines = %d, want cap %d:\n%s", details, maxHealthNearDuplicateProjects, out)
+	}
+	wantMore := fmt.Sprintf("... and %d more project(s) with pairs", other+1-maxHealthNearDuplicateProjects)
+	if !strings.Contains(near, wantMore) {
+		t.Errorf("near-duplicate block missing %q:\n%s", wantMore, out)
+	}
+}
+
 // TestHealthReportsGlobal seeds a sandbox store with _global near-duplicate
 // reflection rows and asserts ghost_health renders the _global section with the
 // right counts and the consolidate-global pointer. It also asserts the pointer
 // is absent when _global has nothing to consolidate.
+func TestHealthOverBoundGlobalNearDuplicateWording(t *testing.T) {
+	srv, store, db, _ := diagnosticServer(t)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		t.Fatalf("EnsureProject _global: %v", err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	insert := func(content string, offset int) {
+		t.Helper()
+		stamp := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(offset) * time.Second).Format("2006-01-02 15:04:05")
+		if _, err := tx.Exec(`INSERT INTO memories (project_id, category, content, source, importance, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
+			memory.GlobalProjectID, "fact", content, "mcp", 0.6, stamp, stamp); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	insert("global alpha beta gamma delta epsilon", 0)
+	insert("global alpha beta gamma delta zeta", 1)
+	for i := 2; i < reflection.MaxConsolidationInput+1; i++ {
+		insert(fmt.Sprintf("ordinary row %05d unique content", i), i)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	out := ghostHealthText(t, srv)
+	if strings.Contains(out, "skipped by unattended reflect") {
+		t.Errorf("over-bound line misstates _global as skipped by unattended reflect:\n%s", out)
+	}
+	if !strings.Contains(out, "Near duplicates:") || !strings.Contains(out, "_global") {
+		t.Fatalf("missing near-duplicate/_global reporting:\n%s", out)
+	}
+	if !strings.Contains(out, "shrink it first") {
+		t.Errorf("near-duplicate header should give shrink-first guidance when over the consolidation limit:\n%s", out)
+	}
+	if !strings.Contains(out, "not consolidated automatically") {
+		t.Errorf("over-bound section should say not consolidated automatically:\n%s", out)
+	}
+}
+
 func TestHealthReportsGlobal(t *testing.T) {
 	t.Run("reports consolidatable _global rows and clusters", func(t *testing.T) {
 		store, _ := testStoreWithPath(t)
@@ -130,6 +258,72 @@ func TestHealthGlobalMCPSourceDoesNotContradictNearDuplicates(t *testing.T) {
 	}
 	if strings.Contains(text, "no near-duplicate clusters") {
 		t.Fatalf("ghost_health must not claim no near-duplicate clusters when Near duplicates lists _global pairs:\n%s", text)
+	}
+}
+
+func TestHealthNearDuplicateScanCappedWithoutPair(t *testing.T) {
+	store, dbPath := testStoreWithPath(t)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	srv := New(store, logger, "test")
+
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("begin: %v", err)
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	insert := func(content string, offset int) {
+		t.Helper()
+		stamp := base.Add(time.Duration(offset) * time.Second).Format("2006-01-02 15:04:05")
+		if _, err := tx.Exec(`INSERT INTO memories (project_id, category, content, source, importance, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
+			"abc123", "fact", content, "mcp", 0.5, stamp, stamp); err != nil {
+			_ = tx.Rollback()
+			_ = db.Close()
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	for i := 0; i < memory.MaxNearDuplicateScanRows; i++ {
+		insert(fmt.Sprintf("rule%05d", i), i)
+	}
+	insert("duppair", memory.MaxNearDuplicateScanRows)
+	insert("duppair", memory.MaxNearDuplicateScanRows+1)
+	if err := tx.Commit(); err != nil {
+		_ = db.Close()
+		t.Fatalf("commit: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	text := ghostHealthText(t, srv)
+	const wantNear = "**Near duplicates:** no live near-duplicate pairs in the scanned rows (scan capped)"
+	var nearLine string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "**Near duplicates:**") {
+			nearLine = line
+			break
+		}
+	}
+	if nearLine != wantNear {
+		t.Fatalf("capped no-pairs line = %q, want %q:\n%s", nearLine, wantNear, text)
+	}
+	if !strings.Contains(text, fmt.Sprintf("near-duplicate scan capped at %d rows for at least one project", memory.MaxNearDuplicateScanRows)) {
+		t.Fatalf("capped scan without a scanned pair must disclose the row bound:\n%s", text)
+	}
+}
+
+func TestHealthNearDuplicateNoPairsUncapped(t *testing.T) {
+	store, _ := testStoreWithPath(t)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	srv := New(store, logger, "test")
+
+	text := ghostHealthText(t, srv)
+	if !strings.Contains(text, "**Near duplicates:** no live near-duplicate pairs\n") {
+		t.Fatalf("uncapped no-pairs line must stay unqualified:\n%s", text)
 	}
 }
 

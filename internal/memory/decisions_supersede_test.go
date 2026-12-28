@@ -801,16 +801,24 @@ func TestAnOverflowingMergeIsReportedAsItsOwnDropReason(t *testing.T) {
 	if dropped.OverflowLinks != 13 {
 		t.Errorf("OverflowLinks = %d, want the 13 decision links the merge stood for", dropped.OverflowLinks)
 	}
-	// The thirteen kept alive by the overflow drop are not reported as
-	// survivors: a survivor is a row a later run still has to merge, and this
-	// merge cannot be written at all. Reporting them is what held the project
-	// open, re-proposing and dropping the same merge on every round.
+	// The thirteen kept alive by the overflow drop are reported as preserved
+	// (the contract includes rows kept, including sources a refused emission
+	// named) and counted as refusal-kept so the caller does not suppress the
+	// skip fingerprint for a refusal that will recur.
 	for _, mem := range mems {
+		found := false
 		for _, id := range preserved {
 			if id == mem {
-				t.Errorf("companion %s is reported as preserved, so the caller will not record a skip fingerprint for it", mem)
+				found = true
+				break
 			}
 		}
+		if !found {
+			t.Errorf("companion %s missing from preserved; refusal-kept sources must be reported", mem)
+		}
+	}
+	if dropped.RefusalKept != len(mems) {
+		t.Errorf("RefusalKept = %d, want %d (overflow-kept companions)", dropped.RefusalKept, len(mems))
 	}
 	for _, mem := range mems {
 		var n int

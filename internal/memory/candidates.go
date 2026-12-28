@@ -75,17 +75,20 @@ type Fetch struct {
 // loser is dropped rather than demoted. The buckets differ by policy, not by
 // accident, so each carries its own.
 type SlicePolicy struct {
-	Bucket                string
-	Order                 string // decay or pinned_importance_updated
-	TwoPass               bool
-	BehaviorFloor         int
-	BehaviorCategories    []string
-	CategoryWeights       map[string]float64
-	CategoryCaps          map[string]int
-	OverFetch             int
-	DemotionThreshold     float64
-	IncludeGlobal         bool
-	ItemCap               int
+	Bucket             string
+	Order              string // decay or pinned_importance_updated
+	TwoPass            bool
+	BehaviorFloor      int
+	BehaviorCategories []string
+	CategoryWeights    map[string]float64
+	CategoryCaps       map[string]int
+	OverFetch          int
+	DemotionThreshold  float64
+	IncludeGlobal      bool
+	ItemCap            int
+	// DemoteOnlyWhenOverCap is deprecated and ignored: a passive set under
+	// ItemCap can still be cut by a response byte cap after selection, so the
+	// near-duplicate demotion runs on every selected set.
 	DemoteOnlyWhenOverCap bool
 	// ExcludeSeen is reserved for the project-context bucket, which must not
 	// repeat a row the project bucket already showed. It is deliberately unread
@@ -121,6 +124,10 @@ type CandidateSet struct {
 	Widened          bool
 	Unrecorded       int
 	ValidityExcluded int
+	// ValidityExcludedByBucket is ValidityExcluded per passive bucket, so a
+	// caller splitting a multi-bucket result can key each bucket's empty reason
+	// to the rows its own fetch withheld.
+	ValidityExcludedByBucket map[string]int
 	// ScopeExcluded counts the fused candidates scope narrowing withheld when
 	// the eligible pool it produced was empty, so a scope-emptied search reports
 	// all_out_of_scope rather than no_candidates.
@@ -134,8 +141,9 @@ type CandidateSet struct {
 	// not the selected set (which adds pinned rows' replacements, fetched past it).
 	PinnedBeyond map[string]int
 	// WindowExtra is, per passive bucket, how many rows the set carries beyond the
-	// bucket's over-fetch: the replacements of pinned rows, fetched past the LIMIT
-	// so they can hold a slot. A caller deriving how many eligible rows lie past the
+	// bucket's over-fetch: the rows that refilled slots freed by a near-duplicate
+	// drop, and the replacements of pinned rows, fetched past the LIMIT so they
+	// can hold a slot. A caller deriving how many eligible rows lie past the
 	// window must count them as inside it, or it counts them twice.
 	WindowExtra map[string]int
 
@@ -189,9 +197,13 @@ type Candidate struct {
 	// SupersederReserved marks the superseder of a pinned, non-exempt row,
 	// which holds a reserved slot too.
 	SupersederReserved bool
-	Base, Decay, Score float64
-	AgeDays            float64
-	KeywordReserved    bool
+	// NearDuplicateDemoted marks a passive row the retriever's reorder-only
+	// near-duplicate demotion pushed behind unpaired rows, so stage 7 does not
+	// admit it through its category's share ahead of them.
+	NearDuplicateDemoted bool
+	Base, Decay, Score   float64
+	AgeDays              float64
+	KeywordReserved      bool
 	// Unembedded says the vector leg could not have scored this row (no vector,
 	// or one of another identity or width). Leg consensus reads it so a row the
 	// leg could never see — a just-saved memory, for instance — is not penalised

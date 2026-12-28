@@ -413,7 +413,11 @@ func ContentCarriesDate(content string) bool {
 // preference and convention never decay; a fact decays only if its content has
 // a calendar date. A SQL-vs-Go parity test guards the two from drifting.
 func DecayFactor(category, content, retention string, pinned bool, ageDays float64) float64 {
-	return decayFactorDated(category, ContentCarriesDate(content), retention, pinned, ageDays)
+	dated := false
+	if category == "fact" && !pinned {
+		dated = ContentCarriesDate(content)
+	}
+	return decayFactorDated(category, dated, retention, pinned, ageDays)
 }
 
 func decayFactorDated(category string, dated bool, retention string, pinned bool, ageDays float64) float64 {

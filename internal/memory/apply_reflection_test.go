@@ -30,10 +30,10 @@ func TestApplyReflectionReportsAnOverflowDropApartFromAGuardDrop(t *testing.T) {
 	}
 	fresh := reflectionMemory("fact", "a brand new consolidated fact")
 
-	_, _, _, projectDropped, globalDropped, _, _, err := s.ApplyReflection(ctx, testProject, []Memory{
+	_, _, _, projectDropped, globalDropped, _, _, _, err := s.ApplyReflection(ctx, testProject, []Memory{
 		{Category: "decision", Content: "Thirteen decisions in one", Importance: 0.9, ReplacesIDs: mems},
 		fresh,
-	}, nil, "", false, nil)
+	}, nil, "", false, nil, nil)
 	if err != nil {
 		t.Fatalf("ApplyReflection: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestApplyReflectionRecoveryUsesProjectDedupSemantics(t *testing.T) {
 		t.Fatalf("create failure trigger: %v", err)
 	}
 
-	if _, _, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject, nil, []Memory{reflectionMemory("preference", "duplicate candidate")}, "", true, nil); err != nil {
+	if _, _, _, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject, nil, []Memory{reflectionMemory("preference", "duplicate candidate")}, "", true, nil, nil); err != nil {
 		t.Fatalf("ApplyReflection: %v", err)
 	}
 	var links int
@@ -91,7 +91,7 @@ func TestApplyReflectionRollsBackWhenFailedGlobalCannotBeReturned(t *testing.T) 
 		t.Fatalf("create failure trigger: %v", err)
 	}
 
-	_, promoted, kept, _, _, _, _, err := s.ApplyReflection(ctx, testProject, []Memory{reflectionMemory("fact", "new project memory")}, []Memory{reflectionMemory("preference", "global candidate")}, "", true, nil)
+	_, promoted, kept, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject, []Memory{reflectionMemory("fact", "new project memory")}, []Memory{reflectionMemory("preference", "global candidate")}, "", true, nil, nil)
 
 	if err == nil {
 		t.Fatal("ApplyReflection succeeded despite both promotion and recovery failing")
@@ -126,7 +126,7 @@ func TestApplyReflectionKeepsCandidatesWhenGlobalProjectCannotBeEnsured(t *testi
 		t.Fatalf("create project failure trigger: %v", err)
 	}
 
-	_, promoted, kept, _, _, _, _, err := s.ApplyReflection(ctx, testProject, nil, []Memory{reflectionMemory("preference", "global candidate")}, "", true, nil)
+	_, promoted, kept, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject, nil, []Memory{reflectionMemory("preference", "global candidate")}, "", true, nil, nil)
 
 	if err != nil {
 		t.Fatalf("ApplyReflection: %v", err)
@@ -147,8 +147,9 @@ func TestApplyReflectionKeepsCandidatesWhenGlobalProjectCannotBeEnsured(t *testi
 // promotion half: a cross-project candidate refused over its sources' scopes
 // keeps those sources through the shared view, and the project replace must not
 // then report them as preserved survivors — they did not move, and every later
-// run refuses the same candidate again. Reporting them is what withheld the
-// skip fingerprint on the --promote-globals path.
+// run refuses the same candidate again. The kept sources are reported as
+// preserved (contract) and counted as refusal-kept so the caller does not
+// suppress the skip fingerprint on the --promote-globals path.
 func TestApplyReflectionPromotionScopeRefusalIsNotASurvivor(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
@@ -169,17 +170,24 @@ func TestApplyReflectionPromotionScopeRefusalIsNotASurvivor(t *testing.T) {
 	}
 
 	projectMems := []Memory{{Category: "fact", Content: "an unrelated project fact", Source: "reflection", Importance: 0.4}}
-	preserved, _, _, projectDropped, globalDropped, _, _, err := s.ApplyReflection(ctx, testProject, projectMems, []Memory{
+	preserved, _, _, projectDropped, globalDropped, _, _, _, err := s.ApplyReflection(ctx, testProject, projectMems, []Memory{
 		{Category: "fact", Content: "a cross-project fact", Source: "reflection", Importance: 0.6, ReplacesIDs: []string{src1, src2}},
-	}, "", true, nil)
+	}, "", true, nil, nil)
 	if err != nil {
 		t.Fatalf("ApplyReflection: %v", err)
 	}
 	if globalDropped.Scope != 1 || globalDropped.Changed != 0 || projectDropped.Total() != 0 {
 		t.Errorf("drops = project %+v / global %+v, want one global scope refusal and nothing else", projectDropped, globalDropped)
 	}
-	if len(preserved) != 0 {
-		t.Errorf("preserved = %v, want empty: the sources a scope refusal keeps are not survivors a later run can merge", preserved)
+	got := map[string]bool{}
+	for _, id := range preserved {
+		got[id] = true
+	}
+	if len(got) != 2 || !got[src1] || !got[src2] {
+		t.Errorf("preserved = %v, want scope-refusal-kept sources %q and %q", preserved, src1, src2)
+	}
+	if globalDropped.RefusalKept+projectDropped.RefusalKept != 2 {
+		t.Errorf("RefusalKept = project %d + global %d, want 2", projectDropped.RefusalKept, globalDropped.RefusalKept)
 	}
 	project, err := s.GetAll(ctx, testProject, -1)
 	if err != nil {
@@ -235,12 +243,12 @@ func TestApplyReflectionFoldsParaphrasesIntoOneGlobalRow(t *testing.T) {
 	first := Memory{Category: "preference", Content: "run the gouroboros release checklist from the ops runbook", Source: "reflection", Importance: 0.6}
 	second := Memory{Category: "preference", Content: "Run The Gouroboros Release Checklist From The Ops Runbook.", Source: "reflection", Importance: 0.6}
 
-	if _, promoted, _, _, _, _, _, err := store.ApplyReflection(ctx, "proj", nil, []Memory{first}, "", true, nil); err != nil {
+	if _, promoted, _, _, _, _, _, _, err := store.ApplyReflection(ctx, "proj", nil, []Memory{first}, "", true, nil, nil); err != nil {
 		t.Fatalf("first ApplyReflection: %v", err)
 	} else if promoted != 1 {
 		t.Fatalf("first promotion = %d, want 1", promoted)
 	}
-	if _, _, _, _, _, _, _, err := store.ApplyReflection(ctx, "proj", nil, []Memory{second}, "", true, nil); err != nil {
+	if _, _, _, _, _, _, _, _, err := store.ApplyReflection(ctx, "proj", nil, []Memory{second}, "", true, nil, nil); err != nil {
 		t.Fatalf("second ApplyReflection: %v", err)
 	}
 
@@ -252,4 +260,163 @@ func TestApplyReflectionFoldsParaphrasesIntoOneGlobalRow(t *testing.T) {
 		rows, _ := store.GetAll(ctx, "_global", 10)
 		t.Errorf("_global holds %d rows, want 1 — FoldOnly is not reaching the promotion path: %+v", n, rows)
 	}
+}
+
+// TestApplyReflectionReportsWhetherReplaceRan pins the store as the single
+// definition of whether a replace ran: only a project emission, including a
+// cross-project candidate folded into the project replace, reports true. A
+// global-only promotion runs no replace.
+func TestApplyReflectionReportsWhetherReplaceRan(t *testing.T) {
+	ctx := context.Background()
+	globalCandidate := Memory{
+		Category: "preference", Content: "always use tabs", Source: "reflection", Importance: 0.6, Tags: []string{},
+	}
+
+	t.Run("project emission runs a replace", func(t *testing.T) {
+		s := testStore(t)
+		_, _, _, _, _, _, _, replaceRan, err := s.ApplyReflection(ctx, testProject,
+			[]Memory{reflectionMemory("fact", "a project fact")}, nil, "", false, nil, nil)
+		if err != nil {
+			t.Fatalf("ApplyReflection: %v", err)
+		}
+		if !replaceRan {
+			t.Error("replaceRan = false, want true for a project emission")
+		}
+	})
+
+	t.Run("global-only promotion runs no replace", func(t *testing.T) {
+		s := testStore(t)
+		_, promoted, _, _, _, _, _, replaceRan, err := s.ApplyReflection(ctx, testProject,
+			nil, []Memory{globalCandidate}, "", true, nil, nil)
+		if err != nil {
+			t.Fatalf("ApplyReflection: %v", err)
+		}
+		if replaceRan {
+			t.Error("replaceRan = true, want false when only _global promotion runs")
+		}
+		if promoted != 1 {
+			t.Errorf("promoted = %d, want 1", promoted)
+		}
+	})
+
+	t.Run("folded cross-project candidate runs a project replace", func(t *testing.T) {
+		s := testStore(t)
+		_, _, _, _, _, _, _, replaceRan, err := s.ApplyReflection(ctx, testProject,
+			nil, []Memory{globalCandidate}, "", false, nil, nil)
+		if err != nil {
+			t.Fatalf("ApplyReflection: %v", err)
+		}
+		if !replaceRan {
+			t.Error("replaceRan = false, want true when promotion off folds the candidate into the project")
+		}
+		rows, err := s.GetAll(ctx, testProject, -1)
+		if err != nil {
+			t.Fatalf("GetAll: %v", err)
+		}
+		if len(rows) != 1 || rows[0].Content != globalCandidate.Content {
+			t.Errorf("project rows = %+v, want the folded candidate", rows)
+		}
+	})
+
+	t.Run("reflecting _global folds the candidate into its replace", func(t *testing.T) {
+		s := testStore(t)
+		if err := s.EnsureProject(ctx, GlobalProjectID, "/tmp/global", "global"); err != nil {
+			t.Fatalf("EnsureProject: %v", err)
+		}
+		_, _, _, _, _, _, _, replaceRan, err := s.ApplyReflection(ctx, GlobalProjectID,
+			nil, []Memory{globalCandidate}, "", true, nil, nil)
+		if err != nil {
+			t.Fatalf("ApplyReflection: %v", err)
+		}
+		if !replaceRan {
+			t.Error("replaceRan = false, want true when reflecting _global folds into the replace")
+		}
+	})
+
+	t.Run("empty input runs no replace", func(t *testing.T) {
+		s := testStore(t)
+		_, _, _, _, _, _, _, replaceRan, err := s.ApplyReflection(ctx, testProject, nil, nil, "", false, nil, nil)
+		if err != nil {
+			t.Fatalf("ApplyReflection: %v", err)
+		}
+		if replaceRan {
+			t.Error("replaceRan = true, want false for empty input")
+		}
+	})
+}
+
+// TestApplyReflectionProtectsIDsWithoutEmissions pins that protected source ids
+// stay live through a replace without being emitted as synthetic rows, and
+// that protection alone never forces a replace.
+func TestApplyReflectionProtectsIDsWithoutEmissions(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("protected ids survive a project replace and are reported preserved", func(t *testing.T) {
+		s := testStore(t)
+		alpha, err := s.Create(ctx, testProject, Memory{Category: "fact", Content: "alpha fact", Source: "mcp", Importance: 0.5, Tags: []string{}})
+		if err != nil {
+			t.Fatalf("Create alpha: %v", err)
+		}
+		beta, err := s.Create(ctx, testProject, Memory{Category: "fact", Content: "beta fact", Source: "mcp", Importance: 0.5, Tags: []string{}})
+		if err != nil {
+			t.Fatalf("Create beta: %v", err)
+		}
+		gamma, err := s.Create(ctx, testProject, Memory{Category: "fact", Content: "gamma fact", Source: "mcp", Importance: 0.5, Tags: []string{}})
+		if err != nil {
+			t.Fatalf("Create gamma: %v", err)
+		}
+		fed := corpusRows(t, s, alpha, beta, gamma)
+
+		preserved, _, _, projectDropped, globalDropped, deleted, applied, replaceRan, err := s.ApplyReflection(ctx, testProject,
+			[]Memory{{Category: "fact", Content: "gamma fact", Source: "reflection", Importance: 0.5, Tags: []string{}, RestatesID: gamma}},
+			nil, "", false, fed, []string{alpha, beta})
+		if err != nil {
+			t.Fatalf("ApplyReflection: %v", err)
+		}
+		if !replaceRan {
+			t.Fatal("replaceRan = false, want true")
+		}
+		if projectDropped.Total() != 0 || globalDropped.Total() != 0 {
+			t.Errorf("drops = project %+v / global %+v, want none", projectDropped, globalDropped)
+		}
+		if deleted != 0 {
+			t.Errorf("deleted = %d, want 0 for protected ids", deleted)
+		}
+		if applied["fact"] != 1 {
+			t.Errorf("applied = %v, want only the kept gamma emission counted", applied)
+		}
+		kept := map[string]bool{}
+		for _, id := range preserved {
+			kept[id] = true
+		}
+		if !kept[alpha] || !kept[beta] {
+			t.Errorf("preserved = %v, want both protected ids %s and %s", preserved, alpha, beta)
+		}
+		rows, err := s.GetByIDs(ctx, []string{alpha, beta, gamma})
+		if err != nil {
+			t.Fatalf("GetByIDs: %v", err)
+		}
+		if len(rows) != 3 {
+			t.Errorf("rows = %d, want all three preserved", len(rows))
+		}
+	})
+
+	t.Run("protected ids alone do not force a replace", func(t *testing.T) {
+		s := testStore(t)
+		alpha, err := s.Create(ctx, testProject, Memory{Category: "fact", Content: "alpha fact", Source: "mcp", Importance: 0.5, Tags: []string{}})
+		if err != nil {
+			t.Fatalf("Create alpha: %v", err)
+		}
+		_, _, _, _, _, deleted, _, replaceRan, err := s.ApplyReflection(ctx, testProject, nil, nil, "", false, nil, []string{alpha})
+		if err != nil {
+			t.Fatalf("ApplyReflection: %v", err)
+		}
+		if replaceRan || deleted != 0 {
+			t.Errorf("replaceRan=%v deleted=%d, want neither", replaceRan, deleted)
+		}
+		rows, err := s.GetByIDs(ctx, []string{alpha})
+		if err != nil || len(rows) != 1 {
+			t.Errorf("protected row missing: rows=%v err=%v", rows, err)
+		}
+	})
 }

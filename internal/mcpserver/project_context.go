@@ -27,24 +27,32 @@ const (
 )
 
 func projectContextBudget(projectID string, limit int) assemble.Budget {
+	return projectContextSliceBudget(projectID, limit, projectID != memory.GlobalProjectID)
+}
+
+func projectContextOwnBudget(projectID string, limit int) assemble.Budget {
+	return projectContextSliceBudget(projectID, limit, false)
+}
+
+func projectContextSliceBudget(projectID string, limit int, includeGlobal bool) assemble.Budget {
 	return assemble.Budget{Slices: []assemble.Slice{{
-		Bucket:                projectID,
-		IncludeGlobal:         projectID != memory.GlobalProjectID,
-		MaxItems:              limit,
-		OverFetch:             limit * 2,
-		Order:                 memory.OrderDecay,
-		DemoteOnlyWhenOverCap: true,
+		Bucket:        projectID,
+		IncludeGlobal: includeGlobal,
+		MaxItems:      limit,
+		OverFetch:     limit * 2,
+		Order:         memory.OrderDecay,
 	}}}
 }
 
 func projectContextGlobalBudget(limit int) assemble.Budget {
-	return assemble.Budget{Slices: []assemble.Slice{{
-		Bucket:                memory.GlobalProjectID,
-		MaxItems:              limit,
-		OverFetch:             limit * 2,
-		Order:                 memory.OrderDecay,
-		DemoteOnlyWhenOverCap: true,
-	}}}
+	return projectContextSliceBudget(memory.GlobalProjectID, limit, false)
+}
+
+func projectContextResourceBudget(projectID string, limit int) assemble.Budget {
+	project := projectContextOwnBudget(projectID, limit)
+	global := projectContextGlobalBudget(projectContextGlobalsCap)
+	project.Slices = append(project.Slices, global.Slices...)
+	return project
 }
 
 // recordAsOfProjectContext writes the retrieval record for the historical
@@ -52,7 +60,9 @@ func projectContextGlobalBudget(limit int) assemble.Budget {
 // through assemble.Run. rendered holds the rows the listing still carries after
 // the response byte cap (its Items, so record() keeps them); decisions holds
 // the rows withheld for validity at the instant, the rows the limit cut and the
-// rows the response cap cut.
+// rows the response cap cut. The cap keeps a sole first row, so a non-empty
+// live set cannot normally arrive here with no rendered rows; if a response-fit
+// cut did empty it, that outcome is all_over_budget rather than all_invalid.
 func (s *Server) recordAsOfProjectContext(ctx context.Context, projectID string, asOf time.Time, inScope int, rendered []memory.AsOfRow, decisions []assemble.Decision) {
 	res := assemble.Result{
 		Items:   make([]assemble.Item, 0, len(rendered)),
@@ -70,6 +80,12 @@ func (s *Server) recordAsOfProjectContext(ctx context.Context, projectID string,
 		if inScope > 0 {
 			res.Reason = assemble.ReasonAllInvalid
 		}
+		for _, d := range decisions {
+			if d.Stage == assemble.StageResponseFit && d.Reason == assemble.ReasonBudgetDropped {
+				res.Reason = assemble.ReasonAllOverBudget
+				break
+			}
+		}
 	}
 	for _, r := range rendered {
 		res.Items = append(res.Items, assemble.Item{ID: r.ID, ProjectID: r.ProjectID})
@@ -84,13 +100,67 @@ func (s *Server) recordAsOfProjectContext(ctx context.Context, projectID string,
 	}, res)
 }
 
-func assembleProjectContext(ctx context.Context, s *Server, req assemble.Request) (assemble.Result, error) {
-	return assembleProjectContextTo(ctx, s, req, s.recordSink())
+// projectContextRecordRequest builds the record request for a project-context
+// read. Each rendering surface must call assemble.RecordResult with it after
+// applying the response cap; the assembler step writes no record, so a new
+// surface that forgets the call records nothing.
+func projectContextRecordRequest(s *Server, projectID string) assemble.Request {
+	return assemble.Request{
+		ProjectID: projectID,
+		Source:    assemble.SourceProjectCtx,
+		SessionID: s.hostSessionID,
+		Record:    s.recordSink(),
+		Logger:    s.logger,
+	}
 }
 
-// assembleProjectContextTo is assembleProjectContext writing its retrieval
-// record to record; nil writes none.
-func assembleProjectContextTo(ctx context.Context, s *Server, req assemble.Request, record assemble.RecordSink) (assemble.Result, error) {
+// projectContextBucketResult narrows one passive request's combined result to
+// the rows and decisions of a single bucket, so its retrieval record is
+// attributed to the bucket that produced those verdicts.
+func projectContextBucketResult(res assemble.Result, bucket string) assemble.Result {
+	return assemble.BucketResult(res, bucket)
+}
+
+// narrowProjectContextResult records the rows a render-level response cap
+// removed as dropped at the response-fit stage, keeping only the rows the
+// caller received. A read whose every row the cap removed reports the
+// assembler's empty outcome rather than an answer.
+func narrowProjectContextResult(res assemble.Result, cutIDs map[string]bool) assemble.Result {
+	if len(cutIDs) == 0 || len(res.Items) == 0 {
+		return res
+	}
+	kept := make([]assemble.Item, 0, len(res.Items))
+	var dropped []assemble.Item
+	for _, it := range res.Items {
+		if cutIDs[it.ID] {
+			dropped = append(dropped, it)
+			continue
+		}
+		kept = append(kept, it)
+	}
+	if len(dropped) == 0 {
+		return res
+	}
+	res.Items = kept
+	if len(kept) == 0 {
+		res.Outcome = assemble.OutcomeEmpty
+		res.Reason = assemble.ReasonAllOverBudget
+	}
+	if res.Trace != nil {
+		for _, it := range dropped {
+			res.Trace.Decisions = append(res.Trace.Decisions, assemble.Decision{
+				ID: it.ID, ProjectID: it.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
+			})
+		}
+	}
+	return res
+}
+
+// assembleProjectContextTo runs the assembler for a project-context read and
+// writes no retrieval record: each rendering surface records through
+// projectContextRecordRequest and assemble.RecordResult after applying its
+// render-level response cap.
+func assembleProjectContextTo(ctx context.Context, s *Server, req assemble.Request) (assemble.Result, error) {
 	candidates, ok := s.store.(assembleCapableStore)
 	if !ok {
 		return assemble.Result{}, fmt.Errorf("this store does not support candidate retrieval, so the project context " +
@@ -100,12 +170,6 @@ func assembleProjectContextTo(ctx context.Context, s *Server, req assemble.Reque
 	req.Condition = assemble.CondHybrid
 	if req.Now.IsZero() {
 		req.Now = s.now()
-	}
-
-	req.Record = record
-	req.Logger = s.logger
-	if req.SessionID == "" {
-		req.SessionID = s.hostSessionID
 	}
 	return assemble.Run(ctx, candidates, req)
 }
@@ -177,14 +241,6 @@ func splitAsOfRowsByProject(rows []memory.AsOfRow) (own, globals []memory.AsOfRo
 	return own, globals
 }
 
-func asOfRowMemories(rows []memory.AsOfRow) []memory.Memory {
-	out := make([]memory.Memory, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, r.Memory)
-	}
-	return out
-}
-
 func projectContextSection(sb *strings.Builder, heading, body string) {
 	if body == "" {
 		return
@@ -203,42 +259,21 @@ func projectNotRegistered(rendered string) string {
 }
 
 func projectNotRegisteredAsOf(asked string, asOf time.Time) string {
-	return fmt.Sprintf("Project %s is not registered with Ghost yet, so there is nothing to read as of %s: "+
+	return fmt.Sprintf("Project %s is not registered with Ghost yet, so it has no memories of its own as of %s: "+
 		"Ghost has never held a row for it, at any instant. Call ghost_memory_save to create it.",
-		memory.RefusalArg("project_id", asked), asOf.Format(time.RFC3339))
+		recallProjectPrefaceName(asked), asOf.Format(time.RFC3339))
 }
 
-func (s *Server) projectContextGlobalRows(ctx context.Context, limit int, alreadyShown, carried []assemble.Item, carriedLine string) (rows []assemble.Item, line string, err error) {
+func (s *Server) projectContextGlobalRows(ctx context.Context, limit int) (rows []assemble.Item, line string, res assemble.Result, err error) {
 	globals, err := s.projectContextGlobals(ctx, limit)
 	if err != nil {
-		return nil, "", err
-	}
-	seen := make(map[string]bool, len(alreadyShown))
-	for _, it := range alreadyShown {
-		seen[it.ID] = true
-	}
-	inSecond := make(map[string]bool, len(globals.Items))
-	for _, g := range globals.Items {
-		inSecond[g.ID] = true
-	}
-	rows = make([]assemble.Item, 0, len(carried)+len(globals.Items))
-	rows = append(rows, carried...)
-	shownElsewhere := 0
-	for _, c := range carried {
-		if c.Pinned && !inSecond[c.ID] {
-			shownElsewhere++
-		}
-	}
-	for _, g := range globals.Items {
-		if !seen[g.ID] {
-			rows = append(rows, g)
-		}
+		return nil, "", assemble.Result{}, err
 	}
 	cut := 0
 	if globals.Trace != nil {
-		cut = globals.Trace.PinnedCut[memory.GlobalProjectID] - shownElsewhere
+		cut = globals.Trace.PinnedCut[memory.GlobalProjectID]
 	}
-	return rows, projectContextPinnedLine(cut, "global ", len(rows)), nil
+	return globals.Items, projectContextPinnedLine(cut, "global ", len(globals.Items)), globals, nil
 }
 
 func projectContextEmptyNote(res assemble.Result) string {
@@ -292,13 +327,13 @@ func (s *Server) projectContextOwnRowsNote(ctx context.Context, projectID string
 // projectContextParts composes the memory sections and the learned context of
 // the block at limit. summaryAt indexes a learned summary large enough to be
 // cut, and is -1 when there is none.
-func (s *Server) projectContextParts(ctx context.Context, projectID string, limit int, learned string, record assemble.RecordSink) (parts []responsePart, memories assemble.Result, summaryAt int, err error) {
+func (s *Server) projectContextParts(ctx context.Context, projectID string, limit int, learned string) (parts []responsePart, memories assemble.Result, summaryAt int, err error) {
 	summaryAt = -1
 	if projectID != "" {
 		memories, err = assembleProjectContextTo(ctx, s, assemble.Request{
 			ProjectID: projectID,
 			Budget:    projectContextBudget(projectID, limit),
-		}, record)
+		})
 		if err != nil {
 			return nil, memories, summaryAt, err
 		}
@@ -309,8 +344,11 @@ func (s *Server) projectContextParts(ctx context.Context, projectID string, limi
 				memories.Trace.PinnedCut[memory.GlobalProjectID])
 			globalLine = ""
 		}
-		parts = append(parts, responseSection(responsePartsLen(parts), memorySectionHeading, itemLines(own), itemPins(own), ownLine)...)
-		parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, itemLines(globals), itemPins(globals), foldedOwn+globalLine)...)
+		if (len(own) > 0 || len(globals) > 0) && learned == "" {
+			parts = append(parts, responsePart{text: dataDelimiterNote})
+		}
+		parts = append(parts, responseItemSection(responsePartsLen(parts), memorySectionHeading, own, ownLine)...)
+		parts = append(parts, responseItemSection(responsePartsLen(parts), globalSectionHeading, globals, foldedOwn+globalLine)...)
 	}
 
 	if learned != "" {
@@ -339,12 +377,48 @@ func (s *Server) projectContextNotes(ctx context.Context, projectID string, part
 	return parts
 }
 
+// capProjectContextParts applies the response byte cap and keeps the own-rows
+// note truthful when the cap removed the only row of the requested project: the
+// note is decided before the cap, so a cut can leave no own row in the block
+// while the note says nothing about it. The note is re-evaluated against the
+// rows that survived the cap and, when it becomes necessary, appended as
+// framing and the cap is applied again.
+func (s *Server) capProjectContextParts(ctx context.Context, projectID string, memories assemble.Result, parts []responsePart, budget int) (string, int, map[string]bool) {
+	text, cut, cutSet := capResponsePartsTracked(parts, budget, projectContextCutAdvice)
+	cutIDs := cutResponseItemIDs(parts, cutSet)
+	if len(cutIDs) == 0 {
+		return text, cut, cutIDs
+	}
+	probe := memories
+	probe.Trace = nil
+	post := s.projectContextOwnRowsNote(ctx, projectID, narrowProjectContextResult(probe, cutIDs))
+	if post == "" {
+		return text, cut, cutIDs
+	}
+	if pre := s.projectContextOwnRowsNote(ctx, projectID, memories); pre != "" {
+		return text, cut, cutIDs
+	}
+	parts = append(parts, responsePart{text: "\n\n" + post})
+	text, cut, cutSet = capResponsePartsTracked(parts, budget, projectContextCutAdvice)
+	cutIDs = cutResponseItemIDs(parts, cutSet)
+	return text, cut, cutIDs
+}
+
 func (s *Server) projectContextBlock(ctx context.Context, projectID, asked string, limit int, refused, failed, notRegular []string) (string, error) {
 	learned, err := s.store.GetLearnedContext(ctx, projectID)
 	if err != nil {
 		return "", fmt.Errorf("get learned context: %w", err)
 	}
-	parts, memories, summaryAt, err := s.projectContextParts(ctx, projectID, limit, learned, s.recordSink())
+	var memories assemble.Result
+	var cutIDs map[string]bool
+	defer func() {
+		if projectID != "" && memories.Trace != nil {
+			assemble.RecordResult(ctx, projectContextRecordRequest(s, projectID), narrowProjectContextResult(memories, cutIDs))
+		}
+	}()
+	var summaryAt int
+	var parts []responsePart
+	parts, memories, summaryAt, err = s.projectContextParts(ctx, projectID, limit, learned)
 	if err != nil {
 		return "", err
 	}
@@ -372,19 +446,19 @@ func (s *Server) projectContextBlock(ctx context.Context, projectID, asked strin
 		return text + s.skippedImportNote(refused, failed, notRegular), nil
 	}
 	parts = s.projectContextNotes(ctx, projectID, parts, memories, refused, failed, notRegular)
-	text, cut := capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
+	text, cut, cutIDs := s.capProjectContextParts(ctx, projectID, memories, parts, s.searchResponseCap())
 	// A large summary is cut before any row, so a count of one means it alone
 	// was cut. Whether limit 1 would bring it back is measured on that answer:
 	// its one row and the lines that only appear there.
 	if summaryAt >= 0 && cut == 1 && limit > 1 && !strings.Contains(text, parts[summaryAt].text) {
-		lower, lowerMemories, lowerAt, err := s.projectContextParts(ctx, projectID, 1, learned, nil)
+		lower, lowerMemories, lowerAt, err := s.projectContextParts(ctx, projectID, 1, learned)
 		if err != nil {
 			s.logger.Warn("cannot compose the limit 1 answer; no lower limit is offered", "error", err)
 			return text, nil
 		}
 		lower = s.projectContextNotes(ctx, projectID, lower, lowerMemories, refused, failed, notRegular)
 		parts[summaryAt].lowerFloor = responsePartsLen(lower) - len(lower[lowerAt].text)
-		text, _ = capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
+		text, _, cutIDs = s.capProjectContextParts(ctx, projectID, memories, parts, s.searchResponseCap())
 	}
 	return text, nil
 }
@@ -405,7 +479,8 @@ func ProjectContextAt(ctx context.Context, store provider.MemoryStore, projectID
 
 // ProjectResourceAt is ProjectContextAt for the `ghost://project/{id}/context`
 // resource, which the recall_project prompt shares: the same memory read at the
-// resource's fixed cap, and a second request for the Global section.
+// resource's fixed caps, one passive request carrying the project-only and
+// `_global`-only slices.
 func ProjectResourceAt(ctx context.Context, store provider.MemoryStore, projectID string, now time.Time) (string, error) {
 	s := newMeasuredServer(store, now)
 	return s.buildProjectContext(ctx, projectID, "", s.searchResponseCap())

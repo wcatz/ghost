@@ -121,15 +121,14 @@ func liveRowCount(t *testing.T, dataHome, project string) int {
 }
 
 // TestRunReflectReportsTheReductionTheApplyMade: a merge the write boundary
-// drops is not a memory the project holds, so the count has to be taken after
-// the write and from the proposals that were written.
+// drops is not written, but its clean source rows stay. The count reflects the
+// rows the project holds after the write.
 //
 // Six live rows in three pairs, three merges proposed, and the third
-// replacement holds a token-shaped value. Two of the three merges are written,
-// so the project ends with 2 of 6 rows — a 67% reduction, over the half the
-// warning names. The pre-drop count was 3, and 3 of 6 is exactly half, so the
-// warning stayed silent on the one report an unattended apply has of a hard
-// compression.
+// replacement holds a token-shaped value. Two merges are written and the two
+// clean sources of the dropped merge are protected from deletion, so the
+// project ends with 4 of 6 rows and no >50% reduction is reported. Only the two
+// written merges are counted as consolidated.
 func TestRunReflectReportsTheReductionTheApplyMade(t *testing.T) {
 	dataHome, stdout, stderr := reflectReductionRound(t, "reducez",
 		[]string{reduceBastionA, reduceBastionB, reduceQueueA, reduceQueueB, reduceDeployA, reduceDeployB},
@@ -141,18 +140,14 @@ func TestRunReflectReportsTheReductionTheApplyMade(t *testing.T) {
 			}
 		})
 
-	if !strings.Contains(stderr, "left 2 memories in the project vs 6") {
-		t.Errorf("the project ended with 2 of 6 rows, so the reduction warning is the only report of it; stderr:\n%s", stderr)
+	if strings.Contains(stderr, ">50% reduction") {
+		t.Errorf("4 of 6 rows remain, so no >50%% reduction should be reported; stderr:\n%s", stderr)
 	}
-	if n := strings.Count(stderr, ">50% reduction"); n != 1 {
-		t.Errorf("the reduction warning was printed %d times, want 1:\n%s", n, stderr)
-	}
-	// The write happened, and it is the write the count describes.
 	if !strings.Contains(stdout, "Applied: 2 memories consolidated") {
 		t.Errorf("the two merges that survived the drop were not reported as written; stdout:\n%s", stdout)
 	}
-	if got := liveRowCount(t, dataHome, "reducez"); got != 2 {
-		t.Errorf("the project holds %d live rows, want the 2 the warning names", got)
+	if got := liveRowCount(t, dataHome, "reducez"); got != 4 {
+		t.Errorf("the project holds %d live rows, want 4 (2 merged + 2 preserved sources)", got)
 	}
 }
 
@@ -284,5 +279,78 @@ func TestRunReflectCountsAGlobalOnlyApplyAsTheRowsTheProjectStillHolds(t *testin
 	}
 	if got := liveRowCount(t, dataHome, project); got != 6 {
 		t.Errorf("the project holds %d live rows, want the 6 it held: a global-only apply consumes nothing", got)
+	}
+}
+
+// TestRunReflectCountsAFailedPromotionBesideAReplaceOnce: when a project
+// replace runs and a cross-project candidate fails promotion, the returned
+// candidate is written back inside that replace (counted in Retained) and must
+// not be added again to the retained total.
+func TestRunReflectCountsAFailedPromotionBesideAReplaceOnce(t *testing.T) {
+	const project = "reducefallback"
+	const bastionMerge = "across all projects the bastion accepts connections on port 2222, " +
+		"terminates idle sessions on port 2222 and logs every handshake"
+	const queueMerge = "the queue consumer drains the backlog in one pass, retries a failed delivery, " +
+		"alerts the on-call engineer and records each attempt"
+	rows := make([]memory.Memory, 0, 8)
+	for _, content := range []string{
+		reduceBastionA, reduceBastionB, "the bastion logs every handshake",
+		reduceQueueA, reduceQueueB, "the queue consumer alerts the on-call engineer", "the queue consumer records each attempt",
+		"the deploy pipeline requires a manual approval gate",
+	} {
+		rows = append(rows, memory.Memory{Category: "fact", Source: "mcp", Importance: 0.6, Content: content})
+	}
+	dataHome, stdout, stderr := reflectReductionRoundRows(t, project, rows,
+		func(ids []string) []string {
+			db, err := openRawDB(os.Getenv("XDG_DATA_HOME"))
+			if err != nil {
+				t.Fatalf("open to arm the trigger: %v", err)
+			}
+			defer db.Close() //nolint:errcheck
+			if _, err := db.Exec(`CREATE TRIGGER fail_global_memory BEFORE INSERT ON memories
+				WHEN NEW.project_id = '_global' AND NEW.content = '` + bastionMerge + `'
+				BEGIN SELECT RAISE(ABORT, 'injected global memory failure'); END`); err != nil {
+				t.Fatalf("create failure trigger: %v", err)
+			}
+			return []string{
+				"merge " + strings.Join(ids[:3], ",") + " -> " + bastionMerge,
+				"merge " + strings.Join(ids[3:7], ",") + " -> " + queueMerge,
+			}
+		},
+		"--promote-globals")
+
+	if !strings.Contains(stdout, "Global-scoped (1)") || !strings.Contains(stdout, "Project-scoped") {
+		t.Fatalf("want one candidate beside a project proposal; stdout:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "Promoted ") {
+		t.Fatalf("the candidate was promoted, so the fallback did not run; stdout:\n%s", stdout)
+	}
+	got := liveRowCount(t, dataHome, project)
+	if got != 3 {
+		t.Fatalf("the project holds %d live rows, want 3: two written merges and the kept row", got)
+	}
+	want := "left " + strconv.Itoa(got) + " memories in the project vs 8"
+	if !strings.Contains(stderr, want) {
+		t.Errorf("the warning does not say %q; stderr:\n%s", want, stderr)
+	}
+	// The failed candidate was written back inside the replace as a successor,
+	// not upserted after it. On origin/main the candidate is upserted after the
+	// replace (no successor link), so the source rows' delete history has no
+	// related_id.
+	db, err := openRawDB(dataHome)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close() //nolint:errcheck
+	var successorLinks int
+	if err := db.QueryRow(`
+		SELECT count(*) FROM memory_history h
+		JOIN memories m ON m.content = ? AND m.project_id = ?
+		WHERE h.project_id = ? AND h.phase = 'delete' AND h.related_id = m.id
+	`, bastionMerge, project, project).Scan(&successorLinks); err != nil {
+		t.Fatalf("count successor links: %v", err)
+	}
+	if successorLinks == 0 {
+		t.Errorf("failed-promotion fallback wrote no successor delete-history links for %q (origin/main upserts back after replace without successor)", bastionMerge)
 	}
 }

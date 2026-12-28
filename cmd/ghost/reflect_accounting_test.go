@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -402,57 +401,9 @@ func (r storeRoundResult) splitBySurvival() (deleted, passed []string) {
 	return deleted, passed
 }
 
-// deletedLinesQuoted are the ids on the section's Deleted lines, and reading them
-// is a check assertAccountsFor cannot make: that helper asks whether the quoted
-// ids are a subset of the accounted set with the right counts, and an id that
-// belongs in one bucket but is printed in another of the SAME SIZE passes it. A
-// claim pass that picked the wrong row of an identical pair prints exactly that —
-// the right count and the wrong ids.
-func deletedLinesQuoted(section string) []string {
-	var ids []string
-	inBlock := false
-	for _, line := range strings.Split(section, "\n") {
-		if strings.HasPrefix(line, "Deleted (") {
-			inBlock = true
-			continue
-		}
-		if !inBlock {
-			continue
-		}
-		if !strings.HasPrefix(line, "  ") {
-			break
-		}
-		ids = append(ids, storedIDsQuoted(line)...)
-	}
-	return ids
-}
-
-// assertDeletedLinesAreTheRemovedRows is the invariant every store-backed test
-// shares: the ids on the Deleted lines are the ids the store stopped holding, no
-// more and no fewer. The section's own arithmetic cannot catch a wrong row of an
-// identical pair, and the store is the only thing that knows which one it was.
-func assertDeletedLinesAreTheRemovedRows(t *testing.T, section string, removed []string) {
-	t.Helper()
-	quoted := deletedLinesQuoted(section)
-	if len(quoted) != len(removed) {
-		t.Fatalf("the section's Deleted lines name %v, want the %d row(s) the store removed (%v):\n%s",
-			quoted, len(removed), removed, section)
-	}
-	got := append([]string(nil), quoted...)
-	want := append([]string(nil), removed...)
-	sort.Strings(got)
-	sort.Strings(want)
-	for i := range got {
-		if got[i] != want[i] {
-			t.Errorf("the section names %s as deleted where the store removed %s:\n%s", got[i], want[i], section)
-		}
-	}
-}
-
 // byte-identical inputs, no operation naming either of them, one emission
-// between them. The content IS in the result, so the pre-claim accounting called
-// both "passed through"; the store claims one row for the emission and deletes
-// the other, so one of them was a lie.
+// between them. The offline tier names both in its merge, so both sit under
+// Merges; the store claims one row for the emission and deletes the other.
 func TestReflectSummaryNamesTheRowAnIdenticalTwinReuses(t *testing.T) {
 	const text = "the relay rolls back to the previous firmware over the serial console"
 	out := storeRound(t, "twin", []seedRow{
@@ -469,12 +420,38 @@ func TestReflectSummaryNamesTheRowAnIdenticalTwinReuses(t *testing.T) {
 	if len(passed) != 2 {
 		t.Fatalf("the store kept %v, want the surviving twin and the unrelated row", passed)
 	}
-	assertAccountsFor(t, out.section, out.fixtures, deleted, nil, nil, passed)
-	assertDeletedLinesAreTheRemovedRows(t, out.section, deleted)
-	// The reason, because "deleted" and "deduplicated" are different outcomes
-	// and the row's text is still in the corpus either way.
-	if !strings.Contains(out.section, "an identical row is reused in its place") {
-		t.Errorf("the deleted row is not reported as a duplicate rather than a loss:\n%s", out.section)
+	merged := append(append([]string(nil), deleted...), passed[0])
+	assertAccountsFor(t, out.section, out.fixtures, merged, nil, nil, passed[1:])
+	if !strings.Contains(out.section, "Merges (2):") {
+		t.Errorf("the offline tier did not report both absorbed twins as one merge:\n%s", out.section)
+	}
+}
+
+// The LLM path resolves a keep to the row it restates by id: the keep keeps the
+// newer twin and the dropped older twin is removed, listed once under Dropped,
+// while the kept row is reported under Kept verbatim.
+func TestReflectSummaryKeepClaimsTheRowItRestates(t *testing.T) {
+	const text = "the relay rolls back to the previous firmware over the serial console"
+	older := accountingID(31)
+	newer := accountingID(32)
+	out := storeRound(t, "twinllm", []seedRow{
+		{id: older, createdAt: "2026-01-01 00:00:00", content: text},
+		{id: newer, createdAt: "2026-01-02 00:00:00", content: text},
+	}, func(ids []string) string {
+		return fmt.Sprintf(`{"learned_context":"ctx","ops":["drop %s reason: obsolete","keep %s"]}`, ids[0], ids[1])
+	})
+	t.Logf("section:\n%s", out.section)
+
+	deleted, passed := out.splitBySurvival()
+	if len(deleted) != 1 || deleted[0] != older {
+		t.Fatalf("the store removed %v, want the dropped older twin %s while keeping the named row %s", deleted, older, newer)
+	}
+	if len(passed) != 1 || passed[0] != newer {
+		t.Fatalf("the store kept %v, want only the kept twin %s", passed, newer)
+	}
+	assertAccountsFor(t, out.section, out.fixtures, []string{older}, nil, []string{newer}, nil)
+	if !strings.Contains(out.section, "Kept verbatim: 1") || !strings.Contains(out.section, "Deleted (0):") {
+		t.Errorf("the kept twin is not reported as kept without a duplicate deletion:\n%s", out.section)
 	}
 }
 

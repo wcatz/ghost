@@ -17,6 +17,7 @@
 - [gotcha] `pmem10` (1.0) «project memory 10 content for the project context golden»
 - [decision] `pmem11` (1.0) «project memory 11 content for the project context golden»
 - [decision] `pmem16` (0.8) «project memory 16 content for the project context golden»
+- [gotcha] `pmem15` (0.9 [superseded by a newer note] superseded_by=`pmem10`) «project memory 15 content for the project context golden»
 
 
 ## Global (applies to all projects)

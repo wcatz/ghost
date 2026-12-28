@@ -382,9 +382,17 @@ func formatSessionContext(projectID, project string, asOf *time.Time, memories [
 		name = placeholder
 		projectArg = sessionProjectArg(projectID, cwd)
 	}
+	noArg := sessionProjectArgNone
+	if tally.cut.clampName {
+		name, projectArg = clampedProjectHeading(projectID, project, cwd)
+		if placeholder, withheld := memory.TokenGuardPlaceholder("project", project); withheld {
+			name = placeholder
+		}
+		noArg = sessionProjectArgTooLong
+	}
 	fmt.Fprintf(&sb, "## Ghost context: %s\n", name)
 	if projectArg == "" {
-		fmt.Fprintln(&sb, sessionProjectArgNone)
+		fmt.Fprintln(&sb, noArg)
 	} else {
 		fmt.Fprintf(&sb, "Use project_id: %s for all ghost_* tool calls.\n", projectArg)
 	}
@@ -442,6 +450,9 @@ func formatSessionContext(projectID, project string, asOf *time.Time, memories [
 	}
 
 	sb.WriteString(globalSection)
+	if notice := tally.cut.notice(); notice != "" {
+		sb.WriteString("\n" + notice)
+	}
 
 	if interactionCount > 0 {
 		fmt.Fprintf(&sb, "\n**Session #%d** with this project.\n", interactionCount)
@@ -807,7 +818,11 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 		FramingCeiling:         SessionHostLimit,
 		ReserveByProject:       sessionGlobalReserve(),
 		ReservePinnedByProject: sessionGlobalPinnedReserve(),
-	}, func(rows []assemble.Item) int { return len(render(rows, tally)) }, allCutFraming, cut, nil, false)
+	}, func(rows []assemble.Item) int {
+		assemble.KeepSupersedersOnPage(rows)
+		return len(render(rows, tally))
+	}, allCutFraming, cut, nil, false)
+	assemble.KeepSupersedersOnPage(items)
 	return render(items, tally)
 }
 
@@ -863,7 +878,7 @@ func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[s
 			}
 		}
 
-		out = append(out, assemble.Item{
+		item := assemble.Item{
 			ID:            row.ID,
 			Category:      row.Category,
 			Content:       row.Content,
@@ -882,14 +897,18 @@ func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[s
 			Confidence:    row.Confidence,
 			Agent:         row.Agent,
 			SourceRef:     row.SourceRef,
-		})
+		}
+		if row.SupersededBy != "" {
+			item.SupersededBy = []string{row.SupersededBy}
+		}
+		out = append(out, item)
 	}
 	return out, withheld, rankedOut
 }
 
 const globalsCap = memory.SessionGlobalCap
 
-const globalsDemotionThreshold = 0.85
+const globalsDemotionThreshold = memory.SessionGlobalDemotionThreshold
 
 const sessionMemoriesCap = memory.SessionProjectCap
 
@@ -939,11 +958,16 @@ func loadSessionContextForWithHandoff(cwd string, cfg *config.Config, sessionID 
 }
 
 // handoffReserve is the byte budget a compact session-start sets aside for its
-// handoff and the separator before it. An empty handoff is the ordinary
-// session-start path and reserves nothing, so that path keeps the full cap.
+// handoff and the separator before it. A handoff that already ends in a newline
+// carries that separator itself, so the reserve matches the bytes it emits.
+// An empty handoff is the ordinary session-start path and reserves nothing, so
+// that path keeps the full cap.
 func handoffReserve(h string) int {
 	if h == "" {
 		return 0
+	}
+	if strings.HasSuffix(h, "\n") {
+		return len(h)
 	}
 	return len(h) + 1
 }
@@ -1015,12 +1039,16 @@ func loadSessionContextFrom(dbPath, cwd string, cfg *config.Config, clock func()
 		`SELECT interaction_count FROM ghost_state WHERE project_id = ?`, projectID,
 	).Scan(&interactionCount)
 
-	record, closeRecord := sessionRecordSink(dbPath)
-	memories, globals, tally = loadSessionPassive(context.Background(), store, cfg, projectID, now, record, sessionID, sessionFrame{
+	frame := sessionFrame{
 		covered: covered,
 		project: project, cwd: cwd, learned: learned, tasks: tasks, decisions: decisions, interactionCount: interactionCount,
 		budgetReserve: handoffReserve(handoff),
-	})
+	}
+	fitFraming(projectID, &frame)
+	learned, tasks, decisions = frame.learned, frame.tasks, frame.decisions
+
+	record, closeRecord := sessionRecordSink(dbPath)
+	memories, globals, tally = loadSessionPassive(context.Background(), store, cfg, projectID, now, record, sessionID, frame)
 	closeRecord()
 
 	return

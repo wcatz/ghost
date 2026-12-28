@@ -272,3 +272,31 @@ func TestRenderUncarriedIDsKeepsBothBucketsApart(t *testing.T) {
 		t.Errorf("a bucket printed another's id: %q / %q", viaFileText, unnameableText)
 	}
 }
+
+// A token-shaped project id is withheld behind a placeholder, and the
+// placeholder is single-quoted in every command: pasted into a POSIX shell, an
+// unquoted <...> is a redirection and would create or truncate a file before
+// ghost rejects the command.
+func TestWithheldProjectIsQuotedInEveryCommand(t *testing.T) {
+	const project = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB"
+	const quoted = `--project '<project-withheld>'`
+	const unquoted = `--project <project-withheld>`
+
+	withdraw, ok := WithdrawCommand(project, "aaaa", "bbbb")
+	if !ok {
+		t.Fatal("WithdrawCommand refused ordinary ids")
+	}
+	resolve, _, _ := ResolveCommand(project, []string{"aaaa"})
+	for name, got := range map[string]string{
+		"ReassessCommand": ReassessCommand(project, 3),
+		"WithdrawCommand": withdraw,
+		"ResolveCommand":  resolve,
+	} {
+		if strings.Contains(got, unquoted) {
+			t.Errorf("%s printed the withheld project unquoted: %q", name, got)
+		}
+		if !strings.Contains(got, quoted) {
+			t.Errorf("%s = %q, want it to contain %q", name, got, quoted)
+		}
+	}
+}

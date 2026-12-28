@@ -10,6 +10,233 @@ import (
 	"github.com/wcatz/ghost/internal/reflection"
 )
 
+// TestReflectSupersessionDropClaimReachesMergedSuccessor covers a drop whose
+// named successor is merged with another row. The merge carries the
+// successor's identity, so it must inherit the dropped companion's decision
+// link even though the merge's emitted text no longer matches the successor's
+// own text.
+func TestReflectSupersessionDropClaimReachesMergedSuccessor(t *testing.T) {
+	store, ctx := newReflectStore(t, "proj")
+
+	const title = "Keep the corpus in one SQLite file"
+	const decision = "The corpus is stored in SQLite"
+	const rationale = "One file to copy and one file to back up"
+	decisionID, companionID, _, err := store.RecordDecision(ctx, "proj", title, decision, rationale, nil, nil)
+	if err != nil {
+		t.Fatalf("RecordDecision: %v", err)
+	}
+	companion, err := store.GetByIDs(ctx, []string{companionID})
+	if err != nil || len(companion) != 1 {
+		t.Fatalf("GetByIDs companion: %v (%d rows)", err, len(companion))
+	}
+
+	sContent := companion[0].Content + ", and one file to copy"
+	successorID, err := store.Create(ctx, "proj", memory.Memory{
+		Category:   "fact",
+		Content:    sContent,
+		Importance: 0.7,
+		Source:     "mcp",
+	})
+	if err != nil {
+		t.Fatalf("Create successor: %v", err)
+	}
+	xContent := "the relay teardown script only runs in staging"
+	xID, err := store.Create(ctx, "proj", memory.Memory{
+		Category:   "fact",
+		Content:    xContent,
+		Importance: 0.5,
+		Source:     "mcp",
+	})
+	if err != nil {
+		t.Fatalf("Create merge partner: %v", err)
+	}
+
+	mergedText := sContent + "; " + xContent
+	input := reflectInputFor(t, store, "proj")
+	llm := reflection.NewLlmConsolidator(stubHarness{reply: func() string {
+		return fmt.Sprintf(`{"learned_context":"ctx","ops":["drop %s reason: superseded by %s","merge %s,%s -> %s"]}`,
+			companionID, successorID, successorID, xID, mergedText)
+	}})
+	result, err := llm.Consolidate(ctx, input)
+	if err != nil {
+		t.Fatalf("Consolidate: %v", err)
+	}
+	if guarded := reflection.AuditGuardedDrops(input, result); len(guarded) != 0 {
+		t.Fatalf("the drop guard handed %d row(s) back: %+v — the fixture does not test the case", len(guarded), guarded)
+	}
+	projectMems, globalMems := splitByScope(result.Memories)
+	if len(globalMems) != 0 {
+		t.Fatalf("%d candidates are global: %+v", len(globalMems), result.Memories)
+	}
+	if _, err := applyReflection(ctx, store, "proj", projectMems, globalMems, "", false, replacedIDsFor(&result), nil); err != nil {
+		t.Fatalf("applyReflection: %v", err)
+	}
+
+	linked := liveRowsCarryingDecision(t, store, "proj", decisionID)
+	if len(linked) != 1 {
+		t.Fatalf("live rows carrying the decision's link: %d, want 1 — the merge lost the dropped companion's claim: %+v", len(linked), linked)
+	}
+	if linked[0].Content != mergedText || linked[0].Source != "reflection" {
+		t.Errorf("linked row = {content %q, source %q}, want the merge successor", linked[0].Content, linked[0].Source)
+	}
+	if got := deleteSuccessor(t, store, companionID); got != linked[0].ID {
+		t.Errorf("companion delete successor = %q, want the merge successor %s", got, linked[0].ID)
+	}
+
+	newDecisionID, _, _, err := store.RecordDecision(ctx, "proj", "Serve the corpus over the network", "The corpus is served by a service", "Several writers", nil, nil)
+	if err != nil {
+		t.Fatalf("RecordDecision new: %v", err)
+	}
+	retirement, err := store.SupersedeDecisionReport(ctx, "proj", decisionID, newDecisionID)
+	if err != nil {
+		t.Fatalf("SupersedeDecisionReport: %v", err)
+	}
+	if len(retirement.Ambiguous) != 0 || len(retirement.Retired) != 1 || retirement.Retired[0] != linked[0].ID {
+		t.Errorf("retirement = %+v, want only the merge successor %s retired", retirement, linked[0].ID)
+	}
+}
+
+// TestReflectSupersessionDropClaimReachesRewrittenSuccessor covers a drop
+// whose named successor is itself rewritten. The rewritten row carries the
+// successor's identity, so it must inherit the dropped companion's decision
+// link even though the rewrite's emitted text is new.
+func TestReflectSupersessionDropClaimReachesRewrittenSuccessor(t *testing.T) {
+	store, ctx := newReflectStore(t, "proj")
+
+	const title = "Keep the corpus in one SQLite file"
+	const decision = "The corpus is stored in SQLite"
+	const rationale = "One file to copy and one file to back up"
+	decisionID, companionID, _, err := store.RecordDecision(ctx, "proj", title, decision, rationale, nil, nil)
+	if err != nil {
+		t.Fatalf("RecordDecision: %v", err)
+	}
+	companion, err := store.GetByIDs(ctx, []string{companionID})
+	if err != nil || len(companion) != 1 {
+		t.Fatalf("GetByIDs companion: %v (%d rows)", err, len(companion))
+	}
+
+	sContent := companion[0].Content + ", and one file to copy"
+	successorID, err := store.Create(ctx, "proj", memory.Memory{
+		Category:   "fact",
+		Content:    sContent,
+		Importance: 0.7,
+		Source:     "mcp",
+	})
+	if err != nil {
+		t.Fatalf("Create successor: %v", err)
+	}
+	rewrittenText := strings.TrimSuffix(sContent, "copy") + "move"
+
+	input := reflectInputFor(t, store, "proj")
+	llm := reflection.NewLlmConsolidator(stubHarness{reply: func() string {
+		return fmt.Sprintf(`{"learned_context":"ctx","ops":["drop %s reason: superseded by %s","rewrite %s -> %s"]}`,
+			companionID, successorID, successorID, rewrittenText)
+	}})
+	result, err := llm.Consolidate(ctx, input)
+	if err != nil {
+		t.Fatalf("Consolidate: %v", err)
+	}
+	if guarded := reflection.AuditGuardedDrops(input, result); len(guarded) != 0 {
+		t.Fatalf("the drop guard handed %d row(s) back: %+v — the fixture does not test the case", len(guarded), guarded)
+	}
+	projectMems, globalMems := splitByScope(result.Memories)
+	if len(globalMems) != 0 {
+		t.Fatalf("%d candidates are global: %+v", len(globalMems), result.Memories)
+	}
+	if _, err := applyReflection(ctx, store, "proj", projectMems, globalMems, "", false, replacedIDsFor(&result), nil); err != nil {
+		t.Fatalf("applyReflection: %v", err)
+	}
+
+	linked := liveRowsCarryingDecision(t, store, "proj", decisionID)
+	if len(linked) != 1 {
+		t.Fatalf("live rows carrying the decision's link: %d, want 1 — the rewrite lost the dropped companion's claim: %+v", len(linked), linked)
+	}
+	if linked[0].Content != rewrittenText || linked[0].Source != "reflection" {
+		t.Errorf("linked row = {content %q, source %q}, want the rewritten successor", linked[0].Content, linked[0].Source)
+	}
+	if got := deleteSuccessor(t, store, companionID); got != linked[0].ID {
+		t.Errorf("companion delete successor = %q, want the rewritten successor %s", got, linked[0].ID)
+	}
+}
+
+// TestReflectSupersessionDropClaimDoesNotLeakToRewrittenSuccessorText covers
+// the drop of a decision companion whose successor is kept while another row
+// is rewritten to that successor's text. The dropped companion's claim belongs
+// to the kept successor alone, so the rewrite must not inherit its decision
+// link as a second live claimant.
+func TestReflectSupersessionDropClaimDoesNotLeakToRewrittenSuccessorText(t *testing.T) {
+	store, ctx := newReflectStore(t, "proj")
+
+	const title = "Keep the corpus in one SQLite file"
+	const decision = "The corpus is stored in SQLite"
+	const rationale = "One file to copy and one file to back up"
+	decisionID, companionID, _, err := store.RecordDecision(ctx, "proj", title, decision, rationale, nil, nil)
+	if err != nil {
+		t.Fatalf("RecordDecision: %v", err)
+	}
+	companion, err := store.GetByIDs(ctx, []string{companionID})
+	if err != nil || len(companion) != 1 {
+		t.Fatalf("GetByIDs companion: %v (%d rows)", err, len(companion))
+	}
+
+	sContent := companion[0].Content + ", and one file to copy"
+	successorID, err := store.Create(ctx, "proj", memory.Memory{
+		Category:   "fact",
+		Content:    sContent,
+		Importance: 0.7,
+		Source:     "mcp",
+	})
+	if err != nil {
+		t.Fatalf("Create successor: %v", err)
+	}
+	aContent := strings.TrimSuffix(sContent, "copy") + "move"
+	rewriteID, err := store.Create(ctx, "proj", memory.Memory{
+		Category:   "fact",
+		Content:    aContent,
+		Importance: 0.6,
+		Source:     "mcp",
+	})
+	if err != nil {
+		t.Fatalf("Create rewrite source: %v", err)
+	}
+
+	input := reflectInputFor(t, store, "proj")
+	result := consolidateForTest(t, input, func() string {
+		return fmt.Sprintf(`{"learned_context":"ctx","ops":["drop %s reason: superseded by %s","keep %s","rewrite %s -> %s"]}`,
+			companionID, successorID, successorID, rewriteID, sContent)
+	})
+	projectMems, globalMems := splitByScope(result.Memories)
+	if len(globalMems) != 0 {
+		t.Fatalf("%d candidates are global: %+v", len(globalMems), result.Memories)
+	}
+	if _, err := applyReflection(ctx, store, "proj", projectMems, globalMems, "", false, replacedIDsFor(&result), nil); err != nil {
+		t.Fatalf("applyReflection: %v", err)
+	}
+
+	linked := liveRowsCarryingDecision(t, store, "proj", decisionID)
+	if len(linked) != 1 || linked[0].ID != successorID {
+		t.Fatalf("live rows carrying the decision's link = %+v, want only the kept successor %s", linked, successorID)
+	}
+	if _, err := store.GetMemoryContent(ctx, companionID); err == nil {
+		t.Errorf("the dropped companion %s survived", companionID)
+	}
+
+	newDecisionID, _, _, err := store.RecordDecision(ctx, "proj", "Serve the corpus over the network", "The corpus is served by a service", "Several writers", nil, nil)
+	if err != nil {
+		t.Fatalf("RecordDecision new: %v", err)
+	}
+	retirement, err := store.SupersedeDecisionReport(ctx, "proj", decisionID, newDecisionID)
+	if err != nil {
+		t.Fatalf("SupersedeDecisionReport: %v", err)
+	}
+	if len(retirement.Ambiguous) != 0 {
+		t.Errorf("Ambiguous = %v, want none", retirement.Ambiguous)
+	}
+	if len(retirement.Retired) != 1 || retirement.Retired[0] != successorID {
+		t.Errorf("retirement = %+v, want the kept successor %s retired", retirement, successorID)
+	}
+}
+
 // TestReflectKeepsADecisionLinkWhenTheSuccessorIsKept covers the drop whose
 // named successor the response KEEPS.
 //

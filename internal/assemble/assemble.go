@@ -46,11 +46,12 @@ const (
 // for the agent and source_ref display caps (MaxRenderedAgentLen,
 // MaxRenderedSourceRefLen), which are applied to the raw value before folding.
 type Slice struct {
-	Bucket                string
-	MaxItems              int // 0 = unbounded within this slice
-	MaxBytes              int // item-content bytes; 0 = unbounded within this slice
-	ClampBytes            int // 0 = no per-item presentation clamp
-	DropDemotedLosers     bool
+	Bucket            string
+	MaxItems          int // 0 = unbounded within this slice
+	MaxBytes          int // item-content bytes; 0 = unbounded within this slice
+	ClampBytes        int // 0 = no per-item presentation clamp
+	DropDemotedLosers bool
+	// DemoteOnlyWhenOverCap is deprecated and ignored; see memory.SlicePolicy.
 	DemoteOnlyWhenOverCap bool
 
 	OverFetch          int
@@ -512,6 +513,11 @@ const ReasonSliceBudget = reasonSliceBudget
 // ReasonBudgetDropped is the response-fit stage reason for a row cut to fit
 // the response byte cap.
 const ReasonBudgetDropped = reasonBudgetDropped
+
+// ReasonAllOverBudget is the empty reason for a block whose every row was cut
+// to fit the response byte cap. It is exported beside the other reasons so a
+// surface filling its own record names the token from the one definition.
+const ReasonAllOverBudget = reasonAllOverBudget
 
 // StageValidity is the trace stage token for a row withheld by its validity
 // window.

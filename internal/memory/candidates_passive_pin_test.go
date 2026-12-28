@@ -390,3 +390,57 @@ func TestTwoPinnedNearDuplicatesBothStayOnTheGlobalDropBucket(t *testing.T) {
 		})
 	}
 }
+
+// TestAProtectedNearDuplicateKeepsItsRankInReorderOnlyPolicies: a protected
+// row (pinned, or persistent through RetentionExempt) is never the loser of a
+// near-duplicate pair, so a reorder-only policy must not demote it behind lower-
+// ranked rows. Both endpoints protected leaves nearDuplicatePenaltyRows with the
+// lower-ranked row as loser, and the filter that spares it must run even when
+// the policy removes no losers.
+func TestAProtectedNearDuplicateKeepsItsRankInReorderOnlyPolicies(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		pinned    bool
+		retention string
+	}{
+		{"pinned", true, ""},
+		{"persistent", false, RetentionPersistent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := []pinSlotRow{
+				{id: "pair_hi", project: "proj", category: "fact", importance: 1.0, pinned: tc.pinned},
+				{id: "pair_lo", project: "proj", category: "fact", importance: 0.99, pinned: tc.pinned},
+			}
+			for i := 0; i < 20; i++ {
+				rows = append(rows, pinSlotRow{
+					id: fmt.Sprintf("lower_%02d", i), project: "proj", category: "fact",
+					importance: 0.50 - float32(i)*0.01, pinned: tc.pinned,
+				})
+			}
+			st := pinSlotStore(t, 0, rows...)
+			if tc.retention != "" {
+				if _, err := st.db.Exec(`UPDATE memories SET retention = ? WHERE project_id = 'proj'`, tc.retention); err != nil {
+					t.Fatalf("set retention: %v", err)
+				}
+			}
+			if err := st.CreateLink(context.Background(), "pair_hi", "pair_lo", "duplicate", 1, "manual"); err != nil {
+				t.Fatalf("CreateLink: %v", err)
+			}
+			for name, pol := range map[string]SlicePolicy{"session": pinSessionPolicy(), "union": pinUnionPolicy()} {
+				t.Run(name, func(t *testing.T) {
+					set, err := st.Candidates(context.Background(), passiveRequest("proj", pol))
+					if err != nil {
+						t.Fatalf("Candidates: %v", err)
+					}
+					ids := passiveIDs(set)
+					if len(ids) < 3 {
+						t.Fatalf("rows = %v, want the pair and the lower-ranked rows", ids)
+					}
+					if ids[0] != "pair_hi" || ids[1] != "pair_lo" {
+						t.Errorf("head = %v, want [pair_hi pair_lo]: the protected near-duplicate loser was demoted behind lower-ranked rows", ids[:3])
+					}
+				})
+			}
+		})
+	}
+}

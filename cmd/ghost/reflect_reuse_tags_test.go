@@ -100,19 +100,21 @@ func TestAReflectReuseChangesTagsWithoutChangingAnyRecordedColumn(t *testing.T) 
 // seedContainmentPair writes the two memories whose merge lands on the second one.
 // The tag sets are what make the case: the longer row does NOT carry the shorter
 // row's tag, so the union the merge builds is a tag the reused row has never had.
+// Both rows already carry reflection provenance, so absorbing the contained row
+// moves no recorded column and the fixture stays about tags.
 func seedContainmentPair(t *testing.T, s *memory.Store, dbPath, project string) (short, longer string) {
 	t.Helper()
 	ctx := context.Background()
 	short, err := s.Create(ctx, project, memory.Memory{
 		Category: "pattern", Content: "the relay is reached over the vpn bastion",
-		Source: "mcp", Importance: 0.5, Tags: []string{"vpn"},
+		Source: "reflection", Importance: 0.5, Tags: []string{"vpn"},
 	})
 	if err != nil {
 		t.Fatalf("Create the shorter fact: %v", err)
 	}
 	longer, err = s.Create(ctx, project, memory.Memory{
 		Category: "pattern", Content: "the relay is reached over the vpn bastion in staging",
-		Source: "mcp", Importance: 0.5, Tags: []string{"bastion"},
+		Source: "reflection", Importance: 0.5, Tags: []string{"bastion"},
 	})
 	if err != nil {
 		t.Fatalf("Create the longer fact: %v", err)

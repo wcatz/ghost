@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -190,7 +191,7 @@ func runLifecycle() int {
 			firstPhaseErr = msg
 		}
 	}
-	if reflectSkipped {
+	if reflectSkipped && projectHasConsolidatableInput(projectName) {
 		recordFailure("reflect", mcpinit.NoLLMBackendError)
 	}
 
@@ -281,6 +282,37 @@ func runLifecycle() int {
 		return 1
 	}
 	return 0
+}
+
+// projectHasConsolidatableInput reports whether projectName still has at least
+// one memory the reflect phase may consolidate. Any condition that prevents a
+// confident zero — a missing or unreadable store, an unresolved project, a
+// failed count — reports true, so the caller keeps its existing failure
+// record rather than treating an error as a frozen project.
+func projectHasConsolidatableInput(projectName string) bool {
+	dataDir, err := config.DataDirPath()
+	if err != nil {
+		return true
+	}
+	db, err := memory.OpenReadDB(filepath.Join(dataDir, "ghost.db"))
+	if err != nil {
+		return true
+	}
+	defer db.Close() //nolint:errcheck
+	store := memory.NewStore(db, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// A miss is an empty id with a nil error, and counting it would read as a
+	// confident zero.
+	projectID, _, err := store.ResolveProject(ctx, projectName)
+	if err != nil || projectID == "" {
+		return true
+	}
+	count, err := store.CountConsolidatableMemories(ctx, projectID)
+	if err != nil {
+		return true
+	}
+	return count > 0
 }
 
 // lifecyclePhaseOutcome is what one phase's iteration decided for the chain.
@@ -1090,10 +1122,12 @@ func (o promotionOutcome) keptInProject() int {
 //
 // After a write that handed the corpus to a project replace, the caller has
 // already read the count off the replace (promotion.retained): the corpus rows
-// it left live plus the rows it wrote. Counting one per proposal got a refused
-// merge wrong — the store writes no row for it and keeps all N of its sources,
-// so the project holds N rows where the proposal counted one. retainedKnown is
-// false before the write and on a dry run, where the fallbacks above still apply.
+// it left live plus the rows it wrote. A returned candidate is written inside
+// that replace, so Retained already counts it. Counting one per proposal also
+// got a refused merge wrong — the store writes no row for it and keeps all N of
+// its sources, so the project holds N rows where the proposal counted one.
+// retainedKnown is false before the write and on a dry run, where the fallbacks
+// above still apply.
 func reflectRetained(projectMems, globalMems []reflection.ReflectMemory, promoteGlobals bool, promotion promotionOutcome) int {
 	if promotion.retainedKnown {
 		return promotion.retained
@@ -1102,6 +1136,22 @@ func reflectRetained(projectMems, globalMems []reflection.ReflectMemory, promote
 		return len(projectMems) + promotion.keptInProject()
 	}
 	return len(projectMems) + len(globalMems)
+}
+
+// reflectPromotionOutcomeAfterApply records the retained row count after an
+// apply. When a project replace ran, its Retained already includes rows it left
+// live, rows it wrote, and any returned candidate written inside that same
+// replace. A global-only apply runs no replace and leaves the consolidatable
+// corpus in place; returned candidates were written back into the project.
+func reflectPromotionOutcomeAfterApply(promotion promotionOutcome, liveCount, droppedProjectRetained int, replaceRan bool) promotionOutcome {
+	if replaceRan {
+		promotion.retained = droppedProjectRetained
+		promotion.retainedKnown = true
+		return promotion
+	}
+	promotion.retained = liveCount
+	promotion.retainedKnown = true
+	return promotion
 }
 
 // reductionWarnMinInput is the corpus size below which no ratio is reported.
@@ -1279,14 +1329,14 @@ const maxConsolidationInput = reflection.MaxConsolidationInput
 //
 // What to do names only actions that shrink the consolidatable set: a
 // resolved memory and an expired session memory removed by a prune are no
-// longer in it. The project operand renders through reflectProjectLabel so a
+// longer in it. The project operand renders through lifecycleProjectLabel so a
 // token-shaped value is withheld rather than printed. A pure function, because
 // runReflect exits the process.
 func consolidationBound(projectName string, n int, skipUnchanged, apply bool) (line string, refuse bool) {
 	if n <= maxConsolidationInput {
 		return "", false
 	}
-	projectLabel := reflectProjectLabel(projectName)
+	projectLabel := lifecycleProjectLabel(projectName)
 	fix := fmt.Sprintf("consolidate it, bring it to at most %d: `ghost resolve <project> --apply` marks resolved-evidence memories and `ghost prune --project <project> --apply` removes expired session ones (pinned, manual and persistent memories do not count)",
 		maxConsolidationInput)
 	if skipUnchanged && apply {
@@ -1522,12 +1572,12 @@ func reflectProjectHeader(projectName, projectID string) string {
 	if placeholder, withheld := memory.TokenGuardPlaceholder("project", projectID); withheld {
 		renderedProjectID = placeholder
 	}
-	return fmt.Sprintf("Project:      %s (%s)", reflectProjectLabel(projectName), renderedProjectID)
+	return fmt.Sprintf("Project:      %s (%s)", lifecycleProjectLabel(projectName), renderedProjectID)
 }
 
-// reflectProjectLabel renders the reflect project operand as a line label: the
+// lifecycleProjectLabel renders a project operand as a line label: the
 // guard placeholder when it is token-shaped, otherwise assemble.Label.
-func reflectProjectLabel(projectName string) string {
+func lifecycleProjectLabel(projectName string) string {
 	if placeholder, withheld := memory.TokenGuardPlaceholder("project", projectName); withheld {
 		return placeholder
 	}
@@ -1567,7 +1617,7 @@ func runReflect() {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("Restored %d memories from snapshot for %s\n", res.Restored, reflectProjectLabel(projectName))
+		fmt.Printf("Restored %d memories from snapshot for %s\n", res.Restored, lifecycleProjectLabel(projectName))
 		// An undo the snapshot cannot complete is said so, not assumed: a
 		// snapshot taken before the retention column recorded no tier, so
 		// those rows keep the tier they had rather than the one they were
@@ -1577,6 +1627,58 @@ func runReflect() {
 				res.UncapturedRetention)
 		}
 		return
+	}
+
+	// Unconditional selection refusals stay ahead of the empty-input no-op:
+	// these combinations are rejected whatever the project holds.
+	if tierValue == "haiku" {
+		// Removed: Ghost's memory management no longer calls the Anthropic
+		// API. Use --tier auto (default), --tier cli, or --tier opencode.
+		fmt.Fprintln(os.Stderr, "error: haiku tier removed — Ghost's memory management no longer calls the Anthropic API; use --tier auto (default) or --tier cli")
+		os.Exit(1)
+	}
+	if tierValue == "sqlite" && requireLLM {
+		fmt.Fprintln(os.Stderr, "error: --require-llm conflicts with --tier sqlite")
+		os.Exit(1)
+	}
+
+	// Decide whether the project has any consolidatable input before selecting
+	// or refusing a backend. A project whose live rows are all frozen needs no
+	// model, so an unavailable CLI must not fail the run before the no-op is
+	// reached. The count is read before loading rows so an over-bound project
+	// is still refused from the count alone.
+	consolidatableCount, err := store.CountConsolidatableMemories(ctx, projectID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: count consolidatable memories: %v\n", err)
+		os.Exit(1)
+	}
+	if consolidatableCount == 0 {
+		existingMemories, err := store.GetAll(ctx, projectID, -1)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: get memories: %v\n", err)
+			os.Exit(1)
+		}
+		live := consolidatable(existingMemories)
+		if len(live) == 0 {
+			resolvedCount := 0
+			for _, m := range existingMemories {
+				if m.ResolvedAt != nil {
+					resolvedCount++
+				}
+			}
+			if !apply {
+				fmt.Println("DRY RUN (use --apply to save results)")
+				fmt.Println()
+			}
+			fmt.Println(reflectProjectHeader(projectName, projectID))
+			if resolvedCount > 0 {
+				fmt.Printf("Memories:     %d existing (%d resolved, excluded from consolidation)\n", len(existingMemories), resolvedCount)
+			} else {
+				fmt.Printf("Memories:     %d existing\n", len(existingMemories))
+			}
+			fmt.Printf("No consolidatable memories for project %s; skipping consolidation (no LLM call).\n", lifecycleProjectLabel(projectName))
+			return
+		}
 	}
 
 	// An explicit --source always wins; otherwise the auto tier needs the
@@ -1622,11 +1724,6 @@ func runReflect() {
 	// to the standard tier switch.
 	if consolidator == nil {
 		switch tierValue {
-		case "haiku":
-			// Removed: Ghost's memory management no longer calls the Anthropic
-			// API. Use --tier auto (default), --tier cli, or --tier opencode.
-			fmt.Fprintln(os.Stderr, "error: haiku tier removed — Ghost's memory management no longer calls the Anthropic API; use --tier auto (default) or --tier cli")
-			os.Exit(1)
 		case "cli":
 			binary := "claude"
 			if cfg.CLI.ClaudeBinary != "" {
@@ -1656,10 +1753,6 @@ func runReflect() {
 			}
 			consolidator = gatedLLMTier(reflection.NewNamedConsolidator(ai.NewOpenCodeClientWithBinary(binary), "opencode"), logger)
 		case "sqlite":
-			if requireLLM {
-				fmt.Fprintln(os.Stderr, "error: --require-llm conflicts with --tier sqlite")
-				os.Exit(1)
-			}
 			consolidator = reflection.NewSQLiteConsolidator()
 		default: // "auto"
 			// Route through the calling harness resolved by detectPhaseSource
@@ -1712,16 +1805,11 @@ func runReflect() {
 		fmt.Fprintf(os.Stderr, "error: get timestamp: %v\n", err)
 		os.Exit(1)
 	}
-	// Check the consolidation bound from the count alone first, without
-	// loading row content: an over-bound project is skipped (or refused)
-	// here, and materialising every row's full content only to discard it is
-	// the cost the bound exists to make cheap. Rows are loaded only for a
-	// project that is within the bound.
-	consolidatableCount, err := store.CountConsolidatableMemories(ctx, projectID)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: count consolidatable memories: %v\n", err)
-		os.Exit(1)
-	}
+	// Check the consolidation bound from the count read before backend
+	// selection, without loading row content: an over-bound project is
+	// skipped (or refused) here, and materialising every row's full content
+	// only to discard it is the cost the bound exists to make cheap. Rows are
+	// loaded only for a project that is within the bound.
 	if line, refuse := consolidationBound(projectName, consolidatableCount, skipUnchanged, apply); line != "" {
 		if refuse {
 			fmt.Fprint(os.Stderr, line)
@@ -1787,6 +1875,15 @@ func runReflect() {
 		fmt.Printf("Memories:     %d existing (%d resolved, excluded from consolidation)\n", len(existingMemories), resolvedCount)
 	} else {
 		fmt.Printf("Memories:     %d existing\n", len(existingMemories))
+	}
+	// A project whose live rows are all frozen (pinned, persistent, manual,
+	// builtin or resolved) has nothing to consolidate. Calling the harness
+	// with an empty id list cannot succeed — the reader refuses an empty ops
+	// array — so the run is a successful no-op that spawns no harness and
+	// leaves no failure marker.
+	if len(live) == 0 {
+		fmt.Printf("No consolidatable memories for project %s; skipping consolidation (no LLM call).\n", lifecycleProjectLabel(projectName))
+		return
 	}
 	fmt.Println("Running consolidation...")
 
@@ -1964,20 +2061,22 @@ func runReflect() {
 	// A DRY RUN reports it here: it writes nothing, so nothing can fail. It
 	// counts the proposals BEFORE the drop, because the drop of a token-shaped
 	// proposal happens inside applyReflection, which a dry run never calls, so
-	// its count can differ from the count the apply prints. An apply reports it
-	// after the write instead, in BOTH promotion states, because the count does
-	// move there: the write boundary drops a proposal whose content holds a
-	// token-shaped value, and a proposal that was never written is not a memory
-	// the project holds. Counting the caller's pre-drop lists said the corpus
-	// kept more than it did — a round whose every proposal was dropped wrote
-	// nothing and still announced a reduction, and a round that kept a third of
-	// the corpus after a partial drop reported the pre-drop count, which crossed
-	// the line the warning names. The promotion-on branch already reported after
-	// the write, from the post-drop sets, for the same reason and one more: a
-	// candidate that fails to become a _global row lands back in the project, so
-	// a pre-apply count of projectMems alone understates retention by the whole
-	// candidate set.
+	// its count can differ from the count the apply prints. The drop disposition
+	// itself is surfaced here so the preview does not hide that --apply will
+	// refuse the proposal. An apply reports it after the write instead, in BOTH
+	// promotion states, because the count does move there: the write boundary
+	// drops a proposal whose content holds a token-shaped value, and a proposal
+	// that was never written is not a memory the project holds. Counting the
+	// caller's pre-drop lists said the corpus kept more than it did — a round
+	// whose every proposal was dropped wrote nothing and still announced a
+	// reduction, and a round that kept a third of the corpus after a partial
+	// drop reported the pre-drop count, which crossed the line the warning
+	// names. The promotion-on branch already reported after the write, from the
+	// post-drop sets, for the same reason and one more: a candidate that fails
+	// to become a _global row lands back in the project, so a pre-apply count
+	// of projectMems alone understates retention by the whole candidate set.
 	if !apply {
+		dropCredentialProposals(projectMems, globalMems)
 		reportReductionWarning(os.Stderr, live, projectMems, globalMems, parsed.promoteGlobals, promotionOutcome{})
 		fmt.Println("Dry run complete. Re-run with --apply to save these results.")
 		return
@@ -2065,6 +2164,7 @@ func runReflect() {
 		overflowed:    droppedProject.Overflow + droppedGlobal.Overflow,
 		overflowLinks: droppedProject.OverflowLinks + droppedGlobal.OverflowLinks,
 		credDropped:   credDropped,
+		refusalKept:   droppedProject.RefusalKept + droppedGlobal.RefusalKept,
 	}
 	if promoted > 0 {
 		fmt.Printf("Promoted %d/%d global memories\n", promoted, len(globalMems))
@@ -2136,25 +2236,9 @@ func runReflect() {
 		// cross-project candidates are folded into it, and a reflect of _global
 		// folds them too; with promotion on a project proposal is what makes
 		// the replace run. A global-only apply runs no replace and consumes
-		// nothing, so the project still holds every consolidatable row it held,
-		// and the candidates it could not promote are written back on top of
-		// those.
-		replaceRan := len(keptProjectMems) > 0 ||
-			((!parsed.promoteGlobals || projectID == memory.GlobalProjectID) && len(keptGlobalMems) > 0)
-		switch {
-		case replaceRan:
-			// The replace's Retained is the corpus rows it left live plus the
-			// rows it wrote; the candidates that failed to promote are written
-			// into the project AFTER it, so they are rows on top of that.
-			promotion.retained = droppedProject.Retained + len(keptMems)
-			promotion.retainedKnown = true
-		default:
-			// A global-only apply runs no replace and consumes nothing, so the
-			// project still holds every consolidatable row it held — keptMems
-			// among them — and they are the whole of what is retained.
-			promotion.retained = len(live)
-			promotion.retainedKnown = true
-		}
+		// nothing, so the project still holds every consolidatable row it held.
+		replaceRan := appliedRes.ReplaceRan
+		promotion = reflectPromotionOutcomeAfterApply(promotion, len(live), droppedProject.Retained, replaceRan)
 		reportReductionWarning(os.Stderr, live, keptProjectMems, keptGlobalMems, parsed.promoteGlobals, promotion)
 	}
 
@@ -2209,6 +2293,10 @@ func runReflect() {
 		fmt.Fprintf(os.Stderr, "note: %d proposal(s) were held back because their memories were written in the same second this pass started; run the pass again to apply them\n", refusals.sameSecond)
 	}
 
+	actionablePreserved := len(preserved) - refusals.refusalKept
+	if actionablePreserved < 0 {
+		actionablePreserved = 0
+	}
 	// A save that raced the LLM round trip is preserved untouched by
 	// ReplaceNonManual and is merged by the NEXT reflection. Recording a
 	// fingerprint over the post-apply corpus would absorb that survivor and make
@@ -2228,12 +2316,8 @@ func runReflect() {
 		// permanently, which is how a stored credential stops being revisited at
 		// all. The round did not happen; it must not be recorded as having.
 		fmt.Fprintln(os.Stderr, "note: nothing was written this round, so no skip fingerprint is recorded — the next run will reconsider this project")
-	} else if len(preserved) > 0 && refusals.dropped() > 0 {
-		fmt.Fprintf(os.Stderr, "note: %d memory(ies) were kept untouched (edited, saved, or claimed by a dropped emission), and %s were dropped; not recording the skip fingerprint so the next run re-merges them\n", len(preserved), refusals.droppedPhrase())
-	} else if len(preserved) > 0 {
-		fmt.Fprintf(os.Stderr, "note: %d memory(ies) were kept untouched (edited, saved, or claimed by a dropped emission); not recording the skip fingerprint so the next run re-merges them\n", len(preserved))
-	} else if refusals.dropped() > 0 {
-		fmt.Fprintf(os.Stderr, "note: %s and were dropped; not recording the skip fingerprint so the next run can consolidate the project again\n", refusals.claimedPhrase())
+	} else if note := reflectPreservedNote(actionablePreserved, refusals); note != "" {
+		fmt.Fprintf(os.Stderr, "note: %s\n", note)
 	} else if postMemories, err := store.GetAll(ctx, projectID, -1); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: record reflect signature: reload memories: %v\n", err)
 	} else if err := store.SetReflectInputSignature(ctx, projectID, reflection.InputSignature(consolidatable(postMemories))); err != nil {
@@ -2806,8 +2890,12 @@ func reassessConsensusNote(projectName string, apply bool, consensus, byVerdict 
 	if !apply || byVerdict <= 0 || consensus >= supersede.MinConsensus {
 		return ""
 	}
-	return fmt.Sprintf("  note: that withdrew %d edge(s) on ONE classifier verdict each; `%s` withdraws one only when all %d passes agree on it, at %dx the classify calls\n",
+	note := fmt.Sprintf("  note: that withdrew %d edge(s) on ONE classifier verdict each; `%s` withdraws one only when all %d passes agree on it, at %dx the classify calls\n",
 		byVerdict, followup.ReassessCommand(projectName, supersedeConsensusRecommended), supersedeConsensusRecommended, supersedeConsensusRecommended)
+	if _, withheld := memory.TokenGuardPlaceholder("project", projectName); withheld {
+		note += "  (name the project in place of '<project-withheld>'; the stored project id was withheld)\n"
+	}
+	return note
 }
 
 // supersedeConsensusRecommended is the N the CLI names when it tells an operator
@@ -2854,7 +2942,7 @@ func supersedeWithdrawReport(projectName string, res supersede.WithdrawResult, a
 	// "2 supersedes edge(s) named" over two 'causes' rows is a claim about edges
 	// the operator never named, and it is the number they quote when they ask
 	// why a 'causes' pair could not be withdrawn.
-	fmt.Fprintf(&b, "%s: %d %s edge(s) named, %s %d\n", assemble.Label(projectName), res.Resolved, relationsNamed(res.Links), verb, count)
+	fmt.Fprintf(&b, "%s: %d %s edge(s) named, %s %d\n", lifecycleProjectLabel(projectName), res.Resolved, relationsNamed(res.Links), verb, count)
 	for _, l := range res.Links {
 		marker := "would withdraw"
 		if apply {
@@ -3024,7 +3112,7 @@ func supersedeReassessReport(projectName string, res supersede.ReassessResult, a
 		gateNote = fmt.Sprintf(", consensus %d", res.Consensus)
 	}
 	fmt.Fprintf(&b, "%s: %d live supersedes edge(s), %d not judged, %d vetoed, %d still supersedes, %d neither, %d causes, %d reversed, %d UNKNOWN%s%s, %s %d, %s %d causes edge(s)%s (%d classify call(s)%s)\n",
-		assemble.Label(projectName), res.Loaded, res.Skipped, res.Vetoed, res.Confirmed, res.Neither, res.Causes, res.Reversed,
+		lifecycleProjectLabel(projectName), res.Loaded, res.Skipped, res.Vetoed, res.Confirmed, res.Neither, res.Causes, res.Reversed,
 		res.Unclassified, unjudgedNote, gateNote, verb, count, causesVerb, res.CausesWithdrawn, sweptNote, calls, retryNote(retries))
 	for _, w := range withdrawn {
 		// Three markers, because under --apply a row can be neither of the two
@@ -3165,7 +3253,7 @@ func supersedeReassessReport(projectName string, res supersede.ReassessResult, a
 				fmt.Fprintf(&b, "      %s -> %s  [not nameable from the CLI: an id beginning with a dash is a flag to the\n"+
 					"       argument parser, so no --withdraw command can carry it. Withdraw it with the MCP tool\n"+
 					"       ghost_link_withdraw, which parses no flags: project_id %s, source_id %s, target_id %s]\n",
-					shortID(e.SourceID), shortID(e.TargetID), assemble.Label(projectName),
+					shortID(e.SourceID), shortID(e.TargetID), lifecycleProjectLabel(projectName),
 					assemble.Token(e.SourceID), assemble.Token(e.TargetID))
 			}
 		}
@@ -3285,7 +3373,7 @@ func supersedeReport(projectName string, res supersede.Result, verb string, appl
 		supersedesCount, causesCount = res.Created, res.CausesWritten
 	}
 	out := fmt.Sprintf("%s: %d candidate pairs in %d classify call(s)%s, %d cached, %d supersedes, %d causes, %d reclassified, %s\n",
-		assemble.Label(projectName), res.Candidates, calls, retryNote(retries), res.Skipped, supersedesCount, causesCount, res.Reclassified, verb)
+		lifecycleProjectLabel(projectName), res.Candidates, calls, retryNote(retries), res.Skipped, supersedesCount, causesCount, res.Reclassified, verb)
 	// The gate's own line, and it is printed BEFORE the not-agreed rows because
 	// it is what makes those rows readable: without the multiplier on the page, a
 	// reader cannot tell an empty consensus result from a pass that found nothing
@@ -4804,7 +4892,7 @@ func resolveMarkReport(projectName string, res resolve.MarkResult, apply bool) s
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s: %d named, %s %d, %d already resolved, %d pinned, %d in a standing category, %d persistent tier, %d declined\n",
-		assemble.Label(projectName), res.Resolved, verb, count, res.AlreadyResolved, res.Pinned, res.ExemptCategory, res.PersistentTier, res.Declined)
+		lifecycleProjectLabel(projectName), res.Resolved, verb, count, res.AlreadyResolved, res.Pinned, res.ExemptCategory, res.PersistentTier, res.Declined)
 	for _, m := range res.Memories {
 		// The default is the CLAIM, not the absence of one, and that ordering is
 		// deliberate: a state this switch does not know about must fall through
@@ -4858,6 +4946,9 @@ func resolveMarkReport(projectName string, res resolve.MarkResult, apply bool) s
 			viaFileText, unnameableText := followup.RenderUncarriedIDs(viaFileOnly, unnameable)
 			if cmd != "" {
 				fmt.Fprintf(&b, "\nTo put any of these back into session injection, clear the stamp on exactly them:\n  %s\n", cmd)
+				if _, withheld := memory.TokenGuardPlaceholder("project", projectName); withheld {
+					b.WriteString("  (name the project in place of '<project-withheld>'; the stored project id was withheld)\n")
+				}
 			}
 			if len(viaFileOnly) > 0 {
 				// Named rather than dropped, for internal/followup's reason: `--only`
@@ -4906,7 +4997,7 @@ func resolveSummaryLine(projectName string, res resolve.Result, apply bool, conf
 		count = res.Resolved
 	}
 	line := fmt.Sprintf("%s: %d loaded, %d after prefilter, %d confirmed evidence, %d KEEP vetoed, %d KEEP cached, %d UNKNOWN, %s %d (%d classify call(s))",
-		assemble.Label(projectName), res.Loaded, res.Candidates, res.Confirmed+res.Superseded+res.Corrected,
+		lifecycleProjectLabel(projectName), res.Loaded, res.Candidates, res.Confirmed+res.Superseded+res.Corrected,
 		res.Vetoed, res.Skipped, res.Unknown, verb, count, calls)
 	// A confirmed row another writer rewrote while it was being classified is not
 	// stamped (#1052). It is named here rather than silently missing from the
@@ -4943,7 +5034,7 @@ func reassessSummaryLine(projectName string, res resolve.ReassessResult, apply b
 		scoped = fmt.Sprintf("%d already resolved", res.Loaded)
 	}
 	return fmt.Sprintf("%s: %s, %d KEEP vetoed, %d KEEP cached, %d still RESOLVED, %d still asserted by a link or correction, %d UNKNOWN, %s %d (%d classify call(s))\n",
-		assemble.Label(projectName), scoped, res.Vetoed, res.Cached, res.StillResolved, res.Demoted, res.Unknown, verb, count, calls)
+		lifecycleProjectLabel(projectName), scoped, res.Vetoed, res.Cached, res.StillResolved, res.Demoted, res.Unknown, verb, count, calls)
 }
 
 // reassessMissLines renders one line per selector that named no memory the
@@ -5176,7 +5267,7 @@ func staleReportID(id string, whole bool) string {
 // because ghost_memory_update looks an id up exactly.
 func resolveStaleReportText(projectName, projectID string, res resolve.StaleReport) string {
 	var b strings.Builder
-	label := assemble.Label(projectName)
+	label := lifecycleProjectLabel(projectName)
 	fmt.Fprintf(&b, "%s: stale-status candidates older than %s (cutoff %s): %d\n",
 		label, res.OlderThan, res.Cutoff.UTC().Format("2006-01-02"), len(res.Candidates))
 	if projectID == memory.GlobalProjectID {
@@ -5274,11 +5365,28 @@ type reflectRefusals struct {
 	// credDropped is the proposals dropped because they held a token-shaped
 	// value (#1565).
 	credDropped int
+	// refusalKept is the number of preserved rows kept only because a
+	// scope/overflow refusal named them. They are preserved per contract but
+	// are not a reason to suppress the skip fingerprint.
+	refusalKept int
 }
 
 // dropped is every refused emission, whatever the reason: the ones whose
 // claimed row moved and the ones held back by the window's fail-safe.
 func (r reflectRefusals) dropped() int { return r.changed + r.sameSecond }
+
+func reflectPreservedNote(actionablePreserved int, refusals reflectRefusals) string {
+	if actionablePreserved > 0 && refusals.dropped() > 0 {
+		return fmt.Sprintf("%d memory(ies) were kept untouched (edited, saved, or claimed by a dropped emission), and %s were dropped; not recording the skip fingerprint so the next run re-merges them", actionablePreserved, refusals.droppedPhrase())
+	}
+	if actionablePreserved > 0 {
+		return fmt.Sprintf("%d memory(ies) were kept untouched (edited, saved, or claimed by a dropped emission); not recording the skip fingerprint so the next run re-merges them", actionablePreserved)
+	}
+	if refusals.dropped() > 0 {
+		return fmt.Sprintf("%s and were dropped; not recording the skip fingerprint so the next run can consolidate the project again", refusals.claimedPhrase())
+	}
+	return ""
+}
 
 // droppedPhrase names the refused emissions for the note that counts them
 // beside the rows that were kept untouched.

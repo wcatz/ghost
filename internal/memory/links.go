@@ -212,6 +212,100 @@ func insertLinkTx(ctx context.Context, tx *sql.Tx, sourceID, targetID, relation 
 	return nil
 }
 
+// moveLinksToSuccessorTx re-points a replaced row's live links at its successor
+// before the row is deleted, because memory_links cascades on both endpoints.
+// Edges that would become self-links are dropped, symmetric relations stay in
+// canonical order, and a collision on the same edge keeps the stronger strength.
+// A moved edge whose endpoints would conflict in scope is dropped.
+func moveLinksToSuccessorTx(ctx context.Context, tx *sql.Tx, oldID, successorID string) error {
+	if oldID == "" || successorID == "" || oldID == successorID {
+		return nil
+	}
+	successorScope, err := memoryScopeTx(ctx, tx, successorID)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT source_id, target_id, relation, strength, source, created_at
+		FROM memory_links
+		WHERE invalidated_at IS NULL AND (source_id = ? OR target_id = ?)
+	`, oldID, oldID)
+	if err != nil {
+		return fmt.Errorf("read links of %s: %w", RefusalArg("memory_id", oldID), err)
+	}
+	var live []Link
+	for rows.Next() {
+		var l Link
+		if err := rows.Scan(&l.SourceID, &l.TargetID, &l.Relation, &l.Strength, &l.Source, &l.CreatedAt); err != nil {
+			rows.Close() //nolint:errcheck
+			return fmt.Errorf("scan links of %s: %w", RefusalArg("memory_id", oldID), err)
+		}
+		live = append(live, l)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close() //nolint:errcheck
+		return fmt.Errorf("read links of %s: %w", RefusalArg("memory_id", oldID), err)
+	}
+	rows.Close() //nolint:errcheck
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM memory_links WHERE source_id = ? OR target_id = ?
+	`, oldID, oldID); err != nil {
+		return fmt.Errorf("remove links of %s: %w", RefusalArg("memory_id", oldID), err)
+	}
+	for _, l := range live {
+		sourceID, targetID := l.SourceID, l.TargetID
+		if sourceID == oldID {
+			sourceID = successorID
+		}
+		if targetID == oldID {
+			targetID = successorID
+		}
+		if sourceID == targetID {
+			continue
+		}
+		if symmetricRelations[l.Relation] && sourceID > targetID {
+			sourceID, targetID = targetID, sourceID
+		}
+		otherID := sourceID
+		if otherID == successorID {
+			otherID = targetID
+		}
+		otherScope, err := memoryScopeTx(ctx, tx, otherID)
+		if err != nil {
+			return err
+		}
+		if ScopesConflict(successorScope, otherScope) {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO memory_links (source_id, target_id, relation, strength, source, created_at)
+			VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT(source_id, target_id, relation) DO UPDATE SET
+				strength = MAX(strength, excluded.strength),
+				invalidated_at = NULL
+		`, sourceID, targetID, l.Relation, l.Strength, l.Source, l.CreatedAt); err != nil {
+			return fmt.Errorf("move link of %s: %w", RefusalArg("memory_id", oldID), err)
+		}
+	}
+	if err := capRelatedDegreeTx(ctx, tx, successorID); err != nil {
+		return err
+	}
+	return nil
+}
+
+func memoryScopeTx(ctx context.Context, tx *sql.Tx, id string) (map[string]string, error) {
+	var raw sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT scope FROM memories WHERE id = ?`, id).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read scope of %s: %w", RefusalArg("memory_id", id), err)
+	}
+	return parseScope(raw), nil
+}
+
 func linkIsActive(ctx context.Context, tx *sql.Tx, sourceID, targetID, relation string) (bool, error) {
 	var live int
 	err := tx.QueryRowContext(ctx, `

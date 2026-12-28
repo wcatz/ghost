@@ -103,6 +103,120 @@ func TestCompactSessionStartBoundsALargeHandoffInsideTheHostLimit(t *testing.T) 
 	}
 }
 
+func TestCompactSessionStartStartsTheBlockOnItsOwnLineAfterABoundedHandoff(t *testing.T) {
+	dbPath := compactTestDB(t)
+	var large strings.Builder
+	large.WriteString("**Handoff from the session before compaction:**\n")
+	for len(large.String()) < 3*handoffByteCap {
+		large.WriteString("- Open questions: «an in-flight question with identifiers " + strings.Repeat("x", 400) + "»\n")
+	}
+	saveTestHandoff(t, dbPath, "s2", large.String())
+
+	var out strings.Builder
+	runCompactSessionStart(sessionStartInput{SessionID: "s2", CWD: "p1", Source: "compact"}, hostevent.SourceClaudeCode, &out)
+	got := out.String()
+	heading := "## Ghost context: p1"
+	at := strings.Index(got, heading)
+	if at <= 0 {
+		t.Fatalf("compact start has no context heading at a later line:\n%s", got[:min(len(got), 500)])
+	}
+	if got[at-1] != '\n' {
+		t.Errorf("the context heading is glued onto the bounded handoff: %q", got[max(0, at-40):min(len(got), at+len(heading))])
+	}
+	if len(got[:at]) > handoffByteCap {
+		t.Errorf("the bounded handoff prefix is %d bytes, over %d", len(got[:at]), handoffByteCap)
+	}
+}
+
+func TestCompactSessionStartStartsTheBlockOnItsOwnLineAfterAStoredHandoffWithoutANewline(t *testing.T) {
+	dbPath := compactTestDB(t)
+	saveTestHandoff(t, dbPath, "s2", "**Handoff from the session before compaction:**\n- Current task: «finish the relay»")
+
+	var out strings.Builder
+	runCompactSessionStart(sessionStartInput{SessionID: "s2", CWD: "p1", Source: "compact"}, hostevent.SourceClaudeCode, &out)
+	got := out.String()
+	heading := "## Ghost context: p1"
+	at := strings.Index(got, heading)
+	if at <= 0 {
+		t.Fatalf("compact start has no context heading at a later line:\n%s", got)
+	}
+	if got[at-1] != '\n' {
+		t.Errorf("the context heading is glued onto the stored handoff: %q", got[max(0, at-40):min(len(got), at+len(heading))])
+	}
+}
+
+func TestCompactSessionStartDoesNotExceedTheHandoffShareAtTheBoundary(t *testing.T) {
+	dbPath := compactTestDB(t)
+	content := strings.Repeat("x", handoffByteCap)
+	saveTestHandoff(t, dbPath, "s2", content)
+
+	var out strings.Builder
+	runCompactSessionStart(sessionStartInput{SessionID: "s2", CWD: "p1", Source: "compact"}, hostevent.SourceClaudeCode, &out)
+	got := out.String()
+	heading := "## Ghost context: p1"
+	at := strings.Index(got, heading)
+	if at <= 0 {
+		t.Fatalf("compact start has no context heading at a later line:\n%s", got[:min(len(got), 200)])
+	}
+	if got[at-1] != '\n' {
+		t.Errorf("the context heading is glued onto a handoff at the byte cap: %q", got[max(0, at-40):min(len(got), at+len(heading))])
+	}
+	if at > handoffByteCap {
+		t.Errorf("the handoff prefix is %d bytes, over %d", at, handoffByteCap)
+	}
+}
+
+func TestCompactSessionStartBoundaryHandoffEndsOnAWholeLine(t *testing.T) {
+	dbPath := compactTestDB(t)
+	prefix := "**Handoff:**\n- Current task: «"
+	suffix := "»"
+	content := prefix + strings.Repeat("x", handoffByteCap-len(prefix)-len(suffix)) + suffix
+	if len(content) != handoffByteCap || strings.HasSuffix(content, "\n") {
+		t.Fatalf("fixture is %d bytes with newline %v, want %d bytes without a trailing newline", len(content), strings.HasSuffix(content, "\n"), handoffByteCap)
+	}
+	saveTestHandoff(t, dbPath, "s2", content)
+
+	var out strings.Builder
+	runCompactSessionStart(sessionStartInput{SessionID: "s2", CWD: "p1", Source: "compact"}, hostevent.SourceClaudeCode, &out)
+	got := out.String()
+	heading := "## Ghost context: p1"
+	at := strings.Index(got, heading)
+	if at <= 0 {
+		t.Fatalf("compact start has no context heading at a later line:\n%s", got[:min(len(got), 200)])
+	}
+	handoffPart := got[:at]
+	if !strings.HasSuffix(handoffPart, "\n") {
+		t.Errorf("the bounded handoff prefix does not end on a line: %q", handoffPart[max(0, len(handoffPart)-40):])
+	}
+	if n := strings.Count(handoffPart, "«") - strings.Count(handoffPart, "»"); n != 0 {
+		t.Errorf("the bounded handoff at the boundary has %d unclosed data delimiters", n)
+	}
+	if !strings.HasPrefix(handoffPart, "**Handoff:**\n") {
+		t.Errorf("the bounded handoff dropped its first whole line: %q", handoffPart[:min(40, len(handoffPart))])
+	}
+}
+
+func TestCompactSessionStartKeepsALongLineAfterALeadingNewline(t *testing.T) {
+	dbPath := compactTestDB(t)
+	content := "\n" + strings.Repeat("x", 2*handoffByteCap)
+	saveTestHandoff(t, dbPath, "s2", content)
+
+	var out strings.Builder
+	runCompactSessionStart(sessionStartInput{SessionID: "s2", CWD: "p1", Source: "compact"}, hostevent.SourceClaudeCode, &out)
+	got := out.String()
+	heading := "## Ghost context: p1"
+	at := strings.Index(got, heading)
+	if at <= 0 {
+		t.Fatalf("compact start has no context heading at a later line:\n%s", got[:min(len(got), 200)])
+	}
+	if !strings.Contains(got[:at], strings.Repeat("x", 100)) {
+		t.Errorf("the bounded handoff discarded an oversized line after its leading newline: %q", got[:at])
+	}
+	if got[at-1] != '\n' {
+		t.Errorf("the context heading is glued onto the bounded handoff: %q", got[max(0, at-40):min(len(got), at+len(heading))])
+	}
+}
+
 func TestCompactSessionStartPrefersItsOwnSessionHandoff(t *testing.T) {
 	dbPath := compactTestDB(t)
 	saveTestHandoff(t, dbPath, "other", "**Handoff:** «another session's task»\n")

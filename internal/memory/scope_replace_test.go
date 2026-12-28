@@ -906,9 +906,10 @@ func TestRestoreSnapshotRewritesScopeOnExistingRow(t *testing.T) {
 // TestReplaceNonManualScopeRefusalIsNotASurvivor is #1492 at the store. A merge
 // whose sources' scopes disagree is refused and its sources kept, and that is a
 // refusal of its own kind: it is counted in EmissionDrops.Scope rather than in
-// Changed, the corpus guard's bucket, and the sources it kept are not reported
-// as preserved survivors. Either one would make `ghost reflect` withhold the skip
-// fingerprint for a refusal that every later run makes again.
+// Changed, the corpus guard's bucket. The kept sources are reported as
+// preserved (the contract includes rows kept, including sources a refused
+// emission named); the skip fingerprint stays governed by the caller's
+// refusal accounting, not by dropping them from the preserved set.
 func TestReplaceNonManualScopeRefusalIsNotASurvivor(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
@@ -949,8 +950,12 @@ func TestReplaceNonManualScopeRefusalIsNotASurvivor(t *testing.T) {
 	if dropped.Scope != 1 || dropped.Changed != 0 || dropped.Overflow != 0 {
 		t.Errorf("dropped = %+v, want exactly one scope refusal: no row changed underneath the pass", dropped)
 	}
-	if len(preserved) != 0 {
-		t.Errorf("preserved = %v, want empty: the rows a scope refusal keeps are not survivors a later run can merge", preserved)
+	got := map[string]bool{}
+	for _, id := range preserved {
+		got[id] = true
+	}
+	if len(got) != 2 || !got[prod] || !got[staging] {
+		t.Errorf("preserved = %v, want scope-refusal-kept sources %q and %q", preserved, prod, staging)
 	}
 	rows, err := s.GetByIDs(ctx, []string{prod, staging})
 	if err != nil || len(rows) != 2 {
@@ -961,7 +966,8 @@ func TestReplaceNonManualScopeRefusalIsNotASurvivor(t *testing.T) {
 // TestReplaceNonManualScopeRefusalBesideAMovedRow is the control: a row that
 // really changed while the pass ran is still the corpus guard's, counted in
 // Changed and reported as preserved, in the same round as a scope refusal.
-// Only the rows the scope refusal alone kept leave the preserved list.
+// The rows the scope refusal kept are also reported as preserved, because the
+// preserved set names every row kept untouched.
 func TestReplaceNonManualScopeRefusalBesideAMovedRow(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
@@ -1007,8 +1013,59 @@ func TestReplaceNonManualScopeRefusalBesideAMovedRow(t *testing.T) {
 	if dropped.Scope != 1 || dropped.Changed != 1 {
 		t.Errorf("dropped = %+v, want one scope refusal and one concurrent-edit drop", dropped)
 	}
-	if len(preserved) != 1 || preserved[0] != edited {
-		t.Errorf("preserved = %v, want only the edited row %s: it changed underneath the pass and needs the next run", preserved, edited)
+	got := map[string]bool{}
+	for _, id := range preserved {
+		got[id] = true
+	}
+	if len(got) != 3 || !got[prod] || !got[staging] || !got[edited] {
+		t.Errorf("preserved = %v, want edited row %q and scope-refusal-kept sources %q, %q", preserved, edited, prod, staging)
+	}
+}
+
+func TestReplaceNonManualScopeRefusalPreservesKeptSources(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	a, err := s.Create(ctx, testProject, Memory{
+		Category: "fact", Content: "deploy gate is manual", Source: "mcp", Importance: 0.5,
+		Scope: map[string]string{"environment": "production"},
+	})
+	if err != nil {
+		t.Fatalf("create a: %v", err)
+	}
+	b, err := s.Create(ctx, testProject, Memory{
+		Category: "fact", Content: "deploy gate is automatic", Source: "mcp", Importance: 0.5,
+		Scope: map[string]string{"environment": "development"},
+	})
+	if err != nil {
+		t.Fatalf("create b: %v", err)
+	}
+
+	preserved, dropped, deleted, _, err := s.ReplaceNonManual(ctx, testProject, []Memory{{
+		Category: "fact", Content: "deploy gate differs by environment", Importance: 0.6, ReplacesIDs: []string{a, b},
+	}}, "", nil)
+	if err != nil {
+		t.Fatalf("ReplaceNonManual: %v", err)
+	}
+	if dropped.Scope != 1 {
+		t.Fatalf("dropped.Scope = %d, want 1", dropped.Scope)
+	}
+	if deleted != 0 {
+		t.Fatalf("deleted = %d, want 0", deleted)
+	}
+	got := map[string]bool{}
+	for _, id := range preserved {
+		got[id] = true
+	}
+	if !got[a] || !got[b] {
+		t.Fatalf("preserved = %v, want both kept sources %q and %q", preserved, a, b)
+	}
+	rows, err := s.GetByIDs(ctx, []string{a, b})
+	if err != nil {
+		t.Fatalf("GetByIDs: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("len(rows) = %d, want 2 (both kept)", len(rows))
 	}
 }
 
@@ -1082,7 +1139,7 @@ func reflectHistoryFor(t *testing.T, s *Store, id string) int {
 // row with no scope — a copy of a production-only fact that applied in every
 // environment, and, once the refusal stopped holding the project open, one a
 // recorded fingerprint would freeze in place. The re-add must land on X as a
-// keep: no insert, no write to X, and nothing reported as preserved.
+// keep: no insert, no write to X, and no row removed.
 //
 // Both shapes of the source pair are covered: two disagreeing scopes, and a
 // scoped row beside an unscoped one.
@@ -1128,8 +1185,15 @@ func TestReplaceNonManualReAddOfAScopeKeptRowIsAKeep(t *testing.T) {
 			if dropped.Scope != 1 || dropped.Changed != 0 {
 				t.Errorf("dropped = %+v, want one scope refusal and no concurrent-edit drop", dropped)
 			}
-			if len(preserved) != 0 || deleted != 0 {
-				t.Errorf("preserved = %v, deleted = %d, want neither: nothing moved and nothing was removed", preserved, deleted)
+			got := map[string]bool{}
+			for _, id := range preserved {
+				got[id] = true
+			}
+			if len(got) != 2 || !got[x] || !got[y] {
+				t.Errorf("preserved = %v, want refusal-kept sources %q and %q", preserved, x, y)
+			}
+			if deleted != 0 {
+				t.Errorf("deleted = %d, want 0: nothing removed", deleted)
 			}
 			if applied["fact"] != 1 {
 				t.Errorf("applied = %v, want the re-add counted as the one keep that landed", applied)

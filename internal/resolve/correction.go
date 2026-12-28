@@ -4,6 +4,8 @@ package resolve
 import (
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/wcatz/ghost/internal/memory"
 )
@@ -52,14 +54,88 @@ func subjectTermSet(content string) map[string]bool {
 	return out
 }
 
+// correctionTokenize is the term-set builder correctionPairingsFrom uses.
+// Tests replace it to count tokenization without measuring process-wide memory.
+var correctionTokenize = subjectTermSet
+
 func isCorrection(content string) bool {
-	lc := strings.ToLower(content)
+	for i := 0; i < len(content); i++ {
+		if content[i] >= utf8.RuneSelf {
+			return isCorrectionUnicode(content)
+		}
+	}
 	for _, m := range correctionMarkers {
-		if strings.Contains(lc, m) {
+		if containsFoldASCII(content, m) {
 			return true
 		}
 	}
 	return false
+}
+
+// isCorrectionUnicode is isCorrection for content holding non-ASCII bytes. It
+// folds one rune at a time instead of copying a lowercased string, so scanning
+// a pool allocates nothing per row while matching strings.ToLower semantics.
+func isCorrectionUnicode(content string) bool {
+	for i := 0; i < len(content); {
+		r, size := utf8.DecodeRuneInString(content[i:])
+		if lr := unicode.ToLower(r); lr < utf8.RuneSelf {
+			for _, m := range correctionMarkers {
+				if byte(lr) == m[0] && markerFolds(content[i+size:], m[1:]) {
+					return true
+				}
+			}
+		}
+		i += size
+	}
+	return false
+}
+
+// markerFolds reports whether rest starts with tail when both are folded with
+// unicode.ToLower. Markers are lowercase ASCII, so comparing each folded rune
+// against the lowercase marker tail matches strings.ToLower followed by
+// strings.Contains.
+func markerFolds(rest, tail string) bool {
+	for _, want := range tail {
+		if rest == "" {
+			return false
+		}
+		r, size := utf8.DecodeRuneInString(rest)
+		if unicode.ToLower(r) != want {
+			return false
+		}
+		rest = rest[size:]
+	}
+	return true
+}
+
+// containsFoldASCII reports whether s contains lower, matching ASCII letters
+// case-insensitively. lower must be lowercase ASCII.
+func containsFoldASCII(s, lower string) bool {
+	if len(lower) == 0 {
+		return true
+	}
+	for i := 0; i+len(lower) <= len(s); i++ {
+		if lowerASCII(s[i]) != lower[0] {
+			continue
+		}
+		j := 1
+		for ; j < len(lower); j++ {
+			if lowerASCII(s[i+j]) != lower[j] {
+				break
+			}
+		}
+		if j == len(lower) {
+			return true
+		}
+	}
+	return false
+}
+
+func lowerASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
 }
 
 func isOlder(a, b memory.Memory) bool {
@@ -84,20 +160,30 @@ func correctionPairingsFrom(loaded, cands, corrections []memory.Memory) []Pairin
 		return nil
 	}
 
-	termSets := make(map[string]map[string]bool, len(loaded)+len(cands)+len(corrections))
-	for _, m := range cands {
-		termSets[m.ID] = subjectTermSet(m.Content)
-	}
+	var correctionMems []memory.Memory
 	for _, m := range corrections {
+		if isCorrection(m.Content) {
+			correctionMems = append(correctionMems, m)
+		}
+	}
+	if len(correctionMems) == 0 {
+		return nil
+	}
+
+	termSets := make(map[string]map[string]bool, len(loaded)+len(cands)+len(correctionMems))
+	for _, m := range cands {
+		termSets[m.ID] = correctionTokenize(m.Content)
+	}
+	for _, m := range correctionMems {
 		if _, ok := termSets[m.ID]; !ok {
-			termSets[m.ID] = subjectTermSet(m.Content)
+			termSets[m.ID] = correctionTokenize(m.Content)
 		}
 	}
 	df := make(map[string]int)
 	for _, m := range loaded {
 		terms, ok := termSets[m.ID]
 		if !ok {
-			terms = subjectTermSet(m.Content)
+			terms = correctionTokenize(m.Content)
 			termSets[m.ID] = terms
 		}
 		for t := range terms {
@@ -117,16 +203,6 @@ func correctionPairingsFrom(loaded, cands, corrections []memory.Memory) []Pairin
 	candRare := make(map[string]map[string]bool, len(cands))
 	for _, m := range cands {
 		candRare[m.ID] = rareFor(m.ID)
-	}
-
-	var correctionMems []memory.Memory
-	for _, m := range corrections {
-		if isCorrection(m.Content) {
-			correctionMems = append(correctionMems, m)
-		}
-	}
-	if len(correctionMems) == 0 {
-		return nil
 	}
 
 	var out []Pairing

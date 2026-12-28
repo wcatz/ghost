@@ -58,21 +58,23 @@ func (s *Store) FoldRows(ctx context.Context, projectID string, clusters []FoldC
 	type stored struct {
 		importance float64
 		tags       []string
+		scope      map[string]string
 	}
 	check := func(r FoldRow) (stored, string, error) {
 		var (
 			st                                stored
 			project, source, content, updated string
 			created, tagsJSON                 string
+			scopeJSON                         sql.NullString
 			pinned                            bool
 			resolved                          sql.NullString
 			retention                         string
 		)
 		err := tx.QueryRowContext(ctx, `
 			SELECT project_id, source, content, updated_at, created_at, tags, pinned,
-			       resolved_at, COALESCE(retention, 'project'), importance
+			       resolved_at, COALESCE(retention, 'project'), importance, scope
 			FROM memories WHERE id = ?`, r.ID).
-			Scan(&project, &source, &content, &updated, &created, &tagsJSON, &pinned, &resolved, &retention, &st.importance)
+			Scan(&project, &source, &content, &updated, &created, &tagsJSON, &pinned, &resolved, &retention, &st.importance, &scopeJSON)
 		if errors.Is(err, sql.ErrNoRows) {
 			return st, "no longer exists", nil
 		}
@@ -98,6 +100,7 @@ func (s *Store) FoldRows(ctx context.Context, projectID string, clusters []FoldC
 			return st, "changed since the plan", nil
 		}
 		_ = json.Unmarshal([]byte(tagsJSON), &st.tags)
+		st.scope = parseScope(scopeJSON)
 		return st, "", nil
 	}
 
@@ -140,6 +143,10 @@ func (s *Store) FoldRows(ctx context.Context, projectID string, clusters []FoldC
 			}
 			if why != "" {
 				res.Skipped = append(res.Skipped, FoldSkip{ID: f.ID, Reason: why})
+				continue
+			}
+			if ScopesConflict(surv.scope, st.scope) {
+				res.Skipped = append(res.Skipped, FoldSkip{ID: f.ID, Reason: "scope conflicts with survivor"})
 				continue
 			}
 			p.ids = append(p.ids, f.ID)
@@ -197,7 +204,7 @@ func (s *Store) FoldRows(ctx context.Context, projectID string, clusters []FoldC
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(retention, 'project') FROM memories WHERE id = ?`, p.survivor.ID).Scan(&tierBefore); err != nil {
 			return FoldResult{Skipped: res.Skipped}, fmt.Errorf("read survivor retention: %w", err)
 		}
-		if err := raiseReusedRetentionTx(ctx, tx, projectID, p.survivor.ID, Memory{ReplacesIDs: p.ids}); err != nil {
+		if _, err := raiseReusedRetentionTx(ctx, tx, projectID, p.survivor.ID, Memory{ReplacesIDs: p.ids}); err != nil {
 			return FoldResult{Skipped: res.Skipped}, err
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(retention, 'project') FROM memories WHERE id = ?`, p.survivor.ID).Scan(&tierAfter); err != nil {
@@ -207,6 +214,9 @@ func (s *Store) FoldRows(ctx context.Context, projectID string, clusters []FoldC
 			return FoldResult{Skipped: res.Skipped}, err
 		}
 		for _, id := range p.ids {
+			if err := moveLinksToSuccessorTx(ctx, tx, id, p.survivor.ID); err != nil {
+				return FoldResult{Skipped: res.Skipped}, err
+			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM memories WHERE id = ? AND project_id = ?`, id, projectID); err != nil {
 				return FoldResult{Skipped: res.Skipped}, fmt.Errorf("delete folded memory: %w", err)
 			}

@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -817,6 +818,16 @@ const (
 	assignedSecretRule  = "assigned-secret"
 	assignedSecretLabel = "credential name assigned a value"
 )
+
+// IsLabel reports whether s is a label Detect can put on a Finding, so a
+// caller can tell text it built around a label from text that only looks so.
+func IsLabel(s string) bool {
+	switch s {
+	case cardanoCBLabel, urlCredentialsLabel, mnemonicWordsLabel, longHexLabel, assignedSecretLabel:
+		return true
+	}
+	return slices.ContainsFunc(rules, func(r rule) bool { return r.label == s })
+}
 
 func hasMnemonic(text string) bool {
 	if len(text) < mnemonicWords*3 {

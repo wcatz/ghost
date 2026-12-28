@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,6 +21,7 @@ import (
 	"github.com/wcatz/ghost/internal/assemble"
 	"github.com/wcatz/ghost/internal/config"
 	"github.com/wcatz/ghost/internal/memory"
+	"github.com/wcatz/ghost/internal/secret"
 )
 
 const (
@@ -88,14 +90,13 @@ func WriteLifecycleFailure(project string, phasesFailed []string, firstErr strin
 		return fmt.Errorf("locate data dir: %w", err)
 	}
 	resolved := resolveMarkerProject(dataDir, project)
-	recorded := resolved
 	if resolved == "" {
 		resolved = project
-		recorded = markerProjectField(project)
 	}
 	if resolved == "" {
 		return fmt.Errorf("cannot record lifecycle failure without a project")
 	}
+	recorded := markerProjectField(resolved)
 	text := strings.TrimSpace(firstErr)
 	if text == "" {
 		text = "phase failed"
@@ -133,6 +134,15 @@ func WriteLifecycleFailure(project string, phasesFailed []string, firstErr strin
 	return nil
 }
 
+// The two ends of the placeholder markerProjectField builds and
+// isWithheldProjectField recognises.
+const (
+	withheldProjectPrefix = "<project withheld: it holds a "
+	withheldProjectSuffix = ">"
+	// withheldProjectUnnamed stands in when the refusal names no format.
+	withheldProjectUnnamed = "credential"
+)
+
 func markerProjectField(operand string) string {
 	refusal := memory.RejectSecret("project", operand)
 	if refusal == nil {
@@ -140,9 +150,23 @@ func markerProjectField(operand string) string {
 	}
 	var detected *memory.SecretContentError
 	if errors.As(refusal, &detected) {
-		return "<project withheld: it holds a " + detected.Format + ">"
+		return withheldProjectPrefix + detected.Format + withheldProjectSuffix
 	}
-	return "<project withheld: it holds a credential>"
+	return withheldProjectPrefix + withheldProjectUnnamed + withheldProjectSuffix
+}
+
+// isWithheldProjectField reports whether p is the placeholder
+// markerProjectField stores in place of a token-shaped project. A marker is a
+// file any local process can write, so the format between the two ends must be
+// a format secret.IsLabel knows, or the fallback "credential" that
+// markerProjectField writes when the refusal names none.
+func isWithheldProjectField(p string) bool {
+	format, ok := strings.CutPrefix(p, withheldProjectPrefix)
+	if !ok {
+		return false
+	}
+	format, ok = strings.CutSuffix(format, withheldProjectSuffix)
+	return ok && (format == withheldProjectUnnamed || secret.IsLabel(format))
 }
 
 func markerErrorField(text string) string {
@@ -640,7 +664,12 @@ func lifecycleFailureAlert(projectID, projectName string) string {
 
 func markerAlertProject(m *lifecycleFailureMarker, projectID, projectName string) (string, bool) {
 	if m.Project != "" && projectID != "" && m.Project != projectID && m.Project != projectName {
-		return "", false
+		// A redacted field matches no project, so only a per-project file
+		// name can scope it. The legacy file name is shared by all projects.
+		if !isWithheldProjectField(m.Project) || filepath.Base(m.path) == legacyMarkerFile {
+			return "", false
+		}
+		return m.Project, true
 	}
 	p := m.Project
 	if p == "" {
@@ -826,6 +855,14 @@ func markerInterrupt(lines []string) (string, int, bool) {
 func renderMarkerProject(p string, maxBytes int) string {
 	if memory.RejectSecret("project", p) != nil {
 		return memory.ProjectArg("project", p)
+	}
+	// Quoted like the line above: bare, the angle brackets read as a shell
+	// redirect in the suggested command and as a tag in Markdown. With less
+	// room than the quoted form needs, it is cut like any other value.
+	if isWithheldProjectField(p) {
+		if quoted := strconv.Quote(p); len(quoted) <= maxBytes {
+			return quoted
+		}
 	}
 	label := assemble.Label(p)
 	if len(label) <= maxBytes {

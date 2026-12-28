@@ -61,6 +61,7 @@ type Memory struct {
 	ExpiresAt *string `json:"expires_at,omitempty"`
 
 	ReplacesIDs []string `json:"-"`
+	RestatesID  string   `json:"-"`
 }
 
 // Project represents a registered project.
@@ -2341,22 +2342,19 @@ type applyView struct {
 	concurrent          map[string]bool
 	scopeKept           map[string]bool
 	overflowKept        map[string]bool
+	protected           map[string]bool
 	crossProjectFrom    int
 	crossProjectDropped EmissionDrops
 	promotions          []pendingPromotion
+	returnToProject     []pendingPromotion
+	returnedMemories    []Memory
 	promoted            int
-	failedPromotions    []failedPromotion
 	promotionDropped    EmissionDrops
 }
 
 type pendingPromotion struct {
 	m     Memory
 	scope map[string]string
-}
-
-type failedPromotion struct {
-	pendingPromotion
-	err error
 }
 
 func withApplyView(ctx context.Context, view *applyView) context.Context {
@@ -3053,21 +3051,21 @@ func (s *Store) ResolvedCandidates(ctx context.Context, projectID string) ([]Mem
 // ClearResolved clears resolved_at on the given ids, returning them to ranked
 // injection while leaving them searchable. The WHERE re-checks the eligibility
 // guard and binds project_id so a stale caller cannot resurrect another
-// project's rows. Callers report the count actually cleared, not len(ids).
-func (s *Store) ClearResolved(ctx context.Context, projectID string, ids []string) (int, error) {
+// project's rows. It returns the ids actually cleared, in first-seen order.
+func (s *Store) ClearResolved(ctx context.Context, projectID string, ids []string) ([]string, error) {
 	if len(ids) == 0 {
-		return 0, nil
+		return nil, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	tx, _, err := s.beginWrite(ctx, "clear-resolved")
 	if err != nil {
-		return 0, fmt.Errorf("begin clear resolved: %w", err)
+		return nil, fmt.Errorf("begin clear resolved: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	total := 0
+	cleared := make([]string, 0, len(ids))
 	for len(ids) > 0 {
 		batch := ids
 		if len(batch) > setResolvedBatchSize {
@@ -3087,9 +3085,11 @@ func (s *Store) ClearResolved(ctx context.Context, projectID string, ids []strin
 			WHERE id IN (`+strings.Join(placeholders, ",")+`)
 			  AND project_id = ?
 			  AND resolved_at IS NOT NULL
-			  AND pinned = 0`, args...)
+			  AND pinned = 0
+			  AND category NOT IN ('convention', 'preference')
+			  AND `+retentionExemptSQL, args...)
 		if err != nil {
-			return 0, fmt.Errorf("select rows to unresolve: %w", err)
+			return nil, fmt.Errorf("select rows to unresolve: %w", err)
 		}
 		if len(changed) == 0 {
 			continue
@@ -3098,24 +3098,29 @@ func (s *Store) ClearResolved(ctx context.Context, projectID string, ids []strin
 		      WHERE id IN (` + strings.Join(placeholders, ",") + `)
 		        AND project_id = ?
 		        AND resolved_at IS NOT NULL
-		        AND pinned = 0`
+		        AND pinned = 0
+		        AND category NOT IN ('convention', 'preference')
+		        AND ` + retentionExemptSQL
 		result, err := tx.ExecContext(ctx, q, args...)
 		if err != nil {
-			return 0, fmt.Errorf("clear resolved: %w", err)
+			return nil, fmt.Errorf("clear resolved: %w", err)
 		}
 		n, err := result.RowsAffected()
 		if err != nil {
-			return 0, fmt.Errorf("clear resolved rows affected: %w", err)
+			return nil, fmt.Errorf("clear resolved rows affected: %w", err)
 		}
-		total += int(n)
+		if int(n) != len(changed) {
+			return nil, fmt.Errorf("clear resolved: updated %d rows but selected %d", n, len(changed))
+		}
+		cleared = append(cleared, changed...)
 		if err := appendHistoryForIDsTx(ctx, tx, changed, phaseUnresolve, Provenance{}); err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit clear resolved: %w", err)
+		return nil, fmt.Errorf("commit clear resolved: %w", err)
 	}
-	return total, nil
+	return cleared, nil
 }
 
 const setResolvedBatchSize = 500
@@ -3948,7 +3953,7 @@ func (g *fedGuard) dropReasonFor(m Memory) dropReason {
 	if len(fails) == 0 {
 		return dropNone
 	}
-	for _, replaced := range m.ReplacesIDs {
+	for _, replaced := range claimedSourceIDs(m) {
 		if _, stored := g.candidateByID[replaced]; stored {
 			g.concurrent[replaced] = true
 		}
@@ -3973,7 +3978,7 @@ func (g *fedGuard) claimFailures(m Memory) []string {
 			fails = append(fails, fid)
 		}
 	}
-	for _, replaced := range m.ReplacesIDs {
+	for _, replaced := range claimedSourceIDs(m) {
 		if _, stored := g.candidateByID[replaced]; !stored || g.concurrent[replaced] {
 			fails = append(fails, replaced)
 		}
@@ -3982,7 +3987,7 @@ func (g *fedGuard) claimFailures(m Memory) []string {
 }
 
 func emissionClaimIDs(candidates []replaceCandidate, m Memory) []string {
-	ids := append([]string(nil), m.ReplacesIDs...)
+	ids := append([]string(nil), claimedSourceIDs(m)...)
 	for _, c := range candidates {
 		if c.content == m.Content {
 			ids = append(ids, c.id)
@@ -4000,8 +4005,8 @@ func EmissionClaimsRow(named map[string]bool, content, rowID, rowContent string)
 }
 
 func keepEmissionClaims(candidates []replaceCandidate, concurrent map[string]bool, m Memory) []string {
-	named := make(map[string]bool, len(m.ReplacesIDs))
-	for _, id := range m.ReplacesIDs {
+	named := make(map[string]bool, len(m.ReplacesIDs)+1)
+	for _, id := range claimedSourceIDs(m) {
 		named[id] = true
 	}
 	var kept []string
@@ -4059,6 +4064,23 @@ func takeReusableRow(matches []replaceCandidate, emitted Memory) (replaceCandida
 		}
 	}
 	return matches[0], matches[1:], true
+}
+
+// takeOwnSourceReusableRow prefers a row the emission names as its own source.
+// It returns the chosen row and the remaining bucket.
+func takeOwnSourceReusableRow(bucket []replaceCandidate, emitted Memory) (replaceCandidate, []replaceCandidate, bool) {
+	var own []replaceCandidate
+	for _, c := range bucket {
+		if slices.Contains(emitted.ReplacesIDs, c.id) {
+			own = append(own, c)
+		}
+	}
+	chosen, _, ok := takeReusableRow(own, emitted)
+	if !ok {
+		return replaceCandidate{}, bucket, false
+	}
+	rest := slices.DeleteFunc(slices.Clone(bucket), func(c replaceCandidate) bool { return c.id == chosen.id })
+	return chosen, rest, true
 }
 
 func (s *Store) pruneSnapshotsTx(ctx context.Context, tx *sql.Tx, projectID string) {
@@ -4140,7 +4162,7 @@ func inheritedClaims(ctx context.Context, tx *sql.Tx, projectID string, m Memory
 	var completeWindow, firstHalfWindow Validity
 	var haveComplete, haveHalf bool
 	var decisionRefs []string
-	for _, id := range m.ReplacesIDs {
+	for _, id := range claimedSourceIDs(m) {
 		if id == "" {
 			continue
 		}
@@ -4205,7 +4227,7 @@ func inheritedClaims(ctx context.Context, tx *sql.Tx, projectID string, m Memory
 }
 
 func inheritedRetention(ctx context.Context, tx *sql.Tx, projectID string, m Memory) (string, error) {
-	merged, ok, err := sourceRetentionTx(ctx, tx, projectID, m.ReplacesIDs)
+	merged, ok, err := sourceRetentionTx(ctx, tx, projectID, claimedSourceIDs(m))
 	if err != nil {
 		return "", err
 	}
@@ -4216,7 +4238,7 @@ func inheritedRetention(ctx context.Context, tx *sql.Tx, projectID string, m Mem
 }
 
 func foldedRetention(ctx context.Context, tx *sql.Tx, projectID string, m, folded Memory) (string, error) {
-	if tier, ok, err := sourceRetentionTx(ctx, tx, projectID, folded.ReplacesIDs); err != nil || ok {
+	if tier, ok, err := sourceRetentionTx(ctx, tx, projectID, claimedSourceIDs(folded)); err != nil || ok {
 		return tier, err
 	}
 	return inheritedRetention(ctx, tx, projectID, m)
@@ -4230,7 +4252,7 @@ func inheritedScope(ctx context.Context, tx *sql.Tx, projectID string, m Memory)
 	}
 
 	var fold scopeFold
-	for _, id := range m.ReplacesIDs {
+	for _, id := range claimedSourceIDs(m) {
 		if id == "" {
 			continue
 		}
@@ -4257,6 +4279,15 @@ func inheritedScope(ctx context.Context, tx *sql.Tx, projectID string, m Memory)
 		}
 	}
 	return fold.result()
+}
+
+// claimedSourceIDs is every stored row an emission speaks for: the row it
+// restates, if any, and the rows it replaces.
+func claimedSourceIDs(m Memory) []string {
+	if m.RestatesID == "" {
+		return m.ReplacesIDs
+	}
+	return append([]string{m.RestatesID}, m.ReplacesIDs...)
 }
 
 type scopeFold struct {
@@ -4336,79 +4367,136 @@ func sourceRetentionTx(ctx context.Context, tx *sql.Tx, projectID string, ids []
 	return tier, found, nil
 }
 
-func raiseReusedRetentionTx(ctx context.Context, tx *sql.Tx, projectID, id string, m Memory) error {
+func raiseReusedRetentionTx(ctx context.Context, tx *sql.Tx, projectID, id string, m Memory) (bool, error) {
 	var current string
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COALESCE(retention, 'project') FROM memories WHERE id = ?`, id,
 	).Scan(&current); err != nil {
-		return fmt.Errorf("read the reused memory's retention: %w", err)
+		return false, fmt.Errorf("read the reused memory's retention: %w", err)
 	}
-	others := make([]string, 0, len(m.ReplacesIDs))
-	for _, replaced := range m.ReplacesIDs {
+	others := make([]string, 0, len(claimedSourceIDs(m)))
+	for _, replaced := range claimedSourceIDs(m) {
 		if replaced != id {
 			others = append(others, replaced)
 		}
 	}
 	inherited, found, err := sourceRetentionTx(ctx, tx, projectID, others)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !found {
-		return nil
+		return false, nil
 	}
 	merged := mergeRetention(current, inherited)
 	if merged == current {
-		return nil
+		return false, nil
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE memories SET retention = ?, expires_at = NULL WHERE id = ?`, merged, id); err != nil {
-		return fmt.Errorf("raise the reused memory's retention: %w", err)
+		`UPDATE memories SET retention = ?, expires_at = NULL, updated_at = datetime('now') WHERE id = ?`, merged, id); err != nil {
+		return false, fmt.Errorf("raise the reused memory's retention: %w", err)
 	}
-	return nil
+	return true, nil
 }
 
 func fillReusedClaimsTx(ctx context.Context, tx *sql.Tx, projectID, id string, m Memory, keptLive map[string]bool) error {
-	others := make([]string, 0, len(m.ReplacesIDs))
-	for _, replaced := range m.ReplacesIDs {
+	others := make([]string, 0, len(claimedSourceIDs(m)))
+	for _, replaced := range claimedSourceIDs(m) {
 		if replaced != "" && replaced != id {
 			others = append(others, replaced)
 		}
 	}
-	if len(others) == 0 {
-		return nil
-	}
-	claims, err := inheritedClaims(ctx, tx, projectID, Memory{ReplacesIDs: others}, keptLive)
-	if err != nil {
-		return err
-	}
-	if claims == (rowClaims{}) {
-		return nil
-	}
-	sourceRef := claims.sourceRef
-	var own sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT source_ref FROM memories WHERE id = ?`, id).Scan(&own); err != nil {
-		return fmt.Errorf("read the reused memory's source_ref: %w", err)
-	}
-	if own.String != "" {
-		if sourceRef, err = boundedDecisionRefs(own.String, decisionRefsInSourceRef(claims.sourceRef)); err != nil {
+	var inherited rowClaims
+	if len(others) > 0 {
+		var err error
+		inherited, err = inheritedClaims(ctx, tx, projectID, Memory{ReplacesIDs: others}, keptLive)
+		if err != nil {
 			return err
 		}
 	}
+
+	windowStated := m.ValidFrom != nil || m.ValidUntil != nil
+	sourceRefStated := m.SourceRef != ""
+	verifiedStated := m.VerifiedAt != nil
+	confidenceStated := m.Confidence != nil
+	agentStated := m.Agent != ""
+	sessionStated := m.SessionID != ""
+	hasStated := windowStated || sourceRefStated || verifiedStated || confidenceStated || agentStated || sessionStated
+	if !hasStated && inherited == (rowClaims{}) {
+		return nil
+	}
+
+	sourceRef := inherited.sourceRef
+	if sourceRefStated {
+		refs := append([]string(nil), decisionRefsInSourceRef(inherited.sourceRef)...)
+		var own sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT source_ref FROM memories WHERE id = ?`, id).Scan(&own); err != nil {
+			return fmt.Errorf("read the reused memory's source_ref: %w", err)
+		}
+		refs = append(refs, decisionRefsInSourceRef(own.String)...)
+		var err error
+		sourceRef, err = boundedDecisionRefs(m.SourceRef, refs)
+		if err != nil {
+			return err
+		}
+	} else {
+		var own sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT source_ref FROM memories WHERE id = ?`, id).Scan(&own); err != nil {
+			return fmt.Errorf("read the reused memory's source_ref: %w", err)
+		}
+		if own.String != "" {
+			var err error
+			if sourceRef, err = boundedDecisionRefs(own.String, decisionRefsInSourceRef(inherited.sourceRef)); err != nil {
+				return err
+			}
+		}
+	}
+
+	validFrom := inherited.validFrom
+	validUntil := inherited.validUntil
+	if windowStated {
+		validFrom, validUntil = m.ValidFrom, m.ValidUntil
+	}
+	verifiedAt := inherited.verifiedAt
+	if verifiedStated {
+		verifiedAt = m.VerifiedAt
+	}
+	confidence := inherited.confidence
+	if confidenceStated {
+		confidence = m.Confidence
+	}
+	agent := inherited.agent
+	if agentStated {
+		agent = m.Agent
+	}
+	sessionID := inherited.sessionID
+	if sessionStated {
+		sessionID = m.SessionID
+	}
+
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE memories SET
-			valid_from  = CASE WHEN NULLIF(valid_from, '') IS NULL AND NULLIF(valid_until, '') IS NULL
-			                   THEN COALESCE(?, valid_from) ELSE valid_from END,
-			valid_until = CASE WHEN NULLIF(valid_from, '') IS NULL AND NULLIF(valid_until, '') IS NULL
-			                   THEN COALESCE(?, valid_until) ELSE valid_until END,
-			verified_at = COALESCE(NULLIF(verified_at, ''), ?, verified_at),
-			confidence  = COALESCE(confidence, ?),
-			agent       = COALESCE(NULLIF(agent, ''), ?, agent),
-			session_id  = COALESCE(NULLIF(session_id, ''), ?, session_id),
-			source_ref  = COALESCE(?, source_ref)
+			valid_from  = CASE
+				WHEN ? THEN ?
+				WHEN NULLIF(valid_from, '') IS NULL AND NULLIF(valid_until, '') IS NULL THEN COALESCE(?, valid_from)
+				ELSE valid_from END,
+			valid_until = CASE
+				WHEN ? THEN ?
+				WHEN NULLIF(valid_from, '') IS NULL AND NULLIF(valid_until, '') IS NULL THEN COALESCE(?, valid_until)
+				ELSE valid_until END,
+			verified_at = CASE WHEN ? THEN ? ELSE COALESCE(NULLIF(verified_at, ''), ?, verified_at) END,
+			confidence  = CASE WHEN ? THEN ? ELSE COALESCE(confidence, ?) END,
+			agent       = CASE WHEN ? THEN ? ELSE COALESCE(NULLIF(agent, ''), ?, agent) END,
+			session_id  = CASE WHEN ? THEN ? ELSE COALESCE(NULLIF(session_id, ''), ?, session_id) END,
+			source_ref  = CASE WHEN ? THEN ? ELSE COALESCE(?, source_ref) END
 		WHERE id = ?`,
-		nullIfEmptyPtr(claims.validFrom), nullIfEmptyPtr(claims.validUntil), nullIfEmptyPtr(claims.verifiedAt),
-		claims.confidence, nullIfEmpty(claims.agent), nullIfEmpty(claims.sessionID),
-		nullIfEmpty(sourceRef), id); err != nil {
+		windowStated, nullIfEmptyPtr(validFrom), nullIfEmptyPtr(inherited.validFrom),
+		windowStated, nullIfEmptyPtr(validUntil), nullIfEmptyPtr(inherited.validUntil),
+		verifiedStated, nullIfEmptyPtr(verifiedAt), nullIfEmptyPtr(inherited.verifiedAt),
+		confidenceStated, confidence, inherited.confidence,
+		agentStated, nullIfEmpty(agent), nullIfEmpty(inherited.agent),
+		sessionStated, nullIfEmpty(sessionID), nullIfEmpty(inherited.sessionID),
+		sourceRefStated, nullIfEmpty(sourceRef), nullIfEmpty(sourceRef),
+		id); err != nil {
 		return fmt.Errorf("fill the reused memory's claims: %w", err)
 	}
 	return nil
@@ -4435,7 +4523,7 @@ func absorbSourcesTx(ctx context.Context, tx *sql.Tx, projectID, id string, m, f
 	if err != nil {
 		return false, err
 	}
-	if err := carryEvidenceTx(ctx, tx, id, folded.ReplacesIDs); err != nil {
+	if err := carryEvidenceTx(ctx, tx, id, claimedSourceIDs(folded)); err != nil {
 		return false, err
 	}
 	if err := fillReusedClaimsTx(ctx, tx, projectID, id, m, keptLive); err != nil {
@@ -4467,7 +4555,7 @@ func sourcesNotKeptLive(ids []string, keptLive map[string]bool) []string {
 }
 
 func reuseAbsorbsConsumed(id string, m Memory, consumed map[string]bool) bool {
-	for _, replaced := range m.ReplacesIDs {
+	for _, replaced := range claimedSourceIDs(m) {
 		if replaced != "" && replaced != id && consumed[replaced] {
 			return true
 		}
@@ -4544,17 +4632,76 @@ func (s *Store) fedGuardFor(ctx context.Context, tx *sql.Tx, projectID, consolid
 	return newFedGuard(candidates, fed, concurrent, sameSecond), nil
 }
 
+// reuseReflectionRowTx rewrites a stored row as the successor of a merge,
+// carrying the sources' retention, claims and evidence. It reports whether the
+// row's provenance was stamped and whether the rewrite belongs in the reflect
+// history.
+func reuseReflectionRowTx(ctx context.Context, tx *sql.Tx, projectID string, stored replaceCandidate, m, folded Memory, keptLive, consumed map[string]bool) (stamped, reflects bool, err error) {
+	id := stored.id
+	tags, _ := json.Marshal(m.Tags)
+	verbatim := reuseChangesNothing(stored, m)
+	reflects = true
+	switch {
+	case verbatim:
+		reflects = false
+	case reusePreservesAge(stored, m):
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE memories
+			SET category = ?, content = ?, importance = ?, tags = ?,
+			    scope = COALESCE(?, scope),
+			    updated_at = datetime('now')
+			WHERE id = ?
+		`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), id); err != nil {
+			return false, false, fmt.Errorf("update retained memory: %w", err)
+		}
+	default:
+		if stored.content != m.Content {
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM memory_embeddings WHERE memory_id = ?`, id); err != nil {
+				return false, false, fmt.Errorf("invalidate embedding for reused memory: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM link_scans WHERE memory_id = ?`, id); err != nil {
+				return false, false, fmt.Errorf("invalidate link scan for reused memory: %w", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE memories
+			SET category = ?, content = ?, importance = ?, source = 'reflection', tags = ?,
+			    scope = COALESCE(?, scope),
+			    created_at = datetime('now'), updated_at = datetime('now'),
+			    expires_at = CASE WHEN COALESCE(retention, 'project') = 'session' THEN ? ELSE NULL END
+			WHERE id = ?
+		`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), sessionExpiry(RetentionSession, time.Now()), id); err != nil {
+			return false, false, fmt.Errorf("update reused memory: %w", err)
+		}
+	}
+	raised, err := raiseReusedRetentionTx(ctx, tx, projectID, id, folded)
+	if err != nil {
+		return false, false, err
+	}
+	stamped, err = absorbSourcesTx(ctx, tx, projectID, id, m, folded, keptLive, consumed)
+	if err != nil {
+		return false, false, err
+	}
+	if verbatim && (stamped || raised) {
+		reflects = true
+	}
+	return stamped, reflects, nil
+}
+
 // consolidatedSince is a timestamp (CurrentTimestamp) captured before the
 // caller fetched the corpus: reflect and the MCP server are separate processes,
 // so a save landing mid-round-trip would otherwise be deleted as unreviewed.
 // Non-manual memories created at or after it are preserved; "" skips the check
 // in tests that do not exercise the race.
 //
-// preserved (rows kept, including sources a refused emission named) and dropped
-// (emissions the corpus guard refused) both mean the next run must revisit the
-// corpus. dropped is split by reason (EmissionDrops): only a live claimed row
-// suppresses the skip fingerprint and warrants a re-merge; overflowing links
-// and conflicting scopes will be refused again on every run.
+// preserved reports rows kept untouched, including sources a refused emission
+// named. dropped counts refused emissions by reason (EmissionDrops).
+// Scope/overflow refusals are permanent: their kept sources are reported in
+// preserved and counted in EmissionDrops.RefusalKept, and reflect decides the
+// skip fingerprint from len(preserved)-RefusalKept. Changed/same-second drops
+// still mean the next run must revisit the corpus.
 func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories []Memory, consolidatedSince string, fed []CorpusRow) (preserved []string, dropped EmissionDrops, deleted int, appliedByCategory map[string]int, err error) {
 	if len(memories) == 0 {
 		return nil, EmissionDrops{}, 0, nil, fmt.Errorf("refusing to replace memories with empty set — reflection likely malformed")
@@ -4602,6 +4749,14 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 	for _, c := range candidates {
 		candidatesByID[c.id] = c
 	}
+	protected := make(map[string]bool)
+	if shared {
+		for id := range view.protected {
+			if _, ok := candidatesByID[id]; ok {
+				protected[id] = true
+			}
+		}
+	}
 	fedIDs := make(map[string]bool, len(fed))
 	for _, row := range fed {
 		fedIDs[row.ID] = true
@@ -4625,7 +4780,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		}
 	}
 	keepRefusedSources := func(m Memory) {
-		for _, replaced := range m.ReplacesIDs {
+		for _, replaced := range claimedSourceIDs(m) {
 			if _, stored := candidatesByID[replaced]; stored {
 				concurrent[replaced] = true
 				scopeKept[replaced] = true
@@ -4706,14 +4861,55 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 
 	reusable := make(map[string][]replaceCandidate)
 	for _, c := range candidates {
-		if concurrent[c.id] {
+		if concurrent[c.id] || protected[c.id] {
 			continue
 		}
 		reusable[c.content] = append(reusable[c.content], c)
 	}
 	reuseFor := make(map[int]replaceCandidate, len(memories))
+	// A keep or pass-through claims the row it restates by id before text-keyed
+	// reuse runs for the rest, so a rewrite or merge cannot take a kept row.
+	reusableByID := make(map[string]string, len(candidates))
+	for content, bucket := range reusable {
+		for _, c := range bucket {
+			reusableByID[c.id] = content
+		}
+	}
+	for i, m := range memories {
+		if dropEmission[i] || m.RestatesID == "" {
+			continue
+		}
+		content, ok := reusableByID[m.RestatesID]
+		if !ok {
+			continue
+		}
+		bucket := reusable[content]
+		for j, c := range bucket {
+			if c.id != m.RestatesID {
+				continue
+			}
+			reuseFor[i] = c
+			reusable[content] = append(bucket[:j:j], bucket[j+1:]...)
+			delete(reusableByID, c.id)
+			break
+		}
+	}
+	// An emission takes a row among its own sources first: two clusters can emit
+	// one text in different scopes, and each must reuse a row of its own.
+	for i, m := range memories {
+		if _, ok := reuseFor[i]; ok || dropEmission[i] {
+			continue
+		}
+		if chosen, rest, ok := takeOwnSourceReusableRow(reusable[m.Content], m); ok {
+			reuseFor[i] = chosen
+			reusable[m.Content] = rest
+		}
+	}
 	for i, m := range memories {
 		if dropEmission[i] {
+			continue
+		}
+		if _, ok := reuseFor[i]; ok {
 			continue
 		}
 		if chosen, rest, ok := takeReusableRow(reusable[m.Content], m); ok {
@@ -4778,18 +4974,23 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		}
 	}
 
-	preserved = make([]string, 0, len(concurrent))
+	preserved = make([]string, 0, len(concurrent)+len(protected))
 	for id := range concurrent {
-		if (overflowKept[id] || scopeKept[id]) && !moved[id] {
-			continue
-		}
 		preserved = append(preserved, id)
+		if (overflowKept[id] || scopeKept[id]) && !moved[id] {
+			dropped.RefusalKept++
+		}
+	}
+	for id := range protected {
+		if !concurrent[id] {
+			preserved = append(preserved, id)
+		}
 	}
 
 	var deleteIDs []string
 	for _, unmatched := range reusable {
 		for _, c := range unmatched {
-			if concurrent[c.id] {
+			if concurrent[c.id] || protected[c.id] {
 				continue
 			}
 			deleteIDs = append(deleteIDs, c.id)
@@ -4813,71 +5014,16 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			keptLive[c.id] = true
 		}
 	}
-	for i, m := range memories {
-		if dropEmission[i] {
-			continue
-		}
-		folded := m
-		folded.ReplacesIDs = sourcesNotKeptLive(m.ReplacesIDs, keptLive)
-		appliedByCategory[m.Category]++
-		if keptAsIs[i] {
-			continue
-		}
-		tags, _ := json.Marshal(m.Tags)
-		if stored, reusedRow := reuseFor[i]; reusedRow {
-			id := stored.id
-			reusedIDs = append(reusedIDs, id)
-			verbatim := reuseChangesNothing(stored, m)
-			switch {
-			case verbatim:
-			case reusePreservesAge(stored, m):
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE memories
-					SET category = ?, content = ?, importance = ?, tags = ?,
-					    scope = COALESCE(?, scope),
-					    updated_at = datetime('now')
-					WHERE id = ?
-				`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), id); err != nil {
-					return nil, EmissionDrops{}, 0, nil, fmt.Errorf("update retained memory: %w", err)
-				}
-				reflected = append(reflected, id)
-			default:
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE memories
-					SET category = ?, content = ?, importance = ?, source = 'reflection', tags = ?,
-					    scope = COALESCE(?, scope),
-					    created_at = datetime('now'), updated_at = datetime('now')
-					WHERE id = ?
-				`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), id); err != nil {
-					return nil, EmissionDrops{}, 0, nil, fmt.Errorf("update reused memory: %w", err)
-				}
-				reflected = append(reflected, id)
-			}
-			if err := raiseReusedRetentionTx(ctx, tx, projectID, id, folded); err != nil {
-				return nil, EmissionDrops{}, 0, nil, err
-			}
-			stamped, err := absorbSourcesTx(ctx, tx, projectID, id, m, folded, keptLive, consumed)
-			if err != nil {
-				return nil, EmissionDrops{}, 0, nil, err
-			}
-			if stamped && verbatim {
-				reflected = append(reflected, id)
-			}
-			reused++
-			for _, replaced := range folded.ReplacesIDs {
-				successorOf[replaced] = id
-			}
-			continue
-		}
+	insertSuccessor := func(m, folded Memory, scope map[string]string) (string, error) {
 		claims, err := inheritedClaims(ctx, tx, projectID, m, keptLive)
 		if err != nil {
-			return nil, EmissionDrops{}, 0, nil, err
+			return "", err
 		}
 		tier, err := foldedRetention(ctx, tx, projectID, m, folded)
 		if err != nil {
-			return nil, EmissionDrops{}, 0, nil, err
+			return "", err
 		}
-		scope := emittedScope[i]
+		tags, _ := json.Marshal(m.Tags)
 		var newID string
 		if err = tx.QueryRowContext(ctx, `
 			INSERT INTO memories (project_id, category, content, source, importance, tags, scope,
@@ -4892,22 +5038,315 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			nullIfEmptyPtr(claims.validFrom), nullIfEmptyPtr(claims.validUntil), nullIfEmptyPtr(claims.verifiedAt),
 			claims.confidence, nullIfEmpty(claims.agent), nullIfEmpty(claims.sessionID),
 			nullIfEmpty(claims.sourceRef), tier, sessionExpiry(tier, time.Now())).Scan(&newID); err != nil {
-			return nil, EmissionDrops{}, 0, nil, fmt.Errorf("insert memory: %w", err)
+			return "", fmt.Errorf("insert memory: %w", err)
 		}
-		if err := carryEvidenceTx(ctx, tx, newID, folded.ReplacesIDs); err != nil {
+		if err := carryEvidenceTx(ctx, tx, newID, claimedSourceIDs(folded)); err != nil {
+			return "", err
+		}
+		return newID, nil
+	}
+	for i, m := range memories {
+		if dropEmission[i] {
+			continue
+		}
+		folded := m
+		folded.ReplacesIDs = sourcesNotKeptLive(m.ReplacesIDs, keptLive)
+		if folded.RestatesID != "" && keptLive[folded.RestatesID] {
+			folded.RestatesID = ""
+		}
+		appliedByCategory[m.Category]++
+		if keptAsIs[i] {
+			continue
+		}
+		if stored, reusedRow := reuseFor[i]; reusedRow {
+			id := stored.id
+			reusedIDs = append(reusedIDs, id)
+			_, reflects, err := reuseReflectionRowTx(ctx, tx, projectID, stored, m, folded, keptLive, consumed)
+			if err != nil {
+				return nil, EmissionDrops{}, 0, nil, err
+			}
+			if reflects {
+				reflected = append(reflected, id)
+			}
+			reused++
+			for _, replaced := range claimedSourceIDs(folded) {
+				if replaced != "" && replaced != id {
+					successorOf[replaced] = id
+				}
+			}
+			continue
+		}
+		newID, err := insertSuccessor(m, folded, emittedScope[i])
+		if err != nil {
 			return nil, EmissionDrops{}, 0, nil, err
 		}
 		inserted = append(inserted, newID)
 		fresh++
-		for _, replaced := range folded.ReplacesIDs {
-			successorOf[replaced] = newID
+		for _, replaced := range claimedSourceIDs(folded) {
+			if replaced != "" && replaced != newID {
+				successorOf[replaced] = newID
+			}
 		}
 	}
 
+	removeDeleteID := func(id string) {
+		for i, did := range deleteIDs {
+			if did == id {
+				deleteIDs = append(deleteIDs[:i], deleteIDs[i+1:]...)
+				return
+			}
+		}
+	}
+	dropReusableID := func(id string) {
+		for content, bucket := range reusable {
+			filtered := bucket[:0:0]
+			for _, c := range bucket {
+				if c.id != id {
+					filtered = append(filtered, c)
+				}
+			}
+			reusable[content] = filtered
+		}
+		delete(reusableByID, id)
+	}
+	writeReturnedBatch := func(items []pendingPromotion) error {
+		type returnedPlan struct {
+			m         Memory
+			scope     map[string]string
+			written   Memory
+			stored    replaceCandidate
+			useStored bool
+			skip      bool
+		}
+		plans := make([]returnedPlan, len(items))
+		for i, p := range items {
+			if err := CheckUpsertArguments(p.m.Content, p.m.Tags, UpsertOptions{
+				Provenance: provenanceFromMemory(p.m), Scope: p.scope,
+			}); err != nil {
+				return err
+			}
+			written := p.m
+			if !IsValidCategory(written.Category) {
+				written.Category = "fact"
+			}
+			plans[i] = returnedPlan{m: p.m, scope: p.scope, written: written}
+		}
+		compatible := func(k int, c replaceCandidate) bool {
+			w := plans[k].written
+			if w.Scope != nil {
+				return true
+			}
+			if len(w.ReplacesIDs) == 0 && w.RestatesID == "" {
+				return true
+			}
+			return ScopeEquals(plans[k].scope, parseScope(c.scope))
+		}
+		selectedIDs := make(map[string]bool)
+		mismatchIDs := make(map[string]bool)
+		removeChosen := func(content, id string) {
+			bucket := reusable[content]
+			for j, c := range bucket {
+				if c.id == id {
+					reusable[content] = append(bucket[:j:j], bucket[j+1:]...)
+					break
+				}
+			}
+			delete(reusableByID, id)
+		}
+		// Pass 1: every returned candidate claims the row it restates by id
+		// before any own-source or text reuse.
+		for k := range plans {
+			rid := plans[k].written.RestatesID
+			if rid == "" {
+				continue
+			}
+			content, ok := reusableByID[rid]
+			if !ok {
+				continue
+			}
+			bucket := reusable[content]
+			idx := -1
+			for j, c := range bucket {
+				if c.id == rid {
+					idx = j
+					break
+				}
+			}
+			if idx < 0 {
+				continue
+			}
+			c := bucket[idx]
+			if _, taken := successorOf[c.id]; taken {
+				continue
+			}
+			if !compatible(k, c) {
+				mismatchIDs[c.id] = true
+				continue
+			}
+			plans[k].stored = c
+			plans[k].useStored = true
+			selectedIDs[c.id] = true
+			reusable[content] = append(bucket[:idx:idx], bucket[idx+1:]...)
+			delete(reusableByID, c.id)
+		}
+		// Pass 2: own-source reuse for every candidate, after the restate pass.
+		for k := range plans {
+			w := plans[k].written
+			if w.Scope == nil && (len(w.ReplacesIDs) > 0 || w.RestatesID != "") {
+				for _, c := range reusable[w.Content] {
+					if _, taken := successorOf[c.id]; taken {
+						continue
+					}
+					if !ScopeEquals(plans[k].scope, parseScope(c.scope)) {
+						mismatchIDs[c.id] = true
+					}
+				}
+			}
+			if plans[k].useStored {
+				continue
+			}
+			var own []replaceCandidate
+			for _, c := range reusable[w.Content] {
+				if _, taken := successorOf[c.id]; taken {
+					continue
+				}
+				if !slices.Contains(w.ReplacesIDs, c.id) || !compatible(k, c) {
+					continue
+				}
+				own = append(own, c)
+			}
+			if chosen, _, ok := takeReusableRow(own, w); ok {
+				plans[k].stored = chosen
+				plans[k].useStored = true
+				selectedIDs[chosen.id] = true
+				removeChosen(w.Content, chosen.id)
+			}
+		}
+		// Pass 3: remaining same-text reuse.
+		for k := range plans {
+			if plans[k].useStored {
+				continue
+			}
+			w := plans[k].written
+			var eligible []replaceCandidate
+			for _, c := range reusable[w.Content] {
+				if _, taken := successorOf[c.id]; taken {
+					continue
+				}
+				if !compatible(k, c) {
+					continue
+				}
+				eligible = append(eligible, c)
+			}
+			if chosen, _, ok := takeReusableRow(eligible, w); ok {
+				plans[k].stored = chosen
+				plans[k].useStored = true
+				selectedIDs[chosen.id] = true
+				removeChosen(w.Content, chosen.id)
+			}
+		}
+		// Mismatched-scope rows no candidate took stay live and untouched.
+		for id := range mismatchIDs {
+			if selectedIDs[id] || keptLive[id] {
+				continue
+			}
+			removeDeleteID(id)
+			delete(consumed, id)
+			keptLive[id] = true
+			preserved = append(preserved, id)
+			dropped.RefusalKept++
+		}
+		// The keptAsIs rule of the project emissions: a sourceless, unscoped
+		// emission whose text matches a refusal-kept row is already stored.
+		for k := range plans {
+			w := plans[k].written
+			if plans[k].useStored || len(w.ReplacesIDs) != 0 || w.Scope != nil {
+				continue
+			}
+			for _, c := range candidates {
+				if c.content == w.Content && refusalKept(c.id) && !keptClaimed[c.id] {
+					keptClaimed[c.id] = true
+					plans[k].skip = true
+					break
+				}
+			}
+		}
+		// Every reused row is marked live before any write so an earlier plan
+		// cannot absorb a row a later plan reuses, matching project emissions.
+		for k := range plans {
+			if !plans[k].useStored {
+				continue
+			}
+			id := plans[k].stored.id
+			removeDeleteID(id)
+			delete(consumed, id)
+			keptLive[id] = true
+		}
+		for k := range plans {
+			plan := &plans[k]
+			m := plan.m
+			written := plan.written
+			if plan.skip {
+				appliedByCategory[m.Category]++
+				view.returnedMemories = append(view.returnedMemories, m)
+				continue
+			}
+			if plan.useStored {
+				id := plan.stored.id
+				folded := written
+				folded.ReplacesIDs = sourcesNotKeptLive(written.ReplacesIDs, keptLive)
+				if folded.RestatesID != "" && keptLive[folded.RestatesID] {
+					folded.RestatesID = ""
+				}
+				reusedIDs = append(reusedIDs, id)
+				_, reflects, err := reuseReflectionRowTx(ctx, tx, projectID, plan.stored, written, folded, keptLive, consumed)
+				if err != nil {
+					return err
+				}
+				if reflects {
+					reflected = append(reflected, id)
+				}
+				reused++
+				for _, replaced := range claimedSourceIDs(folded) {
+					if replaced != "" && replaced != id {
+						if _, taken := successorOf[replaced]; !taken {
+							successorOf[replaced] = id
+						}
+					}
+				}
+			} else {
+				folded := written
+				folded.ReplacesIDs = sourcesNotKeptLive(written.ReplacesIDs, keptLive)
+				if folded.RestatesID != "" && keptLive[folded.RestatesID] {
+					folded.RestatesID = ""
+				}
+				newID, err := insertSuccessor(written, folded, plan.scope)
+				if err != nil {
+					return err
+				}
+				inserted = append(inserted, newID)
+				fresh++
+				for _, replaced := range claimedSourceIDs(folded) {
+					if replaced != "" && replaced != newID {
+						if _, taken := successorOf[replaced]; !taken {
+							successorOf[replaced] = newID
+						}
+					}
+				}
+			}
+			appliedByCategory[m.Category]++
+			view.returnedMemories = append(view.returnedMemories, m)
+		}
+		return nil
+	}
 	if shared {
+		var failedReturns []pendingPromotion
 		for _, p := range view.promotions {
 			folded := p.m
 			folded.ReplacesIDs = sourcesNotKeptLive(p.m.ReplacesIDs, keptLive)
+			if folded.RestatesID != "" && keptLive[folded.RestatesID] {
+				folded.RestatesID = ""
+			}
 			id, stamped, promoteErr, err := s.promoteReflectionCandidate(ctx, tx, projectID, p.m, p.scope,
 				&promotionSources{folded: folded, keptLive: keptLive, consumed: consumed})
 			if err != nil {
@@ -4915,8 +5354,8 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			}
 			var overflow *promotionOverflowError
 			if errors.As(promoteErr, &overflow) {
-				named := make(map[string]bool, len(p.m.ReplacesIDs))
-				for _, replaced := range p.m.ReplacesIDs {
+				named := make(map[string]bool, len(claimedSourceIDs(p.m)))
+				for _, replaced := range claimedSourceIDs(p.m) {
 					named[replaced] = true
 				}
 				keep := make(map[string]bool)
@@ -4935,27 +5374,54 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 					remaining = append(remaining, id)
 				}
 				deleteIDs = remaining
+				already := make(map[string]bool, len(preserved))
+				for _, id := range preserved {
+					already[id] = true
+				}
+				for id := range keep {
+					dropReusableID(id)
+					if already[id] {
+						continue
+					}
+					preserved = append(preserved, id)
+					view.promotionDropped.RefusalKept++
+				}
 				view.promotionDropped.record(dropOverflow, overflow.links)
 				continue
 			}
 			if promoteErr != nil {
-				view.failedPromotions = append(view.failedPromotions, failedPromotion{pendingPromotion: p, err: promoteErr})
+				failedReturns = append(failedReturns, p)
 				continue
 			}
 			view.promoted++
 			if stamped {
 				reflected = append(reflected, id)
 			}
-			for _, replaced := range folded.ReplacesIDs {
-				if _, taken := successorOf[replaced]; !taken {
-					successorOf[replaced] = id
+			for _, replaced := range claimedSourceIDs(folded) {
+				if replaced != "" && replaced != id {
+					if _, taken := successorOf[replaced]; !taken {
+						successorOf[replaced] = id
+					}
 				}
 			}
+		}
+		toReturn := append(append([]pendingPromotion{}, failedReturns...), view.returnToProject...)
+		if err := writeReturnedBatch(toReturn); err != nil {
+			return nil, EmissionDrops{}, 0, nil, fmt.Errorf("return candidate to project: %w", err)
 		}
 		deleted = len(deleteIDs)
 	}
 
 	if len(deleteIDs) > 0 {
+		moving := slices.Clone(deleteIDs)
+		slices.Sort(moving)
+		for _, id := range moving {
+			if successorID := successorOf[id]; successorID != "" {
+				if err := moveLinksToSuccessorTx(ctx, tx, id, successorID); err != nil {
+					return nil, EmissionDrops{}, 0, nil, err
+				}
+			}
+		}
 		if err := appendHistoryForIDsTx(ctx, tx, deleteIDs, phaseDelete, Provenance{}); err != nil {
 			return nil, EmissionDrops{}, 0, nil, err
 		}

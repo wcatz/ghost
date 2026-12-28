@@ -56,18 +56,17 @@ func nearDuplicatePenaltyRows(ctx context.Context, db Queryer, ids []string, pro
 	}
 	list := strings.Join(ph, ",")
 
-	args := make([]interface{}, 0, 1+len(ids)*2)
-	args = append(args, threshold)
+	args := make([]interface{}, 0, len(ids)*2)
 	args = append(args, idArgs...)
 	args = append(args, idArgs...)
 
 	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
-		SELECT l.source_id, l.target_id, source_mem.scope, target_mem.scope
+		SELECT l.source_id, l.target_id, l.relation, l.strength, source_mem.scope, target_mem.scope
 		FROM memory_links l
 		JOIN memories source_mem ON source_mem.id = l.source_id
 		JOIN memories target_mem ON target_mem.id = l.target_id
 		WHERE l.invalidated_at IS NULL
-		  AND ((l.relation = 'related' AND l.strength >= ?) OR l.relation = 'duplicate')
+		  AND l.relation IN ('related', 'duplicate')
 		  AND l.source_id IN (%s) AND l.target_id IN (%s)
 	`, list, list), args...)
 	if err != nil {
@@ -77,28 +76,39 @@ func nearDuplicatePenaltyRows(ctx context.Context, db Queryer, ids []string, pro
 
 	var pairs []demotionPairs
 	for rows.Next() {
-		var a, b string
+		var e LinkEdge
 		var sourceScope, targetScope sql.NullString
-		if err := rows.Scan(&a, &b, &sourceScope, &targetScope); err != nil {
+		if err := rows.Scan(&e.From, &e.To, &e.Relation, &e.Strength, &sourceScope, &targetScope); err != nil {
 			return nil, fmt.Errorf("demotion penalties: %w", err)
 		}
-		if ScopesConflict(parseScope(sourceScope), parseScope(targetScope)) {
+		if !nearDuplicateEdge(e, ScopesConflict(parseScope(sourceScope), parseScope(targetScope)), threshold) {
 			continue
 		}
-		loser, winner := a, b
-		if rank[b] > rank[a] {
-			loser, winner = b, a
-		}
-		if protected[loser] && !protected[winner] {
-
-			loser, winner = winner, loser
-		}
-		pairs = append(pairs, demotionPairs{loser: loser, winner: winner})
+		pairs = append(pairs, nearDuplicateVerdict(e, rank, protected))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("demotion penalties: %w", err)
 	}
 	return pairs, nil
+}
+
+// nearDuplicateEdge reports whether a live edge marks its two ends as
+// near-duplicates. Search and the passive read both decide through it.
+func nearDuplicateEdge(e LinkEdge, scopeConflict bool, threshold float64) bool {
+	return !scopeConflict && (e.Relation == "duplicate" || e.Relation == "related" && e.Strength >= threshold)
+}
+
+// nearDuplicateVerdict names which end of a near-duplicate edge loses: the
+// lower-ranked one, unless it alone is protected. rank holds both ends.
+func nearDuplicateVerdict(e LinkEdge, rank map[string]int, protected map[string]bool) demotionPairs {
+	loser, winner := e.From, e.To
+	if rank[e.To] > rank[e.From] {
+		loser, winner = e.To, e.From
+	}
+	if protected[loser] && !protected[winner] {
+		loser, winner = winner, loser
+	}
+	return demotionPairs{loser: loser, winner: winner}
 }
 
 func earlierRowLoses(pairs []demotionPairs, rows []Memory, window int, protected map[string]bool, explicit []LinkEdge) []demotionPairs {

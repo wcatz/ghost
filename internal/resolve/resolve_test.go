@@ -146,12 +146,14 @@ func (s *fakeStore) ResolveKeptHashes(_ context.Context, _ string) (map[string]s
 func (s *fakeStore) ResolvedCandidates(_ context.Context, _ string) ([]memory.Memory, error) {
 	return s.alreadyResolved, nil
 }
-func (s *fakeStore) ClearResolved(_ context.Context, _ string, ids []string) (int, error) {
+func (s *fakeStore) ClearResolved(_ context.Context, _ string, ids []string) ([]string, error) {
 	if s.clearErr != nil {
-		return 0, s.clearErr
+		return nil, s.clearErr
 	}
 	s.cleared = append(s.cleared, ids...)
-	return len(ids), nil
+	out := make([]string, len(ids))
+	copy(out, ids)
+	return out, nil
 }
 func (s *fakeStore) MarkResolveKept(_ context.Context, _ string, hashes map[string]string) error {
 	if s.markErr != nil {

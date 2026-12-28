@@ -289,7 +289,7 @@ func TestEveryProjectContextSurfaceAnswersAnUnresolvedProject(t *testing.T) {
 	_ = srv
 }
 
-func TestTheToolRefusesAnAsOfRequestForAnUnresolvedProject(t *testing.T) {
+func TestTheToolAnswersAnAsOfRequestForAnUnresolvedProjectWithHistoricGlobals(t *testing.T) {
 	_, session := newValiditySession(t)
 	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "ghost_save_global",
@@ -303,6 +303,9 @@ func TestTheToolRefusesAnAsOfRequestForAnUnresolvedProject(t *testing.T) {
 	historical := resultText(callTool(t, session, "ghost_project_context", map[string]any{
 		"project_id": wanted, "as_of": asOfToolFuture,
 	}))
+	past := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": wanted, "as_of": asOfToolPast,
+	}))
 
 	if !strings.Contains(current, "## Global (applies to all projects)") ||
 		!strings.Contains(current, "a cross-project preference") {
@@ -312,26 +315,33 @@ func TestTheToolRefusesAnAsOfRequestForAnUnresolvedProject(t *testing.T) {
 		t.Errorf("the present-tense read rendered a memory listing for a project that does not exist:\n%s", current)
 	}
 
+	if !strings.Contains(historical, "## Global (applies to all projects)") ||
+		!strings.Contains(historical, "a cross-project preference") {
+		t.Errorf("the as_of read dropped a cross-project memory that existed at the requested instant:\n%s", historical)
+	}
 	if !strings.Contains(historical, "is not registered with Ghost yet") {
 		t.Errorf("the as_of read did not answer the not-registered sentence:\n%s", historical)
 	}
 	if !strings.Contains(historical, asOfToolFuture) {
-		t.Errorf("the as_of read does not name the instant, so the reader cannot tell the requested instant was never "+
-			"consulted:\n%s", historical)
-	}
-	if strings.Contains(historical, "a cross-project preference") {
-		t.Errorf("the as_of read returned a present-tense row; a caller who asked for an instant cannot be handed "+
-			"today's rows with nothing in the payload saying so:\n%s", historical)
+		t.Errorf("the as_of read does not name the instant:\n%s", historical)
 	}
 	if strings.Contains(historical, "## Memories") {
 		t.Errorf("the as_of read rendered a memory listing for a project that does not exist:\n%s", historical)
 	}
 	if current == historical {
-		t.Errorf("the two branches answer identically, which was the first fix's mistake: an as_of caller must not be "+
-			"handed a present-tense block.\n%s", current)
+		t.Errorf("the two branches answer identically, which would hand a historical caller the present block:\n%s", current)
+	}
+	if !strings.Contains(past, "is not registered with Ghost yet") || !strings.Contains(past, asOfToolPast) {
+		t.Errorf("the past as_of read did not answer the not-registered sentence at the requested instant:\n%s", past)
+	}
+	if strings.Contains(past, "a cross-project preference") {
+		t.Errorf("the past as_of read returned a global memory created after the requested instant:\n%s", past)
+	}
+	if strings.Contains(past, "## Global (applies to all projects)") {
+		t.Errorf("the past as_of read rendered an empty Global section:\n%s", past)
 	}
 	for _, c := range []struct{ name, out string }{
-		{"the current read", current}, {"the as_of read", historical},
+		{"the current read", current}, {"the future as_of read", historical}, {"the past as_of read", past},
 	} {
 		if !strings.Contains(c.out, wanted) {
 			t.Errorf("%s did not name the project the caller asked for:\n%s", c.name, c.out)
@@ -470,9 +480,9 @@ func TestAResolvedRowIsNotAPermanentlyEmptyProject(t *testing.T) {
 		}())
 	}
 
-	res, err := srv.projectContextMemories(ctx, "vproj", projectContextMemoriesCap)
+	res, err := srv.projectContextResourceMemories(ctx, "vproj", projectContextMemoriesCap)
 	if err != nil {
-		t.Fatalf("projectContextMemories vproj: %v", err)
+		t.Fatalf("projectContextResourceMemories vproj: %v", err)
 	}
 	if len(res.Items) != 0 {
 		t.Fatalf("fixture: %d rows were admitted, so the fetch did not filter this row", len(res.Items))
@@ -530,16 +540,18 @@ func TestAResolvedOwnRowIsNotBlamedForAnExpiredGlobalsRow(t *testing.T) {
 		}
 	}
 
-	res, err := srv.projectContextMemories(ctx, "vproj", projectContextMemoriesCap)
+	res, err := srv.projectContextResourceMemories(ctx, "vproj", projectContextMemoriesCap)
 	if err != nil {
-		t.Fatalf("projectContextMemories vproj: %v", err)
+		t.Fatalf("projectContextResourceMemories vproj: %v", err)
 	}
-	if len(res.Items) != 0 {
-		t.Fatalf("fixture: %d rows were admitted", len(res.Items))
+	ownRows, globalRows := projectContextSplit(res.Items)
+	if len(ownRows) != 0 || len(globalRows) != 0 {
+		t.Fatalf("fixture: %d own rows and %d global rows were admitted", len(ownRows), len(globalRows))
 	}
-	if res.Outcome != assemble.OutcomeEmpty || res.Reason != "all_invalid" {
-		t.Fatalf("fixture: got outcome %q reason %q, want empty/all_invalid — the aged-out globals are in the "+
-			"window and stage 2 drops them, which is what makes the abstention reachable", res.Outcome, res.Reason)
+	if res.Outcome != assemble.OutcomeEmpty || res.Reason != assemble.ReasonAllInvalid {
+		t.Fatalf("fixture: got outcome %q reason %q, want empty/all_invalid — the resource request carries both slices, "+
+			"so the aged-out globals are in its Global slice and stage 2 drops them",
+			res.Outcome, res.Reason)
 	}
 	if n, err := st.CountMemories(ctx, "vproj"); err != nil || n != 1 {
 		t.Fatalf("fixture: CountMemories says %d (err %v), want 1 — the count has no resolved_at predicate", n, err)

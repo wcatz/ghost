@@ -198,6 +198,70 @@ func TestPrintPruneReportsOnlyWhatItRemoved(t *testing.T) {
 	}
 }
 
+// TestPrintPruneListsEveryRemovedRowEvenWhenItWasNotAScannedCandidate: an apply
+// reports what its batches actually removed. A row that became eligible after
+// the preview scan, such as an expired session row a concurrent write unpinned
+// between batches, is in RemovedIDs and was never in Candidates. Headlining the
+// filtered candidate list omitted that row from the count and listing while the
+// closing line reported the full Removed count, so one report gave two answers.
+// The applied report is counted and listed from RemovedIDs.
+func TestPrintPruneListsEveryRemovedRowEvenWhenItWasNotAScannedCandidate(t *testing.T) {
+	candidates := []memory.PruneCandidate{
+		{ID: "row-1", ProjectID: "p", Category: "fact", Content: "the scanned row", Retention: memory.RetentionSession, ExpiresAt: "2026-09-01 10:00:00", ActivityAt: "2026-08-20 09:00:00"},
+	}
+	var out bytes.Buffer
+	if err := printPrune(&out, pruneView{
+		Applied:    true,
+		Grace:      168 * time.Hour,
+		Candidates: candidates,
+		Removed:    2,
+		RemovedIDs: []string{"row-1", "row-9"},
+	}); err != nil {
+		t.Fatalf("printPrune: %v", err)
+	}
+	report := out.String()
+	for _, want := range []string{"2 session memories removed", "row-1", "the scanned row", "row-9", "removed 2 memories"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the applied report does not say %q:\n%s", want, report)
+		}
+	}
+	if strings.Contains(report, "1 session memory removed") {
+		t.Errorf("the applied report counts the scanned candidates rather than the removed rows:\n%s", report)
+	}
+	if strings.Contains(report, "spared:") {
+		t.Errorf("the applied report names a spared row when every candidate was removed:\n%s", report)
+	}
+}
+
+// TestRenderApplyFailureListsARemovedRowOutsideTheScannedCandidates: a failure
+// after some batches committed reports every row those batches removed,
+// including one that entered a later batch after matching the prune, not only
+// the rows the optimistic preview scan happened to list.
+func TestRenderApplyFailureListsARemovedRowOutsideTheScannedCandidates(t *testing.T) {
+	report := memory.PruneReport{
+		Applied: true,
+		Grace:   168 * time.Hour,
+		Candidates: []memory.PruneCandidate{
+			{ID: "row-1", ProjectID: "p", Category: "fact", Content: "the landed candidate", Retention: memory.RetentionSession, ExpiresAt: "2026-09-01 10:00:00", ActivityAt: "2026-08-20 09:00:00"},
+		},
+		Removed:    2,
+		RemovedIDs: []string{"row-1", "row-9"},
+	}
+	var out bytes.Buffer
+	if err := renderApplyFailure(&out, report, "ghost"); err != nil {
+		t.Fatalf("renderApplyFailure: %v", err)
+	}
+	rendered := out.String()
+	for _, want := range []string{"2 session memories removed", "row-1", "the landed candidate", "row-9", "removed 2 memories"} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("the failed apply report does not say %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "spared:") {
+		t.Errorf("the failed apply report calls a removed row spared:\n%s", rendered)
+	}
+}
+
 // TestPrintPruneStatesAnAbsentDatabase: a machine that has never run Ghost has
 // nothing to prune, and "0 session memories would be removed" there reads as a
 // measurement of a store that does not exist.

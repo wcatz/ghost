@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 )
 
 func TestAreNearDuplicates(t *testing.T) {
@@ -68,6 +69,95 @@ func TestNearDuplicatePairsForProjectBoundsTheScan(t *testing.T) {
 	}
 	if !truncated {
 		t.Fatal("the scan over the bound did not report truncated=true")
+	}
+}
+
+func insertNearDuplicateRows(t *testing.T, s *Store, rows int, row func(i int) (content, source, importance, resolvedAt, retention string, pinned int)) {
+	t.Helper()
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < rows; i++ {
+		content, source, importance, resolvedAt, retention, pinned := row(i)
+		stamp := base.Add(time.Duration(i) * time.Second).Format(StoredStampLayout)
+		var resolved any
+		if resolvedAt != "" {
+			resolved = resolvedAt
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO memories (project_id, category, content, source, importance, created_at, updated_at, resolved_at, retention, pinned)
+			VALUES (?, 'fact', ?, ?, ?, ?, ?, ?, ?, ?)`,
+			testProject, content, source, importance, stamp, stamp, resolved, retention, pinned); err != nil {
+			t.Fatalf("insert row %d: %v", i, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+}
+
+// The row bound is applied by the query itself: a row past it is never
+// decoded, so a value the scanner cannot read there is not reached.
+func TestNearDuplicatePairsForProjectDoesNotDecodeRowsPastTheBound(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	total := maxNearDuplicateScanRows + 2
+	insertNearDuplicateRows(t, s, total, func(i int) (string, string, string, string, string, int) {
+		importance := "0.3"
+		if i == total-1 {
+			importance = "not-a-number"
+		}
+		return fmt.Sprintf("row %d filler alpha beta gamma delta epsilon", i), "mcp", importance, "", "project", 0
+	})
+
+	_, truncated, err := s.NearDuplicatePairsForProject(ctx, testProject)
+	if err != nil {
+		t.Fatalf("NearDuplicatePairsForProject: %v", err)
+	}
+	if !truncated {
+		t.Fatal("the scan over the bound did not report truncated=true")
+	}
+}
+
+// Frozen rows are excluded by the query, so they do not consume the row bound
+// or hide consolidatable rows behind them.
+func TestNearDuplicatePairsForProjectFrozenRowsDoNotConsumeTheBound(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	frozen := 2*maxNearDuplicateScanRows + 5
+	insertNearDuplicateRows(t, s, frozen+2, func(i int) (string, string, string, string, string, int) {
+		if i >= frozen {
+			if i == frozen {
+				return "the relay listens on port 2222 in production", "mcp", "0.5", "", "project", 0
+			}
+			return "relay listens on port 2222", "mcp", "0.5", "", "project", 0
+		}
+		switch i % 5 {
+		case 0:
+			return fmt.Sprintf("frozen manual %d", i), "manual", "0.3", "", "project", 0
+		case 1:
+			return fmt.Sprintf("frozen builtin %d", i), "builtin", "0.3", "", "project", 0
+		case 2:
+			return fmt.Sprintf("frozen pinned %d", i), "mcp", "0.3", "", "project", 1
+		case 3:
+			return fmt.Sprintf("frozen persistent %d", i), "mcp", "0.3", "", "persistent", 0
+		default:
+			return fmt.Sprintf("frozen resolved %d", i), "mcp", "0.3", "2026-01-01 00:00:00", "project", 0
+		}
+	})
+
+	pairs, truncated, err := s.NearDuplicatePairsForProject(ctx, testProject)
+	if err != nil {
+		t.Fatalf("NearDuplicatePairsForProject: %v", err)
+	}
+	if truncated {
+		t.Fatal("frozen rows consumed the scan bound")
+	}
+	if len(pairs) != 1 {
+		t.Fatalf("want 1 pair past the frozen rows, got %v", pairs)
 	}
 }
 

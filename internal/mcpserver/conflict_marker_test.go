@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wcatz/ghost/internal/memory"
 )
 
 func saveGlobalRow(t *testing.T, session *mcp.ClientSession, content string) string {
@@ -90,6 +91,38 @@ func TestEverySurfaceSeparatesAContradictingPair(t *testing.T) {
 
 	search := resultText(callTool(t, session, "ghost_memory_search", map[string]any{"project_id": "vproj", "query": "cache"}))
 	wantSeparatedPair(t, "ghost_memory_search", search, a, b)
+}
+
+func TestTheProjectResourceAndRecallProjectSeparateACrossProjectContradictingPair(t *testing.T) {
+	st, db := newPinStore(t)
+	seedPinContext(t, db, 0,
+		pinCtxRow{id: "p-conf01", project: "vproj", content: "project rule: the cache is redis", importance: 0.9},
+		pinCtxRow{id: "g-conf01", project: memory.GlobalProjectID, content: "global rule: the cache is memcached", importance: 0.8},
+	)
+	ctx := context.Background()
+	if err := st.CreateLink(ctx, "p-conf01", "g-conf01", "contradicts", 1, "manual"); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+
+	resource, err := ProjectResourceAt(ctx, st, "vproj", pinCtxNow)
+	if err != nil {
+		t.Fatalf("ProjectResourceAt: %v", err)
+	}
+	_, session := validityServerFor(t, st)
+	prompt, err := session.GetPrompt(ctx, &mcp.GetPromptParams{
+		Name:      "recall_project",
+		Arguments: map[string]string{"project_id": "vproj"},
+	})
+	if err != nil {
+		t.Fatalf("GetPrompt recall_project: %v", err)
+	}
+	promptText := prompt.Messages[0].Content.(*mcp.TextContent).Text
+	for surface, out := range map[string]string{
+		"ghost://project/{id}/context": resource,
+		"recall_project":               promptText,
+	} {
+		wantSeparatedPair(t, surface, out, "p-conf01", "g-conf01")
+	}
 }
 
 func TestNoSurfaceMarksAWithdrawnOrHalfWithheldPair(t *testing.T) {

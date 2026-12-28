@@ -69,6 +69,10 @@ type ReflectMemory struct {
 	Tags       []string `json:"tags"`
 	Scope      string   `json:"scope,omitempty"`
 	RestatesID string   `json:"-"`
+	// SourceIDs are the rows this one emission merged or rewrote. Set by the
+	// LLM and SQLite tiers, so two emissions producing the same text still
+	// carry their own sources.
+	SourceIDs []string `json:"-"`
 }
 
 // BuildReflectionPrompt assembles the reflection prompt from project history.

@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -172,6 +173,110 @@ func TestReplaceNonManualKeepsConcurrentEditsAndDeletes(t *testing.T) {
 	})
 }
 
+// A keep or pass-through emission whose content was clamped still claims the
+// row it restates by id. If that row is deleted or edited while the harness is
+// answering, the emission must be dropped rather than written as a new row with
+// the stale clamped text.
+func TestReplaceNonManualClampedRestatementOfMovedRowIsDropped(t *testing.T) {
+	ctx := context.Background()
+	long := strings.Repeat("the ingest queue holds pending payloads until a worker acknowledges them ", 200)
+	clamped, cut := ClampContent(long)
+	if !cut {
+		t.Fatalf("fixture not cut: len=%d", len(long))
+	}
+
+	t.Run("deleted row is not resurrected", func(t *testing.T) {
+		s := testStore(t)
+		id, err := s.Create(ctx, testProject, Memory{
+			Category: "fact", Content: long, Source: "mcp", Importance: 0.5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setAgesDaysAgo(t, s, id, 2)
+		fed := corpusRows(t, s, id)
+		if err := s.Delete(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		_, dropped, _, _, err := s.ReplaceNonManual(ctx, testProject, []Memory{{
+			Category: "fact", Content: clamped, Importance: 0.5, RestatesID: id,
+		}}, "", fed)
+		if err != nil {
+			t.Fatalf("ReplaceNonManual: %v", err)
+		}
+		all, err := s.GetAll(ctx, testProject, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(all) != 0 {
+			t.Errorf("deleted restated row came back as %d row(s): %v", len(all), contents(all))
+		}
+		if dropped.Changed != 1 {
+			t.Errorf("dropped = %+v, want one changed drop", dropped)
+		}
+	})
+
+	t.Run("edited row keeps its edit", func(t *testing.T) {
+		s := testStore(t)
+		id, err := s.Create(ctx, testProject, Memory{
+			Category: "fact", Content: long, Source: "mcp", Importance: 0.5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setAgesDaysAgo(t, s, id, 2)
+		fed := corpusRows(t, s, id)
+		edited := "the ingest queue is now drained by the worker pool"
+		if err := s.UpdateMemory(ctx, testProject, id, &edited, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, dropped, _, _, err := s.ReplaceNonManual(ctx, testProject, []Memory{{
+			Category: "fact", Content: clamped, Importance: 0.5, RestatesID: id,
+		}}, "", fed)
+		if err != nil {
+			t.Fatalf("ReplaceNonManual: %v", err)
+		}
+		all, err := s.GetAll(ctx, testProject, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(all) != 1 || all[0].ID != id || all[0].Content != edited {
+			t.Errorf("rows = %v, want the concurrent edit kept alone", contents(all))
+		}
+		if dropped.Changed != 1 {
+			t.Errorf("dropped = %+v, want one changed drop", dropped)
+		}
+	})
+
+	t.Run("unchanged row is reused in place", func(t *testing.T) {
+		s := testStore(t)
+		id, err := s.Create(ctx, testProject, Memory{
+			Category: "fact", Content: long, Source: "mcp", Importance: 0.5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setAgesDaysAgo(t, s, id, 2)
+		fed := corpusRows(t, s, id)
+		_, dropped, _, _, err := s.ReplaceNonManual(ctx, testProject, []Memory{{
+			Category: "fact", Content: clamped, Importance: 0.5, RestatesID: id,
+		}}, "", fed)
+		if err != nil {
+			t.Fatalf("ReplaceNonManual: %v", err)
+		}
+		all, err := s.GetAll(ctx, testProject, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(all) != 1 || all[0].ID != id || all[0].Content != clamped {
+			t.Errorf("rows = %v, want the restated row updated in place to the clamped text", contents(all))
+		}
+		if dropped.Total() != 0 {
+			t.Errorf("dropped = %+v, want no drops", dropped)
+		}
+	})
+}
+
 // corpusRows reads the id, content, updated_at and the metadata the reuse
 // branch writes — category, importance, tags — of each row the way ghost
 // reflect does before handing the corpus to a harness.
@@ -216,9 +321,9 @@ func TestApplyReflectionGuardsTheGlobalHalf(t *testing.T) {
 			t.Fatalf("Delete B: %v", err)
 		}
 
-		_, promoted, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject,
+		_, promoted, _, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject,
 			nil, []Memory{{Category: "gotcha", Content: "unrelated note beta", Importance: 0.5, Tags: []string{}}},
-			"", true, fed)
+			"", true, fed, nil)
 		if err != nil {
 			t.Fatalf("ApplyReflection: %v", err)
 		}
@@ -261,12 +366,12 @@ func TestApplyReflectionGuardsTheGlobalHalf(t *testing.T) {
 		}
 
 		// A cross-project merge naming the row that was just edited.
-		_, promoted, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject,
+		_, promoted, _, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject,
 			nil, []Memory{{
 				Category: "fact", Content: "the relay host, one fact across projects", Importance: 0.7,
 				Tags: []string{}, ReplacesIDs: []string{aID},
 			}},
-			"", true, fed)
+			"", true, fed, nil)
 		if err != nil {
 			t.Fatalf("ApplyReflection: %v", err)
 		}
@@ -326,13 +431,13 @@ func TestApplyReflectionGuardsTheGlobalHalf(t *testing.T) {
 		// delete the unchanged B as unaccounted. That is the project replace doing
 		// exactly what the guard exists to prevent — the merge was not allowed to
 		// consume A or B, so neither may be taken.
-		_, promoted, kept, projectDropped, globalDropped, _, _, err := s.ApplyReflection(ctx, testProject,
+		_, promoted, kept, projectDropped, globalDropped, _, _, _, err := s.ApplyReflection(ctx, testProject,
 			[]Memory{{Category: "fact", Content: "unrelated stable fact", Importance: 0.6, Tags: []string{}}},
 			[]Memory{{
 				Category: "fact", Content: "alpha and beta, one fact across projects", Importance: 0.7,
 				Tags: []string{}, ReplacesIDs: []string{aID, bID},
 			}},
-			"", false, fed)
+			"", false, fed, nil)
 		if err != nil {
 			t.Fatalf("ApplyReflection: %v", err)
 		}
@@ -397,13 +502,13 @@ func TestApplyReflectionGuardsTheGlobalHalf(t *testing.T) {
 			t.Fatalf("UpdateMemory Y: %v", err)
 		}
 
-		_, promoted, kept, projectDropped, globalDropped, _, appliedByCategory, err := s.ApplyReflection(ctx, testProject,
+		_, promoted, kept, projectDropped, globalDropped, _, appliedByCategory, _, err := s.ApplyReflection(ctx, testProject,
 			[]Memory{{
 				Category: "fact", Content: "alpha and beta, one fact", Importance: 0.7,
 				Tags: []string{}, ReplacesIDs: []string{xID, yID},
 			}},
 			[]Memory{{Category: "fact", Content: "the relay host is alpha", Importance: 0.6, Tags: []string{}}},
-			"", false, fed)
+			"", false, fed, nil)
 		if err != nil {
 			t.Fatalf("ApplyReflection: %v", err)
 		}
@@ -455,10 +560,10 @@ func TestApplyReflectionGuardsTheGlobalHalf(t *testing.T) {
 
 		fed := corpusRows(t, s, aID)
 
-		_, promoted, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject,
+		_, promoted, _, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject,
 			[]Memory{{Category: "fact", Content: "the relay host is alpha", Importance: 0.6, Tags: []string{}}},
 			[]Memory{{Category: "fact", Content: "always run the linter before pushing", Importance: 0.6, Tags: []string{}}},
-			"", true, fed)
+			"", true, fed, nil)
 		if err != nil {
 			t.Fatalf("ApplyReflection: %v", err)
 		}
