@@ -4071,7 +4071,7 @@ func takeReusableRow(matches []replaceCandidate, emitted Memory) (replaceCandida
 func takeOwnSourceReusableRow(bucket []replaceCandidate, emitted Memory) (replaceCandidate, []replaceCandidate, bool) {
 	var own []replaceCandidate
 	for _, c := range bucket {
-		if slices.Contains(emitted.ReplacesIDs, c.id) || c.id == emitted.RestatesID {
+		if slices.Contains(emitted.ReplacesIDs, c.id) {
 			own = append(own, c)
 		}
 	}
@@ -5060,9 +5060,6 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		}
 		if stored, reusedRow := reuseFor[i]; reusedRow {
 			id := stored.id
-			if folded.RestatesID == id {
-				folded.RestatesID = ""
-			}
 			reusedIDs = append(reusedIDs, id)
 			_, reflects, err := reuseReflectionRowTx(ctx, tx, projectID, stored, m, folded, keptLive, consumed)
 			if err != nil {
@@ -5213,7 +5210,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 				if _, taken := successorOf[c.id]; taken {
 					continue
 				}
-				if (!slices.Contains(w.ReplacesIDs, c.id) && c.id != w.RestatesID) || !compatible(k, c) {
+				if !slices.Contains(w.ReplacesIDs, c.id) || !compatible(k, c) {
 					continue
 				}
 				own = append(own, c)
@@ -5298,7 +5295,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 				id := plan.stored.id
 				folded := written
 				folded.ReplacesIDs = sourcesNotKeptLive(written.ReplacesIDs, keptLive)
-				if folded.RestatesID != "" && (keptLive[folded.RestatesID] || folded.RestatesID == id) {
+				if folded.RestatesID != "" && keptLive[folded.RestatesID] {
 					folded.RestatesID = ""
 				}
 				reusedIDs = append(reusedIDs, id)
