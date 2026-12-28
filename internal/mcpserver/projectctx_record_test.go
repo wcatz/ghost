@@ -742,6 +742,36 @@ func TestTheProjectContextResourceRecordsAConflictWithheldGlobalRow(t *testing.T
 	}
 }
 
+func TestProjectContextResourceCappedAllInvalidProjectOnlyStaysAllInvalid(t *testing.T) {
+	st, db := newPinStore(t)
+	n := memory.PassiveEligibleCountCap
+	if _, err := db.Exec(`
+		WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
+		INSERT INTO memories (id, project_id, category, content, source, importance, valid_until, expires_at, created_at, updated_at)
+		SELECT 'pexp' || i, 'vproj', 'fact', 'expired', 'manual', 0.5, '2020-01-01 00:00:00', '2020-01-01 00:00:00', '2026-01-02 03:04:05', '2026-01-02 03:04:05' FROM seq`, n); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := ProjectResourceAt(ctx, st, "vproj", pinCtxNow); err != nil {
+		t.Fatalf("ProjectResourceAt: %v", err)
+	}
+	records, err := st.RetrievalRecords(ctx, 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	byProject := map[string]memory.RetrievalRecord{}
+	for _, rec := range records {
+		byProject[rec.ProjectID] = rec
+	}
+	project, ok := byProject["vproj"]
+	if !ok {
+		t.Fatalf("no record for vproj: %+v", records)
+	}
+	if project.Outcome != string(assemble.OutcomeEmpty) || project.Reason != "all_invalid" {
+		t.Fatalf("project outcome/reason = (%q, %q), want (%q, %q)", project.Outcome, project.Reason, assemble.OutcomeEmpty, "all_invalid")
+	}
+}
+
 func TestTheProjectContextResourceRecordsValidityExcludedGlobalRowAsAllInvalid(t *testing.T) {
 	st, db := newPinStore(t)
 	seedPinContext(t, db, 0, pinCtxRow{

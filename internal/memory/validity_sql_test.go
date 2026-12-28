@@ -342,8 +342,8 @@ func TestPassiveValidityCensusCappedUnionAllInvalidProjectUncertain(t *testing.T
 	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('_global','_global','global')`); err != nil {
 		t.Fatal(err)
 	}
-	// A has only expired rows, and fills the cap on its own beside a handful of
-	// global rows, so any capped sample of PassiveEligibleCountCap rows must see A.
+	// A has only expired rows, and fills the cap on its own beside global rows,
+	// so any capped sample of PassiveEligibleCountCap rows must see A.
 	expired := PassiveEligibleCountCap
 	if _, err := db.Exec(`
 		WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
@@ -351,7 +351,7 @@ func TestPassiveValidityCensusCappedUnionAllInvalidProjectUncertain(t *testing.T
 		SELECT 'a' || i, 'A', 'fact', 'expired', 'manual', 0.5, '2020-01-01 00:00:00', '2020-01-01 00:00:00' FROM seq`, expired); err != nil {
 		t.Fatal(err)
 	}
-	n := 10
+	n := 20
 	if _, err := db.Exec(`
 		WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
 		INSERT INTO memories (id, project_id, category, content, source, importance)

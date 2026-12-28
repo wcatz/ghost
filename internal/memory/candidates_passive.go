@@ -153,18 +153,16 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 					}
 					set.EligibleRowsNotFetchedByProject[proj] = c.read - c.invalid
 				}
-				if capped && fetchedByProject[proj] == 0 && set.EligibleRowsNotFetchedByProject[proj] == 0 {
+				if capped && pol.IncludeGlobal && len(window) >= pol.OverFetch && fetchedByProject[proj] == 0 && set.EligibleRowsNotFetchedByProject[proj] == 0 {
 					if set.EligibleRowsNotFetchedByProject == nil {
 						set.EligibleRowsNotFetchedByProject = map[string]int{}
 					}
 					set.EligibleRowsNotFetchedByProject[proj] = 1
 				}
 			}
-			if capped {
+			if capped && pol.IncludeGlobal && len(window) >= pol.OverFetch {
 				expected := []string{pol.Bucket}
-				if pol.IncludeGlobal {
-					expected = append(expected, GlobalProjectID)
-				}
+				expected = append(expected, GlobalProjectID)
 				for _, proj := range expected {
 					if _, seen := byProject[proj]; seen {
 						continue
