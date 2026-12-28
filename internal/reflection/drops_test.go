@@ -142,3 +142,79 @@ func TestRetainGuardedDrops_CarriesFieldsVerbatim(t *testing.T) {
 		t.Errorf("tags = %v, want [ssh port]", m.Tags)
 	}
 }
+
+// TestAuditGuardedDrops_AuditsInputWithNoIndexableToken: content made only of
+// stopwords, one-letter words or punctuation tokenizes to nothing, and the
+// guard used to skip it, so a bare drop deleted it unaudited (#2384). Such a
+// row survives only where the output carries its text, and once retained
+// verbatim a second audit finds nothing.
+func TestAuditGuardedDrops_AuditsInputWithNoIndexableToken(t *testing.T) {
+	const toBe = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB1"
+	const other = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB2"
+	input := ReflectionInput{ExistingMemories: []memory.Memory{
+		{ID: toBe, Category: "fact", Content: "to be"},
+		{ID: other, Category: "fact", Content: "the relay listens on port 3001"},
+		{ID: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB3", Category: "fact", Content: "?!"},
+	}}
+	for _, in := range input.ExistingMemories[:1] {
+		if n := len(tokenize(in.Content)); n != 0 {
+			t.Fatalf("fixture: %q has %d indexable tokens, want 0", in.Content, n)
+		}
+	}
+
+	t.Run("dropped outright is flagged, retained is a survivor", func(t *testing.T) {
+		// The only output contains the words "to be" inside "to beat": it does
+		// not carry the row.
+		result := ReflectionResult{Memories: []ReflectMemory{
+			{Category: "fact", Content: "the relay listens on port 3001 and is how to beat the lag"},
+		}}
+		drops := AuditGuardedDrops(input, result)
+		flagged := map[string]bool{}
+		for _, d := range drops {
+			flagged[d.ID] = true
+		}
+		if len(drops) != 2 || !flagged[toBe] || !flagged["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB3"] {
+			t.Fatalf("want both tokenless rows flagged, got %+v", drops)
+		}
+		result.Memories = append(result.Memories, RetainGuardedDrops(drops)...)
+		if remaining := AuditGuardedDrops(input, result); len(remaining) != 0 {
+			t.Fatalf("retention left %d memories uncovered: %+v", len(remaining), remaining)
+		}
+	})
+
+	t.Run("carried verbatim or trimmed is a survivor", func(t *testing.T) {
+		for _, carried := range []string{"to be", "  to be\n"} {
+			result := ReflectionResult{Memories: []ReflectMemory{
+				{Category: "fact", Content: carried},
+				{Category: "fact", Content: "the relay listens on port 3001"},
+				{Category: "fact", Content: "?!"},
+			}}
+			if drops := AuditGuardedDrops(input, result); len(drops) != 0 {
+				t.Errorf("output %q carries the row, but the guard flagged %+v", carried, drops)
+			}
+		}
+	})
+
+	t.Run("judged against its own merge", func(t *testing.T) {
+		in := ReflectionInput{ExistingMemories: input.ExistingMemories[:2]}
+		const carries = "the relay listens on port 3001, or it is not to be"
+		result := ReflectionResult{
+			Memories: []ReflectMemory{{Category: "fact", Content: carries}},
+			Merges:   []Merge{{IDs: []string{toBe, other}, Text: carries}},
+		}
+		if drops := AuditGuardedDrops(in, result); len(drops) != 0 {
+			t.Fatalf("a merge carrying the text lost a source: %+v", drops)
+		}
+		// The second text holds the characters "to be" only inside "to beat".
+		for _, loses := range []string{"the relay listens on port 3001", "the relay listens on port 3001, how to beat it"} {
+			result = ReflectionResult{
+				Memories: []ReflectMemory{{Category: "fact", Content: loses}},
+				Merges:   []Merge{{IDs: []string{toBe, other}, Text: loses}},
+			}
+			drops := AuditGuardedDrops(in, result)
+			if len(drops) != 1 || drops[0].ID != toBe {
+				t.Fatalf("merge %q: want the tokenless source it does not carry flagged, got %+v", loses, drops)
+			}
+		}
+	})
+}
