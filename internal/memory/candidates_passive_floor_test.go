@@ -242,3 +242,94 @@ func TestCandidatesPassiveSupersedeSinkSurvivesFloorRefill(t *testing.T) {
 		}
 	}
 }
+
+// TestCandidatesPassiveReorderRefillsTheBehavioralFloorAfterDemotion: a
+// reorder-only bucket keeps the demoted floor pick behind the unpaired rows,
+// but its floor slot must pass to the next eligible behavioral row so a fact
+// does not take it.
+func TestCandidatesPassiveReorderRefillsTheBehavioralFloorAfterDemotion(t *testing.T) {
+	db, err := OpenDB(filepath.Join(t.TempDir(), "reorder-floor.db"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	st := NewStore(db, nil)
+	ctx := context.Background()
+	if err := st.EnsureProject(ctx, "proj", "proj", "proj"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	const stamp = "2026-01-02 00:00:00"
+	rows := []struct {
+		id, cat string
+		imp     float64
+	}{
+		{"r1", "gotcha", 0.90},
+		{"r2", "gotcha", 0.80},
+		{"r3", "convention", 0.70},
+		{"f1", "fact", 0.99},
+	}
+	for _, r := range rows {
+		if _, err := db.Exec(`
+			INSERT INTO memories (id, project_id, category, content, source, importance, created_at, updated_at)
+			VALUES (?, 'proj', ?, ?, 'manual', ?, ?, ?)`,
+			r.id, r.cat, "distinct content for "+r.id, r.imp, stamp, stamp,
+		); err != nil {
+			t.Fatalf("insert %s: %v", r.id, err)
+		}
+	}
+	if err := st.CreateLink(ctx, "r1", "r2", "duplicate", 1, "manual"); err != nil {
+		t.Fatalf("CreateLink: %v", err)
+	}
+
+	pol := SlicePolicy{
+		Bucket:             "proj",
+		Order:              OrderDecay,
+		OverFetch:          10,
+		ItemCap:            2,
+		TwoPass:            true,
+		BehaviorFloor:      2,
+		BehaviorCategories: []string{"gotcha", "convention", "preference"},
+		DemotionThreshold:  0.85,
+		DropDemotedLosers:  false,
+	}
+	req := CandidateRequest{
+		ProjectID: "proj",
+		Mode:      ProjectScoped,
+		Now:       time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC),
+		Fetch:     Fetch{Limit: 1},
+		Params:    DefaultSearchParams(),
+		Condition: CondHybrid,
+		Passive:   []SlicePolicy{pol},
+	}
+	set, err := st.Candidates(ctx, req)
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	got := passiveIDs(set)
+	want := []string{"r1", "r3", "f1", "r2"}
+	if !eqStrings(got, want) {
+		t.Fatalf("rows = %v, want %v: r3 refills the floor slot and r2 stays demoted", got, want)
+	}
+	if len(set.DroppedLosers) != 0 {
+		t.Errorf("DroppedLosers = %+v, want none in a reorder-only bucket", set.DroppedLosers)
+	}
+	for _, c := range set.Rows {
+		switch c.ID {
+		case "r1", "r3":
+			if !c.FloorReserved {
+				t.Errorf("%s FloorReserved = false, want true", c.ID)
+			}
+		case "f1":
+			if c.FloorReserved {
+				t.Errorf("fact f1 FloorReserved = true, want false")
+			}
+		case "r2":
+			if c.FloorReserved {
+				t.Errorf("demoted r2 FloorReserved = true, want false")
+			}
+			if !c.NearDuplicateDemoted {
+				t.Errorf("r2 NearDuplicateDemoted = false, want true")
+			}
+		}
+	}
+}

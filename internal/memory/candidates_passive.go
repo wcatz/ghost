@@ -968,6 +968,7 @@ func (s *Store) selectPassiveWithObserved(ctx context.Context, memories []Memory
 	var removed []passiveLoser
 	var observed []string
 	observedSeen := make(map[string]bool)
+	var floorBlocked map[string]bool
 	for _, id := range priorObserved {
 		if !observedSeen[id] {
 			observedSeen[id] = true
@@ -975,7 +976,7 @@ func (s *Store) selectPassiveWithObserved(ctx context.Context, memories []Memory
 		}
 	}
 	for {
-		chosen, rest, floor = passiveSelect(available, pol)
+		chosen, rest, floor = passiveSelect(available, pol, floorBlocked)
 		chosen, rest = passiveReserve(chosen, rest, supersededBy)
 		var dropped []passiveLoser
 		combined := make([]passiveRow, 0, len(chosen)+len(rest))
@@ -989,6 +990,28 @@ func (s *Store) selectPassiveWithObserved(ctx context.Context, memories []Memory
 				observedSeen[l.row.mem.ID] = true
 				observed = append(observed, l.row.mem.ID)
 			}
+		}
+		if !pol.DropDemotedLosers {
+			// A demoted floor pick stays in the set behind the unpaired rows,
+			// but it no longer fills its floor slot. Bar it from the floor and
+			// reselect from the same rows so the slot goes to the next eligible
+			// rule row instead of a fact.
+			var demoted []string
+			for _, r := range chosen {
+				if r.nearDuplicateDemoted && floor[r.mem.ID] {
+					demoted = append(demoted, r.mem.ID)
+				}
+			}
+			if len(demoted) == 0 {
+				break
+			}
+			if floorBlocked == nil {
+				floorBlocked = make(map[string]bool)
+			}
+			for _, id := range demoted {
+				floorBlocked[id] = true
+			}
+			continue
 		}
 		spent := false
 		drop := make(map[string]bool, len(dropped))
@@ -1055,7 +1078,7 @@ func passiveOneWindowPlace(rows []passiveRow, prior passiveDropped, links passiv
 		return prior.position(all[i].mem.ID) < prior.position(all[j].mem.ID)
 	})
 	supersededBy := passivePinnedOnly(passiveSupersededBy(links, all), all)
-	chosen, rest, _ := passiveSelect(all, pol)
+	chosen, rest, _ := passiveSelect(all, pol, nil)
 	chosen, rest = passiveReserve(chosen, rest, supersededBy)
 	ordered := passiveSink(append(chosen, rest...), nil, links)
 	place := make(map[string]int, len(ordered))
@@ -1235,13 +1258,14 @@ type passiveRow struct {
 }
 
 // passiveTwoPass returns the window ordered with the behavioral reservation
-// first.
-func passiveSelect(rows []passiveRow, pol SlicePolicy) (chosen, rest []passiveRow, floor map[string]bool) {
+// first. Rows in floorBlocked still take backfill slots but are skipped when
+// filling the floor.
+func passiveSelect(rows []passiveRow, pol SlicePolicy, floorBlocked map[string]bool) (chosen, rest []passiveRow, floor map[string]bool) {
 	if !pol.TwoPass || pol.BehaviorFloor <= 0 {
 		return rows, nil, nil
 	}
 	poolCap := passivePoolCap(pol, len(rows))
-	picked, floorN := passiveTwoPass(rows, pol, poolCap)
+	picked, floorN := passiveTwoPass(rows, pol, poolCap, floorBlocked)
 	floor = make(map[string]bool, floorN)
 	for _, r := range picked[:floorN] {
 		floor[r.mem.ID] = true
@@ -1291,7 +1315,7 @@ func containsPassiveRow(rows []passiveRow, id string) bool {
 // still count toward the floor and category caps they satisfy. Caps on
 // non-behavioral categories are enforced on membership by the assembler after
 // its predicate drops, so rows a predicate removes can be backfilled.
-func passiveTwoPass(rows []passiveRow, pol SlicePolicy, poolCap int) ([]passiveRow, int) {
+func passiveTwoPass(rows []passiveRow, pol SlicePolicy, poolCap int, floorBlocked map[string]bool) ([]passiveRow, int) {
 	behavioral := make(map[string]bool, len(pol.BehaviorCategories))
 	for _, c := range pol.BehaviorCategories {
 		behavioral[c] = true
@@ -1311,7 +1335,7 @@ func passiveTwoPass(rows []passiveRow, pol SlicePolicy, poolCap int) ([]passiveR
 		var bestScore float64
 		for i, r := range rows {
 			cat := r.mem.Category
-			if used[r.mem.ID] || r.mem.Pinned || !behavioral[cat] {
+			if used[r.mem.ID] || floorBlocked[r.mem.ID] || r.mem.Pinned || !behavioral[cat] {
 				continue
 			}
 			if capN, ok := pol.CategoryCaps[cat]; ok && capN > 0 && counts[cat] >= capN {
