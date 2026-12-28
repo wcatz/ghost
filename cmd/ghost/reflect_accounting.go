@@ -43,7 +43,7 @@ func reportInputAccounting(w io.Writer, run reflectRun) {
 		overflowed += len(r.IDs) + len(r.Carriers)
 	}
 	for _, r := range acc.ScopeRefusals {
-		scopeRefused += len(r.IDs)
+		scopeRefused += len(r.IDs) + len(r.Carriers)
 	}
 
 	_, _ = fmt.Fprintf(w, "Merges (%d):\n", merged)
@@ -64,18 +64,17 @@ func reportInputAccounting(w io.Writer, run reflectRun) {
 	_, _ = fmt.Fprintf(w, "Refused because the merge folds more decision links than one source_ref can hold (%d):\n", overflowed)
 	for _, r := range acc.LinkOverflows {
 		kind := refusalKind(r.Kind)
-		line := fmt.Sprintf("  %s <- the %s folds %d decision links, whose joined source_ref would exceed the %d-byte bound; the sources are kept unchanged",
-			tokenList(r.IDs), kind, r.Links, r.Bound)
-		if len(r.Carriers) > 0 {
-			line += fmt.Sprintf(", and so is %s, which already carries the %s's text", tokenList(r.Carriers), kind)
-		}
-		_, _ = fmt.Fprintln(w, line)
+		rows, kept := refusedRows(r.IDs, r.Carriers, kind)
+		_, _ = fmt.Fprintf(w, "  %s <- the %s folds %d decision links, whose joined source_ref would exceed the %d-byte bound; %s\n",
+			rows, kind, r.Links, r.Bound, kept)
 	}
 
 	_, _ = fmt.Fprintf(w, "Refused because the sources' scopes disagree (%d):\n", scopeRefused)
 	for _, r := range acc.ScopeRefusals {
-		_, _ = fmt.Fprintf(w, "  %s <- the %s is refused because its sources' scopes disagree (%s); the sources are kept unchanged\n",
-			tokenList(r.IDs), refusalKind(r.Kind), scopeList(r.Scopes))
+		kind := refusalKind(r.Kind)
+		rows, kept := refusedRows(r.IDs, r.Carriers, kind)
+		_, _ = fmt.Fprintf(w, "  %s <- the %s is refused because its sources' scopes disagree (%s); %s\n",
+			rows, kind, scopeList(r.Scopes), kept)
 	}
 
 	_, _ = fmt.Fprintf(w, "Rewrites (%d):\n", len(acc.Rewrites))
@@ -122,6 +121,20 @@ func refusalKind(kind string) string {
 		return "merge"
 	}
 	return kind
+}
+
+// refusedRows is the rows a refusal line opens with and the clause that says
+// they are kept. When other lines already list every source, the line opens
+// with the rows that carry the refused text, since it accounts for only those.
+func refusedRows(ids, carriers []string, kind string) (rows, kept string) {
+	if len(ids) == 0 {
+		return tokenList(carriers), fmt.Sprintf("kept unchanged, already carrying the %s's text", kind)
+	}
+	kept = "the sources are kept unchanged"
+	if len(carriers) > 0 {
+		kept += fmt.Sprintf(", and so is %s, which already carries the %s's text", tokenList(carriers), kind)
+	}
+	return tokenList(ids), kept
 }
 
 func scopeList(scopes []map[string]string) string {

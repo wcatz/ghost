@@ -261,3 +261,87 @@ func TestAccountInputsKeepsASupersessionWhoseClaimsAgree(t *testing.T) {
 		t.Errorf("drops %+v, kept %v; want %s dropped and %s kept", acc.Drops, acc.Kept, dropped.ID, successor.ID)
 	}
 }
+
+// A scope-refused emission whose clamped text matches an unnamed input row
+// keeps that twin in the replace too; AccountInputs must record it
+// on AccountScopeRefusal.Carriers (never indexing LinkOverflows) and match
+// twins against the clamped emission text just as the apply does.
+func TestAccountInputsScopeRefusalRecordsClampedTextTwinCarrier(t *testing.T) {
+	staging := map[string]string{"environment": "staging"}
+	production := map[string]string{"environment": "production"}
+	oversized := strings.Repeat("the ledger syncs from the relay export directory ", 220)
+	clampedText, wasClamped := memory.ClampContent(oversized)
+	if !wasClamped {
+		t.Fatalf("fixture: %d bytes was not clamped above %d", len(oversized), memory.MaxContentLen)
+	}
+	srcA := memory.Memory{ID: "CAFE00000000000000000000000000F1", Category: "fact", Content: "staging relay export path", Scope: staging}
+	srcB := memory.Memory{ID: "CAFE00000000000000000000000000F2", Category: "fact", Content: "production relay export path", Scope: production}
+	twin := memory.Memory{ID: "CAFE00000000000000000000000000F3", Category: "fact", Content: clampedText}
+
+	acc := AccountInputs(ReflectionInput{
+		ProjectName:      "ledger",
+		ExistingMemories: []memory.Memory{srcA, srcB, twin},
+	}, ReflectionResult{
+		Memories: []ReflectMemory{{Category: "fact", Content: oversized, SourceIDs: []string{srcA.ID, srcB.ID}}},
+		Merges:   []Merge{{IDs: []string{srcA.ID, srcB.ID}, Text: oversized}},
+	}, nil)
+
+	if len(acc.LinkOverflows) != 0 {
+		t.Fatalf("LinkOverflows = %+v, want none", acc.LinkOverflows)
+	}
+	if len(acc.ScopeRefusals) != 1 {
+		t.Fatalf("ScopeRefusals = %+v, want 1", acc.ScopeRefusals)
+	}
+	got := acc.ScopeRefusals[0]
+	if strings.Join(got.IDs, ",") != srcA.ID+","+srcB.ID {
+		t.Errorf("ScopeRefusals[0].IDs = %v, want [%s %s]", got.IDs, srcA.ID, srcB.ID)
+	}
+	if strings.Join(got.Carriers, ",") != twin.ID {
+		t.Errorf("ScopeRefusals[0].Carriers = %v, want [%s]", got.Carriers, twin.ID)
+	}
+	if len(acc.Merges)+len(acc.Rewrites)+len(acc.Drops)+len(acc.Kept)+len(acc.Passed)+len(acc.Deleted) != 0 {
+		t.Errorf("unexpected non-refusal buckets: merges=%+v rewrites=%+v drops=%+v kept=%v passed=%v deleted=%+v",
+			acc.Merges, acc.Rewrites, acc.Drops, acc.Kept, acc.Passed, acc.Deleted)
+	}
+}
+
+// Two refused emissions can claim the same rows. The first line lists them, so
+// the second has only the row holding its text left to account for: that row must
+// not fall through to a drop or pass-through line, and the line still states
+// every disagreeing scope rather than the scopes of the ids it happens to list.
+func TestAccountInputsScopeRefusalWithOnlyACarrierLeftKeepsItsLine(t *testing.T) {
+	staging := map[string]string{"environment": "staging"}
+	production := map[string]string{"environment": "production"}
+	srcA := memory.Memory{ID: "CAFE00000000000000000000000000A6", Category: "fact", Content: "staging relay export path", Scope: staging}
+	srcB := memory.Memory{ID: "CAFE00000000000000000000000000B6", Category: "fact", Content: "production relay export path", Scope: production}
+	twin := memory.Memory{ID: "CAFE00000000000000000000000000C6", Category: "fact", Content: "the relay export path, second wording"}
+	ids := []string{srcA.ID, srcB.ID}
+
+	acc := AccountInputs(ReflectionInput{
+		ProjectName:      "ledger",
+		ExistingMemories: []memory.Memory{srcA, srcB, twin},
+	}, ReflectionResult{
+		Memories: []ReflectMemory{
+			{Category: "fact", Content: "the relay export path, first wording", SourceIDs: ids},
+			{Category: "fact", Content: twin.Content, SourceIDs: ids},
+		},
+		Drops: []Drop{{ID: twin.ID, Reason: "obsolete"}},
+	}, nil)
+
+	if len(acc.ScopeRefusals) != 2 {
+		t.Fatalf("ScopeRefusals = %+v, want both refused emissions", acc.ScopeRefusals)
+	}
+	first, second := acc.ScopeRefusals[0], acc.ScopeRefusals[1]
+	if strings.Join(first.IDs, ",") != strings.Join(ids, ",") || len(first.Carriers) != 0 {
+		t.Errorf("ScopeRefusals[0] = %+v, want both sources and no carrier", first)
+	}
+	if len(second.IDs) != 0 || strings.Join(second.Carriers, ",") != twin.ID {
+		t.Errorf("ScopeRefusals[1] = %+v, want only the carrier %s", second, twin.ID)
+	}
+	if len(second.Scopes) != 2 {
+		t.Errorf("ScopeRefusals[1].Scopes = %v, want both sources' scopes", second.Scopes)
+	}
+	if len(acc.Drops) != 0 {
+		t.Errorf("Drops = %+v: the replace keeps the carrier, so no drop line describes it", acc.Drops)
+	}
+}

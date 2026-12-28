@@ -197,6 +197,228 @@ func TestApplyReflectionPromotionScopeRefusalIsNotASurvivor(t *testing.T) {
 	assertMemoryScope(t, project, "staging fact", map[string]string{"environment": "staging"})
 }
 
+// TestApplyReflectionPromotionScopeRefusalKeepsAnUnnamedRowHoldingItsText: a
+// project row already holding a scope-refused candidate's text is kept with the
+// sources, as the overflow refusal and the project replace keep it, so the
+// accounting that lists it as kept is true on the promotion path too.
+func TestApplyReflectionPromotionScopeRefusalKeepsAnUnnamedRowHoldingItsText(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	const text = "a cross-project fact"
+	var ids []string
+	for _, m := range []Memory{
+		{Content: "production fact", Scope: map[string]string{"environment": "production"}},
+		{Content: "staging fact", Scope: map[string]string{"environment": "staging"}},
+		{Content: text},
+	} {
+		m.Category, m.Source, m.Importance = "fact", "mcp", 0.5
+		id, err := s.Create(ctx, testProject, m)
+		if err != nil {
+			t.Fatalf("create %q: %v", m.Content, err)
+		}
+		ids = append(ids, id)
+	}
+
+	projectMems := []Memory{{Category: "fact", Content: "an unrelated project fact", Source: "reflection", Importance: 0.4}}
+	_, promoted, _, projectDropped, globalDropped, deleted, _, _, err := s.ApplyReflection(ctx, testProject, projectMems, []Memory{
+		{Category: "fact", Content: text, Source: "reflection", Importance: 0.6, ReplacesIDs: ids[:2]},
+	}, "", true, nil, nil)
+	if err != nil {
+		t.Fatalf("ApplyReflection: %v", err)
+	}
+	if promoted != 0 || globalDropped.Scope != 1 {
+		t.Fatalf("promoted=%d globalDropped=%+v, want one scope refusal", promoted, globalDropped)
+	}
+	for _, id := range ids {
+		if !rowExists(t, s, id) {
+			t.Errorf("row %s was deleted by a refused promotion", id)
+		}
+	}
+	if deleted != 0 {
+		t.Errorf("deleted = %d, want nothing removed", deleted)
+	}
+	if kept := globalDropped.RefusalKept + projectDropped.RefusalKept; kept != 3 {
+		t.Errorf("RefusalKept = %d, want the two sources and the row holding the text", kept)
+	}
+}
+
+// TestApplyReflectionRefusalTextTwinIsNotAConcurrentEdit: a refused emission
+// keeps an unnamed row holding its text, but nothing changed that row, so a
+// surviving emission that merges it, rewrites it or keeps it while superseding
+// another row is still written. The corpus guard runs only over a real fed
+// corpus, so every case passes one.
+func TestApplyReflectionRefusalTextTwinIsNotAConcurrentEdit(t *testing.T) {
+	const (
+		twinText  = "a cross-project fact"
+		dropText  = "a cross-project fact, older wording"
+		newText   = "a cross-project fact, restated"
+		otherText = "an unrelated project fact"
+	)
+	for _, tc := range []struct {
+		name     string
+		emission func(twin, other string) Memory
+		twinLive bool
+		dropLive bool
+	}{
+		{"keep superseding another row", func(twin, old string) Memory {
+			return Memory{Content: twinText, RestatesID: twin, ReplacesIDs: []string{old}}
+		}, true, false},
+		{"merge", func(twin, old string) Memory {
+			return Memory{Content: newText, ReplacesIDs: []string{twin, old}}
+		}, false, false},
+		{"rewrite", func(twin, _ string) Memory {
+			return Memory{Content: newText, ReplacesIDs: []string{twin}}
+		}, false, true},
+		{"bare keep", func(twin, _ string) Memory {
+			return Memory{Content: twinText, RestatesID: twin}
+		}, true, true},
+	} {
+		for _, promote := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/promote=%v", tc.name, promote), func(t *testing.T) {
+				s := testStore(t)
+				ctx := context.Background()
+				var ids []string
+				for _, m := range []Memory{
+					{Content: "production fact", Scope: map[string]string{"environment": "production"}},
+					{Content: "staging fact", Scope: map[string]string{"environment": "staging"}},
+					{Content: twinText},
+					{Content: dropText},
+					{Content: otherText},
+				} {
+					m.Category, m.Source, m.Importance, m.Tags = "fact", "mcp", 0.5, []string{}
+					id, err := s.Create(ctx, testProject, m)
+					if err != nil {
+						t.Fatalf("create %q: %v", m.Content, err)
+					}
+					ids = append(ids, id)
+				}
+				srcA, srcB, twin, old, other := ids[0], ids[1], ids[2], ids[3], ids[4]
+
+				emissions := []Memory{tc.emission(twin, old), {Content: otherText, RestatesID: other}}
+				if tc.dropLive {
+					emissions = append(emissions, Memory{Content: dropText, RestatesID: old})
+				}
+				for i := range emissions {
+					emissions[i].Category, emissions[i].Source = "fact", "reflection"
+					emissions[i].Importance, emissions[i].Tags = 0.5, []string{}
+				}
+				refused := Memory{Category: "fact", Content: twinText, Source: "reflection", Importance: 0.5, ReplacesIDs: []string{srcA, srcB}}
+
+				_, promoted, _, projectDropped, globalDropped, _, _, _, err := s.ApplyReflection(ctx, testProject,
+					emissions, []Memory{refused}, "", promote, corpusRows(t, s, ids...), nil)
+				if err != nil {
+					t.Fatalf("ApplyReflection: %v", err)
+				}
+				if promoted != 0 || globalDropped.Scope != 1 || globalDropped.Total() != 1 || projectDropped.Total() != 0 {
+					t.Fatalf("promoted=%d project=%+v global=%+v, want the scope refusal and no other drop", promoted, projectDropped, globalDropped)
+				}
+				for _, want := range []struct {
+					name, id string
+					live     bool
+				}{
+					{"refused source A", srcA, true}, {"refused source B", srcB, true},
+					{"text twin", twin, tc.twinLive}, {"other claimed row", old, tc.dropLive}, {"unrelated row", other, true},
+				} {
+					if got := rowExists(t, s, want.id); got != want.live {
+						t.Errorf("%s live = %v, want %v", want.name, got, want.live)
+					}
+				}
+				if !tc.twinLive {
+					onlyMemoryWithContent(t, s, newText)
+				} else if got := onlyMemoryWithContent(t, s, twinText); got != twin {
+					t.Errorf("row holding the twin's text = %s, want the stored %s", got, twin)
+				}
+			})
+		}
+	}
+}
+
+// A promoted candidate that only restates the twin copies it to _global; the
+// project row stays, as the accounting's carrier line says.
+func TestApplyReflectionPromotedRestatementLeavesARefusalTextTwinLive(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	const twinText = "a cross-project fact"
+	var ids []string
+	for _, m := range []Memory{
+		{Content: "production fact", Scope: map[string]string{"environment": "production"}},
+		{Content: "staging fact", Scope: map[string]string{"environment": "staging"}},
+		{Content: twinText},
+		{Content: "an unrelated project fact"},
+	} {
+		m.Category, m.Source, m.Importance, m.Tags = "fact", "mcp", 0.5, []string{}
+		id, err := s.Create(ctx, testProject, m)
+		if err != nil {
+			t.Fatalf("create %q: %v", m.Content, err)
+		}
+		ids = append(ids, id)
+	}
+
+	_, promoted, _, projectDropped, globalDropped, deleted, _, _, err := s.ApplyReflection(ctx, testProject, []Memory{
+		{Category: "fact", Content: "an unrelated project fact", Source: "reflection", Importance: 0.5, Tags: []string{}, RestatesID: ids[3]},
+	}, []Memory{
+		{Category: "fact", Content: twinText, Source: "reflection", Importance: 0.5, ReplacesIDs: ids[:2]},
+		{Category: "fact", Content: twinText, Source: "reflection", Importance: 0.5, Tags: []string{}, RestatesID: ids[2]},
+	}, "", true, corpusRows(t, s, ids...), nil)
+	if err != nil {
+		t.Fatalf("ApplyReflection: %v", err)
+	}
+	if promoted != 1 || globalDropped.Scope != 1 || globalDropped.Total()+projectDropped.Total() != 1 || deleted != 0 {
+		t.Fatalf("promoted=%d deleted=%d project=%+v global=%+v, want one promotion, the scope refusal and nothing removed",
+			promoted, deleted, projectDropped, globalDropped)
+	}
+	for _, id := range ids {
+		if !rowExists(t, s, id) {
+			t.Errorf("row %s was deleted", id)
+		}
+	}
+}
+
+// A twin that really was edited during the round is still the corpus guard's.
+func TestApplyReflectionRefusalTextTwinEditedDuringTheRoundIsStillGuarded(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	const twinText = "a cross-project fact"
+	var ids []string
+	for _, m := range []Memory{
+		{Content: "production fact", Scope: map[string]string{"environment": "production"}},
+		{Content: "staging fact", Scope: map[string]string{"environment": "staging"}},
+		{Content: twinText},
+		{Content: "an unrelated project fact"},
+	} {
+		m.Category, m.Source, m.Importance, m.Tags = "fact", "mcp", 0.5, []string{}
+		id, err := s.Create(ctx, testProject, m)
+		if err != nil {
+			t.Fatalf("create %q: %v", m.Content, err)
+		}
+		ids = append(ids, id)
+	}
+	fed := corpusRows(t, s, ids...)
+	reweighted := float32(0.95)
+	if err := s.UpdateMemory(ctx, testProject, ids[2], nil, nil, &reweighted, nil); err != nil {
+		t.Fatalf("UpdateMemory: %v", err)
+	}
+
+	_, _, _, projectDropped, globalDropped, _, _, _, err := s.ApplyReflection(ctx, testProject, []Memory{
+		{Category: "fact", Content: "a rewritten fact", Source: "reflection", Importance: 0.5, ReplacesIDs: []string{ids[2]}},
+		{Category: "fact", Content: "an unrelated project fact", Source: "reflection", Importance: 0.5, Tags: []string{}, RestatesID: ids[3]},
+	}, []Memory{
+		{Category: "fact", Content: twinText, Source: "reflection", Importance: 0.5, ReplacesIDs: ids[:2]},
+	}, "", true, fed, nil)
+	if err != nil {
+		t.Fatalf("ApplyReflection: %v", err)
+	}
+	if projectDropped.Changed != 1 {
+		t.Errorf("projectDropped = %+v, want the rewrite of the edited row refused as changed", projectDropped)
+	}
+	if !rowExists(t, s, ids[2]) {
+		t.Errorf("the edited row %s was deleted", ids[2])
+	}
+	if globalDropped.Total() != 1 {
+		t.Errorf("globalDropped = %+v, want one refusal", globalDropped)
+	}
+}
+
 // assertMemoryScope fails unless memories holds exactly one row with content and
 // its scope equals want (nil means unscoped). A refused candidate must leave its
 // sources in place, scopes and all, so this pins both halves of that: the row is

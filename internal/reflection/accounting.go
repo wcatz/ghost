@@ -17,11 +17,14 @@ type AccountMerge struct {
 
 // AccountScopeRefusal describes one emission refused because the scopes of the
 // rows it claims disagree. Kind is the operation it came from: merge, rewrite,
-// keep, pass-through, or output.
+// keep, pass-through, or output. Carriers are unnamed rows that already hold
+// the emission's clamped text, which the replace keeps too. Scopes is every
+// claimed row's scope, including a row another line already lists.
 type AccountScopeRefusal struct {
-	Kind   string
-	IDs    []string
-	Scopes []map[string]string
+	Kind     string
+	IDs      []string
+	Carriers []string
+	Scopes   []map[string]string
 }
 
 // AccountLinkOverflow describes one emission refused because the decision links
@@ -157,7 +160,8 @@ func claimedRows(input []memory.Memory, emitted []emission) map[string]bool {
 func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []DroppedGuarded) InputAccounting {
 	present := make(map[string]bool, len(result.Memories))
 	for _, m := range result.Memories {
-		present[m.Content] = true
+		clamped, _ := memory.ClampContent(m.Content)
+		present[clamped] = true
 	}
 	flagged := make(map[string]bool, len(guarded))
 	for _, g := range guarded {
@@ -245,8 +249,31 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 		}
 		if _, err := memory.FoldSourceScopes(sources); memory.IsScopeConflict(err) {
 			refusedEmission[i] = true
-			refusals = append(refusals, emissionRefusal{line: len(acc.ScopeRefusals), claims: claimKeys})
-			acc.ScopeRefusals = append(acc.ScopeRefusals, AccountScopeRefusal{Kind: kind})
+			refusals = append(refusals, emissionRefusal{line: len(acc.ScopeRefusals), claims: claimKeys, twins: twins})
+			line := AccountScopeRefusal{Kind: kind}
+			for _, src := range sources {
+				line.Scopes = append(line.Scopes, src.Scope)
+			}
+			acc.ScopeRefusals = append(acc.ScopeRefusals, line)
+		}
+	}
+	// A twin a surviving emission takes (memory.EmissionTakesRow, the replace's own
+	// rule) is rewritten, merged, dropped or kept by that emission, so the refusal
+	// does not carry it.
+	taken := make(map[string]bool)
+	for i, m := range result.Memories {
+		if refusedEmission[i] {
+			continue
+		}
+		replaces := emissionReplaces(m, replaced)
+		for n, id := range replaces {
+			replaces[n] = memIDKey(id)
+		}
+		restates := memIDKey(m.RestatesID)
+		for _, key := range append([]string{restates}, replaces...) {
+			if memory.EmissionTakesRow(key, restates, replaces) {
+				taken[key] = true
+			}
 		}
 	}
 	// The rows a refusal names come first and the rows it keeps only because they
@@ -264,18 +291,20 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 				acc.LinkOverflows[r.line].IDs = append(acc.LinkOverflows[r.line].IDs, byID[key].ID)
 				continue
 			}
-			line := &acc.ScopeRefusals[r.line]
-			line.IDs = append(line.IDs, byID[key].ID)
-			line.Scopes = append(line.Scopes, byID[key].Scope)
+			acc.ScopeRefusals[r.line].IDs = append(acc.ScopeRefusals[r.line].IDs, byID[key].ID)
 		}
 	}
 	for _, r := range refusals {
 		for _, key := range r.twins {
-			if mergeSource[key] || refused[key] || refusalOwned[key] {
+			if mergeSource[key] || refused[key] || refusalOwned[key] || taken[key] {
 				continue
 			}
 			refusalOwned[key] = true
-			acc.LinkOverflows[r.line].Carriers = append(acc.LinkOverflows[r.line].Carriers, byID[key].ID)
+			if r.overflow {
+				acc.LinkOverflows[r.line].Carriers = append(acc.LinkOverflows[r.line].Carriers, byID[key].ID)
+			} else {
+				acc.ScopeRefusals[r.line].Carriers = append(acc.ScopeRefusals[r.line].Carriers, byID[key].ID)
+			}
 		}
 	}
 	// A refusal whose every row another line already accounts for has no id of
@@ -289,7 +318,7 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 	acc.LinkOverflows = overflows
 	scopes := acc.ScopeRefusals[:0]
 	for _, line := range acc.ScopeRefusals {
-		if len(line.IDs) > 0 {
+		if len(line.IDs)+len(line.Carriers) > 0 {
 			scopes = append(scopes, line)
 		}
 	}
@@ -300,7 +329,8 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 		if refusedEmission[i] {
 			continue
 		}
-		emitted = append(emitted, emission{content: m.Content, category: m.Category, restates: m.RestatesID})
+		clamped, _ := memory.ClampContent(m.Content)
+		emitted = append(emitted, emission{content: clamped, category: m.Category, restates: m.RestatesID})
 	}
 	claimed := claimedRows(rows, emitted)
 
@@ -319,14 +349,16 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 		if _, claimed := dropOf[key]; claimed {
 			continue
 		}
-		rewriteOf[key] = AccountRewrite{ID: storedID(r.ID), Text: r.Text, In: present[r.Text], Guarded: flagged[key]}
+		clamped, _ := memory.ClampContent(r.Text)
+		rewriteOf[key] = AccountRewrite{ID: storedID(r.ID), Text: r.Text, In: present[clamped], Guarded: flagged[key]}
 	}
 	mergeOf := make(map[string]int, len(result.Merges))
 	for _, m := range result.Merges {
 		if refusedMerge(m, refusalOwned) {
 			continue
 		}
-		line := AccountMerge{IDs: storedIDs(m.IDs), Text: m.Text, In: present[m.Text]}
+		clamped, _ := memory.ClampContent(m.Text)
+		line := AccountMerge{IDs: storedIDs(m.IDs), Text: m.Text, In: present[clamped]}
 		for _, id := range m.IDs {
 			if src, ok := byID[memIDKey(id)]; ok {
 				line.SourceBytes += len(src.Content)
@@ -381,11 +413,8 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 // both, which is the set decisionLinksOverflowTx reads. The scope fold reads the
 // named rows only, as inheritedScope does.
 func emissionClaims(m ReflectMemory, replaced map[ReplacedKey][]string, byID map[string]memory.Memory, order []string) (named, twins, refs []string) {
-	// The apply clamps each emission before it looks the text up, and the keys
-	// are clamped, so the dry run looks up the clamped text too.
-	lookup := m
-	lookup.Content, _ = memory.ClampContent(m.Content)
-	ids := ProposalReplaces(lookup, replaced)
+	content, _ := memory.ClampContent(m.Content)
+	ids := emissionReplaces(m, replaced)
 	if m.RestatesID != "" {
 		ids = append([]string{m.RestatesID}, ids...)
 	}
@@ -400,7 +429,7 @@ func emissionClaims(m ReflectMemory, replaced map[ReplacedKey][]string, byID map
 	}
 	for _, key := range order {
 		row := byID[key]
-		if !memory.EmissionClaimsRow(isNamed, m.Content, key, row.Content) {
+		if !memory.EmissionClaimsRow(isNamed, content, key, row.Content) {
 			continue
 		}
 		refs = append(refs, row.SourceRef)
@@ -409,6 +438,14 @@ func emissionClaims(m ReflectMemory, replaced map[ReplacedKey][]string, byID map
 		}
 	}
 	return named, twins, refs
+}
+
+// emissionReplaces is the ReplacesIDs the apply writes for m. The apply clamps
+// each emission before it looks the text up, and the keys are clamped, so this
+// looks up the clamped text too. The slice is the caller's own.
+func emissionReplaces(m ReflectMemory, replaced map[ReplacedKey][]string) []string {
+	m.Content, _ = memory.ClampContent(m.Content)
+	return ProposalReplaces(m, replaced)
 }
 
 // emissionKind names the operation a refused emission came from, for its line.

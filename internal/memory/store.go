@@ -2342,6 +2342,7 @@ type applyView struct {
 	concurrent          map[string]bool
 	scopeKept           map[string]bool
 	overflowKept        map[string]bool
+	textTwins           map[string]bool
 	protected           map[string]bool
 	crossProjectFrom    int
 	crossProjectDropped EmissionDrops
@@ -4004,19 +4005,37 @@ func EmissionClaimsRow(named map[string]bool, content, rowID, rowContent string)
 	return named[rowID] || rowContent == content
 }
 
-func keepEmissionClaims(candidates []replaceCandidate, concurrent map[string]bool, m Memory) []string {
-	named := make(map[string]bool, len(m.ReplacesIDs)+1)
+// EmissionTakesRow reports whether a surviving emission disposes of a row: it
+// replaces the row, or restates it while replacing others. A row a refusal would
+// keep only for holding the refused text goes to such an emission instead. A
+// bare restatement does not take it: the project replace would write nothing for
+// one, and a promoted one copies the text to _global beside the kept row.
+// Reflect accounting asks the same question, so its carriers are the rows the
+// apply keeps.
+func EmissionTakesRow(rowID, restatesID string, replacesIDs []string) bool {
+	return slices.Contains(replacesIDs, rowID) || (rowID == restatesID && len(replacesIDs) > 0)
+}
+
+// keepEmissionClaims splits the rows a refused emission claims. The rows it
+// names join concurrent, so nothing else in the batch may touch them. Its text
+// twins, unnamed rows that already hold its text, are only returned: nothing
+// changed them, so marking them concurrent would make the fed guard refuse a
+// valid emission that names one.
+func keepEmissionClaims(candidates []replaceCandidate, concurrent map[string]bool, m Memory) (named, twins []string) {
+	sources := make(map[string]bool, len(m.ReplacesIDs)+1)
 	for _, id := range claimedSourceIDs(m) {
-		named[id] = true
+		sources[id] = true
 	}
-	var kept []string
 	for _, c := range candidates {
-		if EmissionClaimsRow(named, m.Content, c.id, c.content) {
+		switch {
+		case sources[c.id]:
 			concurrent[c.id] = true
-			kept = append(kept, c.id)
+			named = append(named, c.id)
+		case EmissionClaimsRow(sources, m.Content, c.id, c.content):
+			twins = append(twins, c.id)
 		}
 	}
-	return kept
+	return named, twins
 }
 
 func reusePreservesAge(stored replaceCandidate, emitted Memory) bool {
@@ -4796,18 +4815,19 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			scopeKept[id] = true
 		}
 	}
-	keepRefusedSources := func(m Memory) {
-		for _, replaced := range claimedSourceIDs(m) {
-			if _, stored := candidatesByID[replaced]; stored {
-				concurrent[replaced] = true
-				scopeKept[replaced] = true
-			}
+	textTwins := make(map[string]bool)
+	if shared {
+		for id := range view.textTwins {
+			textTwins[id] = true
 		}
-		for _, c := range candidates {
-			if c.content == m.Content {
-				concurrent[c.id] = true
-				scopeKept[c.id] = true
-			}
+	}
+	keepRefused := func(m Memory, kept map[string]bool) {
+		named, twins := keepEmissionClaims(candidates, concurrent, m)
+		for _, id := range named {
+			kept[id] = true
+		}
+		for _, id := range twins {
+			textTwins[id] = true
 		}
 	}
 	overflowKept := make(map[string]bool)
@@ -4816,8 +4836,32 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			overflowKept[id] = true
 		}
 	}
+	twinKept := make(map[string]bool)
 	refusalKept := func(id string) bool {
-		return (overflowKept[id] || scopeKept[id]) && !moved[id]
+		return (overflowKept[id] || scopeKept[id] || twinKept[id]) && !moved[id]
+	}
+	takenBySurvivor := func(id string) bool {
+		for i, m := range memories {
+			if !dropEmission[i] && EmissionTakesRow(id, m.RestatesID, m.ReplacesIDs) {
+				return true
+			}
+		}
+		if !shared {
+			return false
+		}
+		takes := func(p pendingPromotion) bool { return EmissionTakesRow(id, p.m.RestatesID, p.m.ReplacesIDs) }
+		return slices.ContainsFunc(view.promotions, takes) || slices.ContainsFunc(view.returnToProject, takes)
+	}
+	// Runs once the refusals are known: a twin no surviving emission takes stays
+	// live, and one that is taken is an ordinary candidate again.
+	keepUntakenTwins := func() {
+		for id := range textTwins {
+			if concurrent[id] || takenBySurvivor(id) {
+				continue
+			}
+			concurrent[id] = true
+			twinKept[id] = true
+		}
 	}
 	verbatimOfKept := func(m Memory) bool {
 		if len(m.ReplacesIDs) != 0 || m.Scope != nil {
@@ -4851,9 +4895,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 				dropEmission[i] = true
 				overflowed[i] = true
 				overflowLinks[i] = links
-				for _, id := range keepEmissionClaims(candidates, concurrent, m) {
-					overflowKept[id] = true
-				}
+				keepRefused(m, overflowKept)
 			}
 		}
 	}
@@ -4870,11 +4912,12 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			}
 			dropEmission[i] = true
 			scopeRefused[i] = true
-			keepRefusedSources(m)
+			keepRefused(m, scopeKept)
 			continue
 		}
 		emittedScope[i] = sc
 	}
+	keepUntakenTwins()
 
 	reusable := make(map[string][]replaceCandidate)
 	for _, c := range candidates {
@@ -4950,8 +4993,9 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		delete(reuseFor, i)
 		concurrent[stored.id] = true
 		scopeKept[stored.id] = true
-		keepRefusedSources(m)
+		keepRefused(m, scopeKept)
 	}
+	keepUntakenTwins()
 
 	keptAsIs := make(map[int]bool)
 	keptClaimed := make(map[string]bool)
@@ -4994,7 +5038,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 	preserved = make([]string, 0, len(concurrent)+len(protected))
 	for id := range concurrent {
 		preserved = append(preserved, id)
-		if (overflowKept[id] || scopeKept[id]) && !moved[id] {
+		if refusalKept(id) {
 			dropped.RefusalKept++
 		}
 	}
