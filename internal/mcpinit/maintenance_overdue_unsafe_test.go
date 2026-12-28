@@ -51,7 +51,7 @@ func TestOverdueMaintenanceListsOnlyUnsafeProject(t *testing.T) {
 		}
 	}
 
-	projects, err := OverdueMaintenanceProjects(ctx, store, dataDir, time.Now(), 30*time.Minute, true)
+	projects, err := OverdueMaintenanceProjects(ctx, store, dataDir, time.Now(), 30*time.Minute, config.ReflectionConfig{AutoReflect: true})
 	if err != nil {
 		t.Fatalf("OverdueMaintenanceProjects: %v", err)
 	}

@@ -84,3 +84,51 @@ func TestHealthCapsOverdueAndUnmaintainableSectionsIndependently(t *testing.T) {
 		t.Errorf("health does not name the unsafe project:\n%s", text)
 	}
 }
+
+func TestHealthResolveOnlyIgnoresStandingCategoryRows(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("HOME", filepath.Join(tmp, "home"))
+	t.Setenv("USERPROFILE", filepath.Join(tmp, "home"))
+	t.Setenv("GHOST_REFLECTION_AUTO_REFLECT", "false")
+	t.Setenv("GHOST_REFLECTION_AUTO_RESOLVE", "true")
+	if err := os.MkdirAll(filepath.Join(tmp, "home"), 0700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	dataDir, err := config.DataDir()
+	if err != nil {
+		t.Fatalf("DataDir: %v", err)
+	}
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	dbPath := filepath.Join(dataDir, "ghost.db")
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	readDB, err := memory.OpenReadDB(dbPath)
+	if err != nil {
+		t.Fatalf("OpenReadDB: %v", err)
+	}
+	t.Cleanup(func() { _ = readDB.Close() })
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	store := memory.NewStoreWithRead(db, readDB, logger)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, "standing-only", "/tmp/standing-only", "standing-only"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	if _, err := store.Create(ctx, "standing-only", memory.Memory{
+		Category: "convention", Content: "always run the tests before committing", Importance: 0.5, Source: "mcp",
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	srv := New(store, logger, "test")
+	text := ghostHealthText(t, srv)
+	if strings.Contains(text, "Maintenance overdue") {
+		t.Errorf("a resolve-only lifecycle cannot clear standing rows, so health must not report overdue:\n%s", text)
+	}
+}

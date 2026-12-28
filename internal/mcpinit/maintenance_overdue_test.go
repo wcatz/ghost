@@ -50,14 +50,14 @@ func TestOverdueIsNotReportedWhenInsideCooldown(t *testing.T) {
 	if err := TouchLifecycleStart("proj"); err != nil {
 		t.Fatalf("TouchLifecycleStart: %v", err)
 	}
-	overdue, _ := OverdueMaintenanceProjects(ctx, store, dataDir, time.Now(), 30*time.Minute, true)
+	overdue, _ := OverdueMaintenanceProjects(ctx, store, dataDir, time.Now(), 30*time.Minute, config.ReflectionConfig{AutoReflect: true})
 	for _, o := range overdue {
 		if o.ID == "proj" {
 			t.Fatalf("proj should not be overdue inside cooldown: %v", overdue)
 		}
 	}
 	// Far future: overdue because outside window
-	overdue2, _ := OverdueMaintenanceProjects(ctx, store, dataDir, time.Now().Add(2*time.Hour), 30*time.Minute, true)
+	overdue2, _ := OverdueMaintenanceProjects(ctx, store, dataDir, time.Now().Add(2*time.Hour), 30*time.Minute, config.ReflectionConfig{AutoReflect: true})
 	found := false
 	for _, o := range overdue2 {
 		if o.ID == "proj" {

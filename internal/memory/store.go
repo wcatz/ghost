@@ -5853,19 +5853,37 @@ func (s *Store) CountMemories(ctx context.Context, projectID string) (int, error
 // excluded because no lifecycle pass runs for it. One GROUP BY keeps the cost
 // independent of the project count.
 func (s *Store) ConsolidatableCounts(ctx context.Context) (map[string]int, error) {
+	return s.consolidatableCounts(ctx, true)
+}
+
+// ResolvableConsolidatableCounts is ConsolidatableCounts narrowed to the rows
+// resolve may stamp: ResolveCandidates excludes standing categories
+// (convention and preference), so on a resolve-only lifecycle those rows never
+// leave the consolidatable set.
+func (s *Store) ResolvableConsolidatableCounts(ctx context.Context) (map[string]int, error) {
+	return s.consolidatableCounts(ctx, false)
+}
+
+func (s *Store) consolidatableCounts(ctx context.Context, includeStanding bool) (map[string]int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	rows, err := s.queryDB().QueryContext(ctx, `
+	q := `
 		SELECT project_id, COUNT(*)
 		FROM memories
 		WHERE project_id != '_global'
 		  AND pinned = 0
 		  AND source NOT IN ('manual', 'builtin')
 		  AND retention != 'persistent'
-		  AND resolved_at IS NULL
+		  AND resolved_at IS NULL`
+	if !includeStanding {
+		q += `
+		  AND category NOT IN ('convention', 'preference')`
+	}
+	q += `
 		GROUP BY project_id
-	`)
+	`
+	rows, err := s.queryDB().QueryContext(ctx, q)
 	if err != nil {
 		return nil, err
 	}

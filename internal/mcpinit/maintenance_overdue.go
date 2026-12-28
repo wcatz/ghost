@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wcatz/ghost/internal/assemble"
+	"github.com/wcatz/ghost/internal/config"
 	"github.com/wcatz/ghost/internal/memory"
 	"github.com/wcatz/ghost/internal/reflection"
 )
@@ -26,14 +27,14 @@ type OverdueProject struct {
 }
 
 // OverdueMaintenanceProjects returns projects whose maintenance is overdue.
-func OverdueMaintenanceProjects(ctx context.Context, store *memory.Store, dataDir string, now time.Time, minInterval time.Duration, clearsConsolidatableSet bool) ([]OverdueProject, error) {
+func OverdueMaintenanceProjects(ctx context.Context, store *memory.Store, dataDir string, now time.Time, minInterval time.Duration, reflectionCfg config.ReflectionConfig) ([]OverdueProject, error) {
 	if store == nil {
 		return nil, nil
 	}
 	if dataDir == "" {
 		return nil, nil
 	}
-	if !clearsConsolidatableSet {
+	if !reflectionCfg.ClearsConsolidatableSet() {
 		return nil, nil
 	}
 	noCooldown := minInterval <= 0
@@ -41,7 +42,12 @@ func OverdueMaintenanceProjects(ctx context.Context, store *memory.Store, dataDi
 	if err != nil {
 		return nil, err
 	}
-	counts, err := store.ConsolidatableCounts(ctx)
+	var counts map[string]int
+	if reflectionCfg.AutoReflect {
+		counts, err = store.ConsolidatableCounts(ctx)
+	} else {
+		counts, err = store.ResolvableConsolidatableCounts(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
