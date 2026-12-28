@@ -4685,7 +4685,23 @@ func reuseReflectionRowTx(ctx context.Context, tx *sql.Tx, projectID string, sto
 	if err != nil {
 		return false, false, err
 	}
-	if verbatim && (stamped || raised) {
+	refreshed := false
+	if verbatim && !raised && reuseAbsorbsConsumed(id, m, consumed) {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE memories
+			SET expires_at = ?, updated_at = datetime('now')
+			WHERE id = ? AND COALESCE(retention, 'project') = 'session'
+		`, sessionExpiry(RetentionSession, time.Now()), id)
+		if err != nil {
+			return false, false, fmt.Errorf("refresh session expiry for reused successor: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return false, false, fmt.Errorf("count session expiry refresh for reused successor: %w", err)
+		}
+		refreshed = n > 0
+	}
+	if verbatim && (stamped || raised || refreshed) {
 		reflects = true
 	}
 	return stamped, reflects, nil
