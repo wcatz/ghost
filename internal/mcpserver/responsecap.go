@@ -32,11 +32,11 @@ type responsePart struct {
 }
 
 func capResponseParts(parts []responsePart, budget int, advice string) (string, int) {
-	text, cut, _ := capResponsePartsTracked(parts, budget, advice)
+	text, cut, _ := capResponsePartsTracked(parts, budget, advice, 0, 0)
 	return text, cut
 }
 
-func capResponsePartsTracked(parts []responsePart, budget int, advice string) (string, int, []bool) {
+func capResponsePartsTracked(parts []responsePart, budget int, advice string, extraCut, extraPinnedCut int) (string, int, []bool) {
 	total := 0
 	framing := 0
 	var unpinned, pinned []int
@@ -51,10 +51,7 @@ func capResponsePartsTracked(parts []responsePart, budget int, advice string) (s
 			framing += len(p.text)
 		}
 	}
-	if budget <= 0 || total <= budget {
-		return joinResponseParts(parts), 0, nil
-	}
-	if framing >= budget {
+	if budget <= 0 {
 		return joinResponseParts(parts), 0, nil
 	}
 	order := make([]int, 0, len(parts))
@@ -64,13 +61,10 @@ func capResponsePartsTracked(parts []responsePart, budget int, advice string) (s
 	for i := len(pinned) - 1; i >= 0; i-- {
 		order = append(order, pinned[i])
 	}
-	if len(order) == 0 {
-		return joinResponseParts(parts), 0, nil
-	}
 	cutSet := make([]bool, len(parts))
 	pinnedCut := 0
 	cutNotes := ""
-	rowsCut := false
+	rowsCut := extraCut > 0
 	limitAdvice := ""
 	mark := func(at int) {
 		cutSet[at] = true
@@ -88,14 +82,39 @@ func capResponsePartsTracked(parts []responsePart, budget int, advice string) (s
 	}
 	cutNotice := func(n int) string {
 		adv := advice
-		if !rowsCut {
+		if !rowsCut && n+extraCut > 0 {
 			adv = limitAdvice
 		}
-		notice := responseCapNoticeFor(n, budget, adv, len(pinned) > 0)
+		totalN := n + extraCut
+		if totalN == 0 {
+			return ""
+		}
+		notice := responseCapNoticeFor(totalN, budget, adv, len(pinned) > 0)
 		if adv == "" {
 			notice = strings.TrimSuffix(notice, " )\n") + ")\n"
 		}
-		return notice + responseCapPinnedNotice(pinnedCut, budget) + cutNotes
+		return notice + responseCapPinnedNotice(pinnedCut+extraPinnedCut, budget) + cutNotes
+	}
+	// Fits fully and no assembler cuts to disclose.
+	if total <= budget && extraCut == 0 {
+		return joinResponseParts(parts), 0, nil
+	}
+	// Fits fully but assembler cut rows: include notice. If it does not
+	// fit, fall through and cut parts so the disclosure is never dropped.
+	if total <= budget && extraCut > 0 {
+		notice := cutNotice(0)
+		if total+len(notice) <= budget {
+			return joinResponseParts(parts) + notice, 0, nil
+		}
+		// fall through to cut parts for notice space
+	}
+	if framing >= budget {
+		notice := cutNotice(0)
+		return joinResponseParts(parts) + notice, 0, nil
+	}
+	if len(order) == 0 {
+		notice := cutNotice(0)
+		return joinResponseParts(parts) + notice, 0, nil
 	}
 	for cut := 1; cut < len(order); cut++ {
 		mark(order[cut-1])
@@ -114,7 +133,7 @@ func capResponsePartsTracked(parts []responsePart, budget int, advice string) (s
 		return strings.Join(trimmedParts(parts, cutSet), "") + notice, n, cutSet
 	}
 	rowAlone := len(parts[at].text) > budget
-	notice := responseCapNoticeFirstKept(cut, budget, len(pinned) > 0, rowAlone) + responseCapPinnedNotice(pinnedCut, budget) + cutNotes
+	notice := responseCapNoticeFirstKept(cut+extraCut, budget, len(pinned) > 0, rowAlone) + responseCapPinnedNotice(pinnedCut+extraPinnedCut, budget) + cutNotes
 	return strings.Join(trimmedParts(parts, cutSet), "") + notice, cut, cutSet
 }
 
@@ -222,7 +241,6 @@ func responseCapPinnedNotice(pinnedCut, budget int) string {
 		"and the ones shown are the first of them. Call ghost_memories_list to see the rest.)\n",
 		pinnedCut, verb, budget)
 }
-
 func responseSection(priorLen int, heading string, rows []string, pinned []bool, notes string) []responsePart {
 	if len(rows) == 0 && notes == "" {
 		return nil

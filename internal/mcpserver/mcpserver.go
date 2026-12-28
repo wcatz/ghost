@@ -1679,7 +1679,7 @@ func (s *Server) registerTools() {
 		}
 
 		if args.ProjectID == "" && asOf == nil {
-			rows, globalLine, globalRead, err := s.projectContextGlobalRows(ctx, args.Limit)
+			rows, globalLine, globalRead, err := s.projectContextGlobalRows(ctx, args.Limit, s.searchResponseCap())
 			if err != nil {
 				return nil, nil, fmt.Errorf("get global memories: %w", err)
 			}
@@ -1692,8 +1692,10 @@ func (s *Server) registerTools() {
 				}
 				parts = append(parts, responsePart{text: "\n" + projectNotRegistered(recallProjectPrefaceName(asked))})
 				var cutSet []bool
-				text, _, cutSet = capResponsePartsTracked(parts, s.searchResponseCap(), projectContextCutAdvice)
+				asmCut, asmPinnedCut := assemblerBudgetCuts(globalRead.Trace)
+				text, _, cutSet = capResponsePartsTracked(parts, s.searchResponseCap(), projectContextCutAdvice, asmCut, asmPinnedCut)
 				cutIDs = cutResponseItemIDs(parts, cutSet)
+				text = reconcileProjectContextPinnedLines(text, memory.GlobalProjectID, globalRead, cutIDs)
 			} else {
 				text = projectNotRegistered(recallProjectPrefaceName(asked))
 			}
@@ -1718,23 +1720,31 @@ func (s *Server) registerTools() {
 			inScope := set.Live()
 			live, decisions := partitionInvalidAt(inScope, *asOf)
 			withheldAtT := len(inScope) - len(live)
-			if len(live) > args.Limit {
-				for _, r := range live[args.Limit:] {
-					decisions = append(decisions, assemble.Decision{
-						ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageBudget, Reason: assemble.ReasonSliceBudget,
-					})
-				}
-				live = live[:args.Limit]
-			}
+			var pinnedCut map[string]int
+			var limitDecisions []assemble.Decision
+			live, limitDecisions, pinnedCut = asOfLimitCutDecisions(live, args.Limit)
+			decisions = append(decisions, limitDecisions...)
 			var parts []responsePart
 			parts = append(parts, responsePart{text: memory.AsOfSourceNote(*asOf)})
 			var rendered []memory.AsOfRow
 			if len(live) > 0 {
 				parts = append(parts, responsePart{text: "\n\n" + dataDelimiterNote})
 				own, globals := splitAsOfRowsByProject(live)
-				parts = append(parts, responseSection(responsePartsLen(parts), memorySectionHeading, memoryLines(asOfRowMemories(own), asOf), nil, "")...)
-				parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, memoryLines(asOfRowMemories(globals), asOf), nil, "")...)
+				parts = append(parts, responseSection(responsePartsLen(parts), memorySectionHeading, memoryLines(asOfRowMemories(own), asOf), asOfPins(own), "")...)
+				parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, memoryLines(asOfRowMemories(globals), asOf), asOfPins(globals), "")...)
 				rendered = append(append(rendered, own...), globals...)
+				// Tag cuttable row parts with IDs so response-cap cuts are attributed
+				// to the actual rows removed (pinned rows are kept ahead of unpinned).
+				ri := 0
+				for pi := range parts {
+					if !parts[pi].cuttable || parts[pi].itemID != "" {
+						continue
+					}
+					if ri < len(rendered) {
+						parts[pi].itemID = rendered[ri].ID
+						ri++
+					}
+				}
 			}
 			if note := set.UnknownNote(); note != "" {
 				parts = append(parts, responsePart{text: "\n" + note + "\n"})
@@ -1746,21 +1756,29 @@ func (s *Server) registerTools() {
 			if unknownProject {
 				parts = append(parts, responsePart{text: "\n" + projectNotRegisteredAsOf(asked, *asOf)})
 			}
-			text, cut := capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
-			if cut > 0 {
-				cutRows := rendered[len(rendered)-cut:]
-				rendered = rendered[:len(rendered)-cut]
-				for _, r := range cutRows {
+			text, _, cutSet := capResponsePartsTracked(parts, s.searchResponseCap(), projectContextCutAdvice, 0, 0)
+			cutIDs := cutResponseItemIDs(parts, cutSet)
+			if len(cutIDs) > 0 {
+				keptRendered := make([]memory.AsOfRow, 0, len(rendered))
+				for _, r := range rendered {
+					if !cutIDs[r.ID] {
+						keptRendered = append(keptRendered, r)
+						continue
+					}
 					decisions = append(decisions, assemble.Decision{
-						ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
+						ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped, Pinned: r.Pinned,
 					})
+					if r.Pinned {
+						pinnedCut[r.ProjectID]++
+					}
 				}
+				rendered = keptRendered
 			}
 			recordID := args.ProjectID
 			if unknownProject {
 				recordID = memory.GlobalProjectID
 			}
-			s.recordAsOfProjectContext(ctx, recordID, *asOf, len(inScope), rendered, decisions)
+			s.recordAsOfProjectContext(ctx, recordID, *asOf, len(inScope), rendered, decisions, pinnedCut)
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{&mcp.TextContent{Text: text}},
 			}, nil, nil
@@ -3259,7 +3277,7 @@ func (s *Server) registerResources() {
 			"toolchain facts. These apply to all projects. "+
 			"Add entries via the ghost_save_global tool.", globalMemoriesLimit),
 	}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-		res, err := s.projectContextGlobals(ctx, globalMemoriesLimit)
+		res, err := s.projectContextGlobals(ctx, globalMemoriesLimit, s.searchResponseCap(), "## Ghost Global Memories")
 		if err != nil {
 			return nil, fmt.Errorf("get global memories: %w", err)
 		}
@@ -3272,8 +3290,10 @@ func (s *Server) registerResources() {
 			}
 			parts := responseItemSection(0, "## Ghost Global Memories", res.Items, pinnedLine)
 			var cutSet []bool
-			text, _, cutSet = capResponsePartsTracked(parts, s.searchResponseCap(), projectContextCutAdvice)
+			asmCut, asmPinnedCut := assemblerBudgetCuts(res.Trace)
+			text, _, cutSet = capResponsePartsTracked(parts, s.searchResponseCap(), projectContextCutAdvice, asmCut, asmPinnedCut)
 			cutIDs = cutResponseItemIDs(parts, cutSet)
+			text = reconcileProjectContextPinnedLines(text, memory.GlobalProjectID, res, cutIDs)
 		} else if note := projectContextEmptyNote(res); note != "" {
 			text = note
 		} else {
@@ -3492,13 +3512,19 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 	var memories, globalRead assemble.Result
 	var own, globals []assemble.Item
 	var foldedOwn, globalLine string
+	var decisions []memory.Decision
+	var learned string
 	if projectID != "" {
 		var err error
-		if projectID == memory.GlobalProjectID {
-			memories, err = s.projectContextMemories(ctx, projectID, projectContextMemoriesCap)
-		} else {
-			memories, err = s.projectContextResourceMemories(ctx, projectID, projectContextMemoriesCap)
+		decisions, err = s.store.LiveDecisions(ctx, projectID, 5)
+		if err != nil {
+			return "", fmt.Errorf("list decisions for %s: %w", memory.RefusalArg("project_id", projectID), err)
 		}
+		learned, err = s.store.GetLearnedContext(ctx, projectID)
+		if err != nil {
+			return "", fmt.Errorf("get learned context for %s: %w", memory.RefusalArg("project_id", projectID), err)
+		}
+		memories, err = s.projectContextResourceMemories(ctx, projectID, projectContextMemoriesCap, budget)
 		if err != nil {
 			return "", fmt.Errorf("get memories for %s: %w", memory.RefusalArg("project_id", projectID), err)
 		}
@@ -3509,49 +3535,14 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 	}
 
 	if projectID != "" {
-		noted := false
-		note := func() string {
-			if noted {
-				return ""
-			}
-			noted = true
-			return dataDelimiterNote + "\n\n"
-		}
-
-		decisions, err := s.store.LiveDecisions(ctx, projectID, 5)
-		if err != nil {
-			return "", fmt.Errorf("list decisions for %s: %w", memory.RefusalArg("project_id", projectID), err)
-		}
-		if len(decisions) > 0 {
-			head := "\n\n## Recent Decisions\n\n" + note()
-			parts = append(parts, responsePart{text: head})
-			headIdx := len(parts) - 1
-			for _, d := range decisions {
-				line := fmt.Sprintf("- `%s` **%s**%s: %s\n",
-					assemble.Token(d.ID), quoteData(d.Title), decisionRevisitMarker(d.Status), quoteData(d.Decision))
-				parts = append(parts, responsePart{text: line, cuttable: true})
-			}
-			parts[headIdx].section = len(parts) - 1 - headIdx
-		}
-
-		learned, err := s.store.GetLearnedContext(ctx, projectID)
-		if err != nil {
-			return "", fmt.Errorf("get learned context for %s: %w", memory.RefusalArg("project_id", projectID), err)
-		}
-		if learned != "" {
-			head := "\n\n## Learned Context\n\n" + note()
-			parts = append(parts, responsePart{text: head})
-			headIdx := len(parts) - 1
-			parts = append(parts, responsePart{text: quoteData(learned), cuttable: true})
-			parts[headIdx].section = len(parts) - 1 - headIdx
-		}
+		parts = append(parts, projectContextFixedParts(decisions, learned)...)
 	}
 
 	switch projectID {
 	case memory.GlobalProjectID:
 		parts = append(parts, responseItemSection(responsePartsLen(parts), globalSectionHeading, globals, foldedOwn+globalLine)...)
 	case "":
-		rows, line, res, err := s.projectContextGlobalRows(ctx, projectContextMemoriesCap)
+		rows, line, res, err := s.projectContextGlobalRows(ctx, projectContextMemoriesCap, budget)
 		if err != nil {
 			return "", fmt.Errorf("get global memories: %w", err)
 		}
@@ -3613,27 +3604,23 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 	return text, nil
 }
 
-func (s *Server) projectContextMemories(ctx context.Context, projectID string, limit int) (assemble.Result, error) {
-	return assembleProjectContextTo(ctx, s, assemble.Request{
-		ProjectID: projectID,
-		Query:     "",
-		Budget:    projectContextOwnBudget(projectID, limit),
-	})
-}
-
-func (s *Server) projectContextResourceMemories(ctx context.Context, projectID string, limit int) (assemble.Result, error) {
-	return assembleProjectContextTo(ctx, s, assemble.Request{
-		ProjectID: projectID,
-		Query:     "",
-		Budget:    projectContextResourceBudget(projectID, limit),
-	})
-}
-
-func (s *Server) projectContextGlobals(ctx context.Context, limit int) (assemble.Result, error) {
+func (s *Server) projectContextGlobals(ctx context.Context, limit, maxBytes int, heading string) (assemble.Result, error) {
+	if heading == "" {
+		heading = globalSectionHeading
+	}
+	b := projectContextGlobalBudget(limit)
+	b.MaxBytes = projectContextFitCap(maxBytes)
+	b.Measure = func(items []assemble.Item, trace *assemble.Trace) int {
+		pinnedLine := ""
+		if trace != nil {
+			pinnedLine = projectContextPinnedLine(trace.PinnedCut[memory.GlobalProjectID], "global ", len(items))
+		}
+		return responsePartsLen(responseItemSection(0, heading, items, pinnedLine))
+	}
 	return assembleProjectContextTo(ctx, s, assemble.Request{
 		ProjectID: memory.GlobalProjectID,
 		Query:     "",
-		Budget:    projectContextGlobalBudget(limit),
+		Budget:    b,
 	})
 }
 

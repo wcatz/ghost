@@ -366,7 +366,7 @@ func TestRecordAsOfProjectContextReportsAllOverBudgetWhenCapCutEveryRow(t *testi
 	srv.recordAsOfProjectContext(t.Context(), "vproj", time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC), 1, nil,
 		[]assemble.Decision{{
 			ID: cutID, ProjectID: "vproj", Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
-		}})
+		}}, nil)
 
 	records, err := st.RetrievalRecords(t.Context(), 10)
 	if err != nil {
@@ -988,5 +988,77 @@ func TestProjectContextRenderCapRecordsCutRowsAsDropped(t *testing.T) {
 				t.Error("no row cut by the render-level response cap was recorded as dropped at response_fit")
 			}
 		})
+	}
+}
+
+func TestProjectContextAsOfPinnedCutRecordsActualCutRows(t *testing.T) {
+	st, _ := projectRecordStore(t)
+	_, session := validityServerFor(t, st)
+	var ids []string
+	// Unpinned project rows come first in rendered output.
+	for i := 0; i < 10; i++ {
+		content := fmt.Sprintf("plain %02d %s", i, strings.Repeat(fmt.Sprintf("u%02d ", i), 220))
+		ids = append(ids, saveValidityRow(t, session, content, map[string]any{"importance": float64(10 - i)}))
+	}
+	// Pinned global rows render after project rows.
+	for i := 0; i < 8; i++ {
+		content := fmt.Sprintf("pinned global %02d %s", i, strings.Repeat(fmt.Sprintf("g%02d ", i), 220))
+		id := saveGlobalValidityRow(t, session, content, map[string]any{"importance": float64(20 - i)})
+		pin := callTool(t, session, "ghost_memory_pin", map[string]any{"project_id": "_global", "memory_id": id, "pinned": true})
+		if pin.IsError {
+			t.Fatalf("pin %s: %s", id, resultText(pin))
+		}
+		ids = append(ids, id)
+	}
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "vproj",
+		"as_of":      "2035-01-01T00:00:00Z",
+	}))
+	rendered := map[string]bool{}
+	for _, id := range ids {
+		if strings.Contains(out, id) {
+			rendered[id] = true
+		}
+	}
+	if len(rendered) == 0 || len(rendered) == len(ids) {
+		t.Fatalf("fixture did not overflow the response cap: %d of %d rows rendered", len(rendered), len(ids))
+	}
+	sawRenderedPinnedGlobal := false
+	sawCutUnpinnedProject := false
+	for i, id := range ids {
+		if i < 10 && !rendered[id] {
+			sawCutUnpinnedProject = true
+		}
+		if i >= 10 && rendered[id] {
+			sawRenderedPinnedGlobal = true
+		}
+	}
+	if !sawRenderedPinnedGlobal || !sawCutUnpinnedProject {
+		t.Fatalf("fixture not in non-tail-cut shape: renderedPinnedGlobal=%v cutUnpinnedProject=%v\n%s", sawRenderedPinnedGlobal, sawCutUnpinnedProject, out)
+	}
+
+	records, err := st.RetrievalRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("recorded %d rows, want 1", len(records))
+	}
+	verdicts := map[string]memory.RowVerdict{}
+	for _, v := range records[0].Verdicts {
+		verdicts[v.ID] = v
+	}
+	for _, id := range ids {
+		v, ok := verdicts[id]
+		if !ok {
+			t.Fatalf("id %s missing verdict", id)
+			continue
+		}
+		if rendered[id] && !v.Kept {
+			t.Fatalf("rendered id %s recorded as cut: %+v\n%s", id, v, out)
+		}
+		if !rendered[id] && v.Kept {
+			t.Fatalf("cut id %s recorded as kept: %+v\n%s", id, v, out)
+		}
 	}
 }

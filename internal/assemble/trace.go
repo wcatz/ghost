@@ -73,6 +73,7 @@ type Decision struct {
 	Kept      bool
 	Before    float64
 	Against   []string
+	Pinned    bool
 }
 
 const (
