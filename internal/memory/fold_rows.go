@@ -204,7 +204,7 @@ func (s *Store) FoldRows(ctx context.Context, projectID string, clusters []FoldC
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(retention, 'project') FROM memories WHERE id = ?`, p.survivor.ID).Scan(&tierBefore); err != nil {
 			return FoldResult{Skipped: res.Skipped}, fmt.Errorf("read survivor retention: %w", err)
 		}
-		if err := raiseReusedRetentionTx(ctx, tx, projectID, p.survivor.ID, Memory{ReplacesIDs: p.ids}); err != nil {
+		if _, err := raiseReusedRetentionTx(ctx, tx, projectID, p.survivor.ID, Memory{ReplacesIDs: p.ids}); err != nil {
 			return FoldResult{Skipped: res.Skipped}, err
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(retention, 'project') FROM memories WHERE id = ?`, p.survivor.ID).Scan(&tierAfter); err != nil {
