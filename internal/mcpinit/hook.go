@@ -781,18 +781,28 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 		return len(render(nil, allCut))
 	}
 
-	items, _ = assemble.FitItems(items, assemble.Budget{
+	items, _ = assemble.FitItems(items, historicalSessionFitBudget(projectID),
+		func(rows []assemble.Item) int {
+			assemble.KeepSupersedersOnPage(rows)
+			return len(render(rows, tally))
+		}, allCutFraming, cut, nil, false)
+	assemble.KeepSupersedersOnPage(items)
+	return render(items, tally)
+}
+
+// historicalSessionFitBudget is the byte-fit budget for `ghost context --as-of`.
+// It reserves pinned rows of the project and global buckets up to their caps,
+// matching session start, and the global floor, without the session-start
+// framing give-way. The historical buckets are already capped at those counts,
+// so the reserve does not change which rows the historical fit cuts.
+func historicalSessionFitBudget(projectID string) assemble.Budget {
+	return assemble.Budget{
 		MaxBytes:               sessionStartByteCap,
 		KeepPinned:             true,
 		FramingCeiling:         SessionHostLimit,
 		ReserveByProject:       sessionGlobalReserve(),
-		ReservePinnedByProject: sessionGlobalPinnedReserve(),
-	}, func(rows []assemble.Item) int {
-		assemble.KeepSupersedersOnPage(rows)
-		return len(render(rows, tally))
-	}, allCutFraming, cut, nil, false)
-	assemble.KeepSupersedersOnPage(items)
-	return render(items, tally)
+		ReservePinnedByProject: sessionPinnedReserve(projectID),
+	}
 }
 
 func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[string]string, cap int, asOf time.Time) ([]assemble.Item, int, int) {
@@ -953,7 +963,8 @@ func loadSessionContextFrom(dbPath, cwd string, cfg *config.Config, clock func()
 
 	if projectID == "" {
 		record, closeRecord := sessionRecordSink(dbPath)
-		_, globals, tally = loadSessionPassive(context.Background(), store, cfg, "", clock(), record, sessionID, sessionFrame{covered: covered, budgetReserve: handoffReserve(handoff)})
+		frame := sessionFrame{covered: covered, budgetReserve: handoffReserve(handoff)}
+		_, globals, tally = loadSessionPassive(context.Background(), store, cfg, "", clock(), record, sessionID, &frame)
 		closeRecord()
 		return
 	}
@@ -1013,11 +1024,11 @@ func loadSessionContextFrom(dbPath, cwd string, cfg *config.Config, clock func()
 		budgetReserve: handoffReserve(handoff),
 	}
 	fitFraming(projectID, &frame)
-	learned, tasks, decisions = frame.learned, frame.tasks, frame.decisions
 
 	record, closeRecord := sessionRecordSink(dbPath)
-	memories, globals, tally = loadSessionPassive(context.Background(), store, cfg, projectID, now, record, sessionID, frame)
+	memories, globals, tally = loadSessionPassive(context.Background(), store, cfg, projectID, now, record, sessionID, &frame)
 	closeRecord()
+	learned, tasks, decisions = frame.learned, frame.tasks, frame.decisions
 
 	return
 }

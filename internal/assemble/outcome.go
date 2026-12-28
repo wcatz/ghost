@@ -800,9 +800,20 @@ func (p *pipeline) fitResponse(base Result) (Result, error) {
 	if without == nil {
 		return p.fitBytes(base, nil)
 	}
+	var saveFrame func() func()
+	var restoreOriginal func()
+	if p.req.Budget.SaveFrame != nil {
+		saveFrame = p.req.Budget.SaveFrame
+		restoreOriginal = saveFrame()
+	}
 	plainBase := base
 	plainBase.Items, plainBase.Trace, plainBase.Notes = without.items, without.trace, without.notes()
 	plain, plainErr := without.fitBytes(plainBase, nil)
+	var restorePlain func()
+	if saveFrame != nil {
+		restorePlain = saveFrame()
+		restoreOriginal()
+	}
 	// An error means that block cannot be built, so it shows no row.
 	shown := map[string]bool{}
 	if plainErr == nil {
@@ -812,6 +823,9 @@ func (p *pipeline) fitResponse(base Result) (Result, error) {
 	}
 	res, err := p.fitBytes(base, shown)
 	if plainErr == nil && (err != nil || p.capsCost(without)) {
+		if restorePlain != nil {
+			restorePlain()
+		}
 		*p = *without
 		return plain, nil
 	}
@@ -890,6 +904,9 @@ func (p *pipeline) fitBytes(base Result, shown map[string]bool) (Result, error) 
 	}
 
 	giveWay := func() bool {
+		if p.req.Budget.GiveWay != nil && p.req.Budget.GiveWay() {
+			return true
+		}
 		switch {
 		case p.req.Budget.Measure != nil:
 			return false

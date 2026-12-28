@@ -55,8 +55,16 @@ func sessionGlobalReserve() map[string]int {
 	return map[string]int{memory.GlobalProjectID: 1}
 }
 
-func sessionGlobalPinnedReserve() map[string]int {
-	return map[string]int{memory.GlobalProjectID: globalsCap}
+// sessionPinnedReserve protects each bucket's pinned rows up to its bucket cap
+// through the response byte fit. Framing gives way before a pinned row is cut;
+// if both buckets still cannot fit, pinned globals outrank project pins and the
+// one-row global floor is kept last.
+func sessionPinnedReserve(projectID string) map[string]int {
+	reserve := map[string]int{memory.GlobalProjectID: globalsCap}
+	if projectID != "" && projectID != memory.GlobalProjectID {
+		reserve[projectID] = sessionMemoriesCap
+	}
+	return reserve
 }
 
 // sessionRuleReserve and globalsRuleReserve are the slots standing rules own
@@ -135,7 +143,7 @@ func sessionPassiveBudget(cfg *config.Config, projectID string) assemble.Budget 
 	return assemble.Budget{
 		Slices:                 slices,
 		ReserveByProject:       sessionGlobalReserve(),
-		ReservePinnedByProject: sessionGlobalPinnedReserve(),
+		ReservePinnedByProject: sessionPinnedReserve(projectID),
 	}
 }
 
@@ -244,10 +252,9 @@ func foldBucket(t assemble.BucketTally, counts map[string]eligibleCount, bucket 
 	return foldCount(t, c.n, c.excluded, c.capped, overFetch)
 }
 
-func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Config, projectID string, now time.Time, record assemble.RecordSink, sessionID string, frames ...sessionFrame) (memories, globals []sessionMemory, tally sessionTally) {
-	var frame sessionFrame
-	if len(frames) > 0 {
-		frame = frames[0]
+func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Config, projectID string, now time.Time, record assemble.RecordSink, sessionID string, frame *sessionFrame) (memories, globals []sessionMemory, tally sessionTally) {
+	if frame == nil {
+		frame = &sessionFrame{}
 	}
 	budget := sessionPassiveBudget(cfg, projectID)
 
@@ -281,8 +288,17 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	budget.MaxBytes = sessionStartByteCap - frame.budgetReserve
 	budget.KeepPinned = true
 	budget.ReserveByProject = sessionGlobalReserve()
-	budget.ReservePinnedByProject = sessionGlobalPinnedReserve()
+	budget.ReservePinnedByProject = sessionPinnedReserve(projectID)
 	budget.FramingCeiling = SessionHostLimit
+	budget.GiveWay = func() bool {
+		return shrinkSessionFraming(frame, func() int {
+			return budget.Measure(nil, &assemble.Trace{})
+		})
+	}
+	budget.SaveFrame = func() func() {
+		saved := *frame
+		return func() { *frame = saved }
+	}
 	budget.Measure = func(items []assemble.Item, trace *assemble.Trace) int {
 		mem, glob := sessionRowsFrom(items)
 		return len(formatSessionContext(projectID, frame.project, nil, mem, frame.learned, frame.tasks, frame.decisions, frame.interactionCount, glob, tallyFor(trace, len(mem), len(glob)), frame.cwd))
