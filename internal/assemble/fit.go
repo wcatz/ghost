@@ -24,6 +24,21 @@ func FitItems(items []Item, budget Budget, measure func([]Item) int, allCutFrami
 			excess = budget.FramingCeiling > 0 && allCutFraming() >= budget.FramingCeiling
 		}
 		if excess {
+			if giveWay != nil && budget.SaveFrame != nil {
+				restore := budget.SaveFrame()
+				helped := false
+				for giveWay() {
+					if budget.FramingCeiling <= 0 || allCutFraming() < budget.FramingCeiling {
+						helped = true
+						break
+					}
+				}
+				if helped {
+					asked = false
+					continue
+				}
+				restore()
+			}
 			return items, FitFramingIsTheExcess
 		}
 		if keepLastRow && len(items) == 1 {
@@ -35,34 +50,89 @@ func FitItems(items []Item, budget Budget, measure func([]Item) int, allCutFrami
 			}
 			return items, FitNoRowsLeft
 		}
-		at := fitCutIndex(items, budget)
-		if at < 0 {
-			return items, FitNoRowsLeft
+
+		tiers := reserveTiers(items, budget)
+		cutDone := false
+		for i, rr := range tiers {
+			at := findCutCandidateFor(items, budget, rr)
+			if at >= 0 {
+				items = cut(items, at)
+				cutDone = true
+				break
+			}
+			// Before dropping protection and cutting a reserved row, let the
+			// caller shrink framing.
+			if giveWay != nil && i < len(tiers)-1 && giveWay() {
+				cutDone = true
+				break
+			}
 		}
-		items = cut(items, at)
+		if cutDone {
+			continue
+		}
+		if giveWay != nil && giveWay() {
+			continue
+		}
+		return items, FitNoRowsLeft
 	}
 }
 
-func fitCutIndex(items []Item, budget Budget) int {
-	r := reserves{
-		all: budget.ReserveByProject, allCounts: reserveCounts(items, budget.ReserveByProject, false),
-		pinned: budget.ReservePinnedByProject, pinnedCounts: reserveCounts(items, budget.ReservePinnedByProject, true),
+// reserveTiers returns reserve levels from most to least protective. Fixed
+// framing is given a chance to shrink before a more protective tier is dropped.
+// Pinned reserves for whole-row-reserved buckets outrank other pinned reserves
+// (pinned globals over project pins), and the whole-row floor is kept last.
+func reserveTiers(items []Item, budget Budget) []reserves {
+	all := budget.ReserveByProject
+	allCounts := reserveCounts(items, all, false)
+	pinned := budget.ReservePinnedByProject
+	pinnedCounts := reserveCounts(items, pinned, true)
+	preferredPinned := preferredReserve(pinned, all)
+	preferredPinnedCounts := reserveCounts(items, preferredPinned, true)
+
+	tiers := []reserves{{all: all, allCounts: allCounts, pinned: pinned, pinnedCounts: pinnedCounts}}
+	if len(preferredPinned) > 0 && !sameReserve(pinned, preferredPinned) {
+		tiers = append(tiers, reserves{all: all, allCounts: allCounts, pinned: preferredPinned, pinnedCounts: preferredPinnedCounts})
 	}
-	for _, respect := range []bool{true, false} {
-		rr := r
-		if !respect {
-			rr = reserves{}
+	tiers = append(tiers, reserves{all: all, allCounts: allCounts})
+	tiers = append(tiers, reserves{})
+	return tiers
+}
+
+func preferredReserve(reserve, preferred map[string]int) map[string]int {
+	if len(reserve) == 0 || len(preferred) == 0 {
+		return nil
+	}
+	out := make(map[string]int)
+	for k, v := range reserve {
+		if _, ok := preferred[k]; ok {
+			out[k] = v
 		}
-		if budget.KeepPinned {
-			if at := findCutCandidate(items, rr, false); at >= 0 {
-				return at
-			}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func sameReserve(a, b map[string]int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
 		}
-		if at := findCutCandidate(items, rr, true); at >= 0 {
+	}
+	return true
+}
+
+func findCutCandidateFor(items []Item, budget Budget, rr reserves) int {
+	if budget.KeepPinned {
+		if at := findCutCandidate(items, rr, false); at >= 0 {
 			return at
 		}
 	}
-	return -1
+	return findCutCandidate(items, rr, true)
 }
 
 type reserves struct {
