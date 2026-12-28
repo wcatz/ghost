@@ -318,11 +318,12 @@ func lifecycleOperandIsGlobal(projectName string) bool {
 	return err == nil && id == memory.GlobalProjectID
 }
 
-// projectHasConsolidatableInput reports whether projectName still has at least
-// one memory the reflect phase may consolidate. Any condition that prevents a
-// confident zero — a missing or unreadable store, an unresolved project, a
-// failed count — reports true, so the caller keeps its existing failure
-// record rather than treating an error as a frozen project.
+// projectHasConsolidatableInput reports whether projectName has an input the
+// reflect phase may consolidate: at least one memory and no more than the
+// consolidation bound. Any condition that prevents a confident answer — a
+// missing or unreadable store, an unresolved project, a failed count — reports
+// true, so the caller keeps its existing failure record rather than treating
+// an error as a frozen or over-bound project.
 func projectHasConsolidatableInput(projectName string) bool {
 	dataDir, err := config.DataDirPath()
 	if err != nil {
@@ -346,7 +347,7 @@ func projectHasConsolidatableInput(projectName string) bool {
 	if err != nil {
 		return true
 	}
-	return count > 0
+	return count > 0 && count <= reflection.MaxConsolidationInput
 }
 
 // lifecyclePhaseOutcome is what one phase's iteration decided for the chain.

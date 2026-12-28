@@ -72,6 +72,56 @@ func TestSpawnLifecycleReflectNoBackendFrozenOnlyProjectRecordsNoMarker(t *testi
 	}
 }
 
+// seedHookConsolidatableRows fills the already-seeded project with n rows that
+// reflect may consolidate, in one transaction so a few thousand cost little.
+func seedHookConsolidatableRows(t *testing.T, dataHome, projectID string, n int) {
+	t.Helper()
+	db, err := memory.OpenDB(filepath.Join(dataHome, "ghost", "ghost.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	for i := 0; i < n; i++ {
+		if _, err := tx.Exec(
+			`INSERT INTO memories (project_id, category, content, source, importance, created_at, updated_at)
+			 VALUES (?, 'fact', ?, 'mcp', 0.6, datetime('now', '-1 hour'), datetime('now', '-1 hour'))`,
+			projectID, "note "+strings.Repeat("x", i%5)); err != nil {
+			_ = tx.Rollback()
+			_ = db.Close()
+			t.Fatalf("insert row %d: %v", i, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSpawnLifecycleReflectNoBackendOverBoundProjectRecordsNoMarker(t *testing.T) {
+	const id = "overbound-hook"
+	dataHome, projDir := setupNoLLMHookProject(t, id)
+	seedHookConsolidatableRows(t, dataHome, id, 2001)
+
+	seen := captureLifecycleChild(t)
+	spawnLifecycleIfConfigured(projDir, "claude-code", io.Discard)
+
+	if len(*seen) != 0 {
+		t.Errorf("lifecycle child was started without a CLI binary: %v", *seen)
+	}
+	marker := filepath.Join(dataHome, "ghost", projectMarkerFile(id))
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(marker) //nolint:gosec // a path this test chose
+		t.Errorf("the hook recorded a no-backend failure for an over-bound project (stat err = %v):\n%s", err, b)
+	}
+}
+
 func TestSpawnLifecycleReflectNoBackendWithInputStillRecordsMarker(t *testing.T) {
 	const id = "input-hook"
 	dataHome, projDir := setupNoLLMHookProject(t, id)

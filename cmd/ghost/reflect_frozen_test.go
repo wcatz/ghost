@@ -327,6 +327,71 @@ func TestLifecycleNoBackendFrozenProjectIsANoOp(t *testing.T) {
 	}
 }
 
+func TestLifecycleNoBackendOverBoundProjectIsANoOp(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the ghost binary")
+	}
+	bin := buildGhostForBoundTest(t)
+	dataHome := isolatedLifecycleEnv(t)
+	home := filepath.Dir(dataHome)
+	const project = "overboundnocli"
+	seedConsolidatableRows(t, filepath.Join(dataHome, "ghost", "ghost.db"), project, 2001)
+
+	cmd := exec.Command(bin, "lifecycle", "--project", project, "--source", "claude-code")
+	cmd.Env = frozenReflectEnv(home, dataHome, filepath.Join(home, "no-such-claude"))
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("lifecycle with no CLI backend over an over-bound project failed: %v\n%s", err, out.String())
+	}
+	got := out.String()
+	if strings.Contains(got, "reflect failed") || strings.Contains(got, "no CLI LLM backend") {
+		t.Errorf("lifecycle recorded a reflect failure over an over-bound project:\n%s", got)
+	}
+	marker := filepath.Join(dataHome, "ghost", mcpinit.LifecycleFailureMarkerFile(project))
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(marker) //nolint:gosec // a path this test chose
+		t.Errorf("lifecycle with no CLI backend recorded a failure for an over-bound project (stat err = %v):\n%s", err, b)
+	}
+}
+
+func TestLifecycleNoBackendAtInputBoundStillRecordsFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the ghost binary")
+	}
+	bin := buildGhostForBoundTest(t)
+	dataHome := isolatedLifecycleEnv(t)
+	home := filepath.Dir(dataHome)
+	const project = "atboundnocli"
+	seedConsolidatableRows(t, filepath.Join(dataHome, "ghost", "ghost.db"), project, 2000)
+
+	cmd := exec.Command(bin, "lifecycle", "--project", project, "--source", "claude-code")
+	cmd.Env = frozenReflectEnv(home, dataHome, filepath.Join(home, "no-such-claude"))
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	if err == nil {
+		t.Fatalf("lifecycle with no CLI backend at the input bound exited 0:\n%s", out.String())
+	}
+	ee, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("run lifecycle: %v", err)
+	}
+	if ee.ExitCode() != 1 {
+		t.Errorf("exit = %d, want 1; output:\n%s", ee.ExitCode(), out.String())
+	}
+	marker := filepath.Join(dataHome, "ghost", mcpinit.LifecycleFailureMarkerFile(project))
+	b, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("lifecycle with no CLI backend at the input bound recorded no marker: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(string(b), mcpinit.NoLLMBackendError) {
+		t.Errorf("marker %q does not record the missing backend", b)
+	}
+}
+
 func TestLifecycleNoBackendWithInputStillRecordsFailure(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the ghost binary")
