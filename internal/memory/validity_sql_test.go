@@ -368,6 +368,94 @@ func TestPassiveValidityCensusCappedUnionShortWindowNoUncertainty(t *testing.T) 
 	}
 }
 
+func TestPassiveValidityCensusCappedUnionFullWindowEmptyProjectStaysEmpty(t *testing.T) {
+	db, err := OpenDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('p','/p','p')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('_global','_global','global')`); err != nil {
+		t.Fatal(err)
+	}
+	n := PassiveEligibleCountCap + 100
+	if _, err := db.Exec(`
+		WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
+		INSERT INTO memories (id, project_id, category, content, source, importance)
+		SELECT 'g' || i, '_global', 'fact', 'global row', 'manual', 0.9 FROM seq`, n); err != nil {
+		t.Fatal(err)
+	}
+	st := NewStore(db, nil)
+	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	pol := SlicePolicy{Bucket: "p", IncludeGlobal: true, Order: OrderDecay, OverFetch: 20}
+	req := CandidateRequest{ProjectID: "p", Mode: ProjectScoped, Now: now, Condition: CondHybrid, Passive: []SlicePolicy{pol}}
+	set, err := st.Candidates(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set.ValidityCensusCapped {
+		t.Fatalf("expected capped census: EligibleRowsNotFetchedByProject=%v", set.EligibleRowsNotFetchedByProject)
+	}
+	if set.EligibleRowsNotFetchedByProject["p"] != 0 || set.ValidityExcludedByBucket["p"] != 0 {
+		t.Fatalf("empty project got evidence: notFetched=%v validity=%v", set.EligibleRowsNotFetchedByProject, set.ValidityExcludedByBucket)
+	}
+}
+
+func TestPassiveValidityCensusCappedUnionShortWindowAbsentProjectWithheld(t *testing.T) {
+	db, err := OpenDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('p','/p','p')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('_global','_global','global')`); err != nil {
+		t.Fatal(err)
+	}
+	n := PassiveEligibleCountCap + 100
+	if _, err := db.Exec(`
+		WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
+		INSERT INTO memories (id, project_id, category, content, source, importance, valid_until, expires_at)
+		SELECT 'gexp' || i, '_global', 'fact', 'expired global row', 'manual', 0.5, '2020-01-01 00:00:00', '2020-01-01 00:00:00' FROM seq`, n); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO memories (id, project_id, category, content, source, importance, valid_until, expires_at) VALUES ('pexp','p','fact','expired project row','manual',0.5,'2020-01-01 00:00:00','2020-01-01 00:00:00')`); err != nil {
+		t.Fatal(err)
+	}
+	st := NewStore(db, nil)
+	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	pol := SlicePolicy{Bucket: "p", IncludeGlobal: true, Order: OrderDecay, OverFetch: 20}
+	req := CandidateRequest{ProjectID: "p", Mode: ProjectScoped, Now: now, Condition: CondHybrid, Passive: []SlicePolicy{pol}}
+	cols, err := passiveColumnsFor(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byProject, capped, err := st.passiveValidityExcluded(context.Background(), req, pol, cols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !capped {
+		t.Fatal("fixture: expected capped census")
+	}
+	if _, seen := byProject["p"]; seen {
+		t.Fatalf("fixture: p unexpectedly in capped sample: %v", byProject)
+	}
+	set, err := st.Candidates(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set.ValidityCensusCapped {
+		t.Fatalf("expected capped census: ValidityExcludedByBucket=%v", set.ValidityExcludedByBucket)
+	}
+	if set.ValidityExcludedByBucket["p"] == 0 {
+		t.Fatalf("absent capped project with expired row recorded no withheld row: ValidityExcludedByBucket=%v EligibleRowsNotFetchedByProject=%v",
+			set.ValidityExcludedByBucket, set.EligibleRowsNotFetchedByProject)
+	}
+}
+
 func TestPassiveValidityCensusCappedUnionAllInvalidProjectUncertain(t *testing.T) {
 	db, err := OpenDB(":memory:")
 	if err != nil {

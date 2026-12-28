@@ -160,9 +160,12 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 					set.EligibleRowsNotFetchedByProject[proj] = 1
 				}
 			}
-			if capped && pol.IncludeGlobal && len(window) >= pol.OverFetch {
+			if capped && pol.IncludeGlobal {
 				expected := []string{pol.Bucket}
-				expected = append(expected, GlobalProjectID)
+				if pol.Bucket != GlobalProjectID {
+					expected = append(expected, GlobalProjectID)
+				}
+				fullWindow := len(window) >= pol.OverFetch
 				for _, proj := range expected {
 					if _, seen := byProject[proj]; seen {
 						continue
@@ -170,12 +173,29 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 					if fetchedByProject[proj] > 0 {
 						continue
 					}
-					if set.EligibleRowsNotFetchedByProject == nil {
-						set.EligibleRowsNotFetchedByProject = map[string]int{}
+					exists, err := s.passiveProjectHasRows(ctx, req, proj, cols)
+					if err != nil {
+						return nil, err
 					}
-					if set.EligibleRowsNotFetchedByProject[proj] == 0 {
-						set.EligibleRowsNotFetchedByProject[proj] = 1
+					if !exists {
+						continue
 					}
+					if fullWindow {
+						if set.EligibleRowsNotFetchedByProject == nil {
+							set.EligibleRowsNotFetchedByProject = map[string]int{}
+						}
+						if set.EligibleRowsNotFetchedByProject[proj] == 0 {
+							set.EligibleRowsNotFetchedByProject[proj] = 1
+						}
+						continue
+					}
+					// A short window returned every validity-eligible row, so an
+					// existing row the fetch and sample both missed was withheld.
+					if set.ValidityExcludedByBucket == nil {
+						set.ValidityExcludedByBucket = map[string]int{}
+					}
+					set.ValidityExcludedByBucket[proj]++
+					set.ValidityExcluded++
 				}
 			}
 			set.ValidityCensusCapped = set.ValidityCensusCapped || capped
@@ -756,6 +776,22 @@ func passivePopulationSQLWithProjectTerm(pol SlicePolicy, req CandidateRequest, 
 		where += " AND " + ScopeMatchesSQL("scope", req.Scope)
 	}
 	return where, []any{pol.Bucket}
+}
+
+// passiveProjectHasRows reports whether one project's passive population
+// holds any unresolved row, including validity-excluded rows a capped census
+// sample may have missed.
+func (s *Store) passiveProjectHasRows(ctx context.Context, req CandidateRequest, project string, cols passiveColumns) (bool, error) {
+	where, args := passivePopulationSQL(SlicePolicy{Bucket: project}, req, cols)
+	var one int
+	err := s.queryDB().QueryRowContext(ctx, "SELECT 1 FROM memories WHERE "+where+" LIMIT 1", args...).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("candidates: passive existence for project %q: %w", project, err)
+	}
+	return true, nil
 }
 
 func (s *Store) passivePinnedBeyond(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, window []Memory) (map[string]int, error) {
