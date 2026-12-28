@@ -168,10 +168,22 @@ func tokenizeForMatch(text string) []string {
 	return out
 }
 
+// asOfHit is one matching version with its ranking inputs computed once. The
+// decay scans the whole content for a date and parses created_at, so a sort that
+// recomputed it per comparison paid that O(N log N) times over the matching set.
 type asOfHit struct {
-	row  AsOfRow
-	hits int
-	rank int
+	row       AsOfRow
+	hits      int
+	rank      int
+	ageDays   float64
+	decay     float64
+	composite float64
+}
+
+func newAsOfHit(row AsOfRow, hits int, at time.Time) asOfHit {
+	age := ageDays(row.CreatedAt, at)
+	decay := DecayFactor(row.Category, row.Content, RetentionProject, row.Pinned, age)
+	return asOfHit{row: row, hits: hits, ageDays: age, decay: decay, composite: float64(row.Importance) * decay}
 }
 
 func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p SearchParams, ftsTopK int, set *CandidateSet) (*CandidateSet, error) {
@@ -197,16 +209,14 @@ func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p S
 			if n == 0 {
 				continue
 			}
-			allHits = append(allHits, asOfHit{row: row, hits: n})
+			allHits = append(allHits, newAsOfHit(row, n, at))
 		}
 	}
 	sort.SliceStable(allHits, func(i, j int) bool {
 		if allHits[i].hits != allHits[j].hits {
 			return allHits[i].hits > allHits[j].hits
 		}
-		si := asOfComposite(allHits[i].row, at)
-		sj := asOfComposite(allHits[j].row, at)
-		if si != sj {
+		if si, sj := allHits[i].composite, allHits[j].composite; si != sj {
 			return si > sj
 		}
 		return allHits[i].row.ID < allHits[j].row.ID
@@ -260,19 +270,21 @@ func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p S
 	selected := decayRank(windowRows, scores, p, req.Fetch.Limit, at)
 	selected = asOfSupersedeDemote(selected, hits)
 
-	tail := asOfTail(ordered, selected, req.Fetch.Limit, scores, at)
+	hitByID := make(map[string]asOfHit, len(hits))
+	for _, h := range hits {
+		if _, seen := hitByID[h.row.ID]; !seen {
+			hitByID[h.row.ID] = h
+		}
+	}
+	tail := asOfTail(ordered, selected, req.Fetch.Limit, scores)
 
 	rows := make([]Candidate, 0, len(selected)+len(tail))
 	for _, m := range append(selected, tail...) {
-		rows = append(rows, asOfCandidate(m, hits, scores, at))
+		rows = append(rows, asOfCandidate(m, hitByID, scores, at))
 	}
 	set.Rows = rows
 	set.Widened = len(rows) > req.Fetch.Limit
 	return set, nil
-}
-
-func asOfComposite(row AsOfRow, at time.Time) float64 {
-	return float64(row.Importance) * DecayFactor(row.Category, row.Content, RetentionProject, row.Pinned, ageDays(row.CreatedAt, at))
 }
 
 // asOfSupersedeDemote moves a memory that a live `supersedes` claim named at T
@@ -321,44 +333,48 @@ func asOfScoredOrder(hits []asOfHit, scores map[string]float64) []asOfHit {
 // like hydrateTail's. One function keeps the two paths' order and bound in
 // agreement: backfill reaches past the window, so a second ordering would fetch
 // different rows, and an unbounded tail would hydrate the whole matching corpus.
-func asOfTail(ordered []asOfHit, window []Memory, limit int, scores map[string]float64, at time.Time) []Memory {
+func asOfTail(ordered []asOfHit, window []Memory, limit int, scores map[string]float64) []Memory {
 	taken := make(map[string]bool, len(window))
 	for _, m := range window {
 		taken[m.ID] = true
 	}
-	tail := make([]Memory, 0, min(len(ordered), limit))
+	type tailRow struct {
+		m     Memory
+		score float64
+	}
+	tail := make([]tailRow, 0, min(len(ordered), limit))
 	for _, h := range ordered {
 		if len(tail) == limit {
 			break
 		}
 		if !taken[h.row.ID] {
 			taken[h.row.ID] = true
-			tail = append(tail, h.row.Memory)
+			tail = append(tail, tailRow{m: h.row.Memory, score: scores[h.row.ID] * h.decay})
 		}
 	}
 	sort.SliceStable(tail, func(i, j int) bool {
-		si := scores[tail[i].ID] * DecayFactor(tail[i].Category, tail[i].Content, RetentionProject, tail[i].Pinned, ageDays(tail[i].CreatedAt, at))
-		sj := scores[tail[j].ID] * DecayFactor(tail[j].Category, tail[j].Content, RetentionProject, tail[j].Pinned, ageDays(tail[j].CreatedAt, at))
-		if si != sj {
+		if si, sj := tail[i].score, tail[j].score; si != sj {
 			return si > sj
 		}
-		return tail[i].ID < tail[j].ID
+		return tail[i].m.ID < tail[j].m.ID
 	})
-	return tail
+	out := make([]Memory, len(tail))
+	for i := range tail {
+		out[i] = tail[i].m
+	}
+	return out
 }
 
-func asOfCandidate(m Memory, hits []asOfHit, scores map[string]float64, at time.Time) Candidate {
+func asOfCandidate(m Memory, hitByID map[string]asOfHit, scores map[string]float64, at time.Time) Candidate {
 	c := Candidate{Memory: m}
 	c.Base = scores[m.ID]
-	c.AgeDays = ageDays(m.CreatedAt, at)
-	c.Decay = DecayFactor(m.Category, m.Content, RetentionProject, m.Pinned, c.AgeDays)
-	c.Score = c.Base * c.Decay
 	c.FTSRank, c.VectorRank, c.VectorScore = -1, -1, -1
-	for _, h := range hits {
-		if h.row.ID == m.ID {
-			c.FTSRank = h.rank
-			break
-		}
+	if h, ok := hitByID[m.ID]; ok {
+		c.AgeDays, c.Decay, c.FTSRank = h.ageDays, h.decay, h.rank
+	} else {
+		c.AgeDays = ageDays(m.CreatedAt, at)
+		c.Decay = DecayFactor(m.Category, m.Content, RetentionProject, m.Pinned, c.AgeDays)
 	}
+	c.Score = c.Base * c.Decay
 	return c
 }
