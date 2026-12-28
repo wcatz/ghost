@@ -35,13 +35,17 @@ func projectContextOwnBudget(projectID string, limit int) assemble.Budget {
 }
 
 func projectContextSliceBudget(projectID string, limit int, includeGlobal bool) assemble.Budget {
-	return assemble.Budget{Slices: []assemble.Slice{{
-		Bucket:        projectID,
-		IncludeGlobal: includeGlobal,
-		MaxItems:      limit,
-		OverFetch:     limit * 2,
-		Order:         memory.OrderDecay,
-	}}}
+	return assemble.Budget{
+		KeepPinned:  true,
+		KeepLastRow: true,
+		Slices: []assemble.Slice{{
+			Bucket:        projectID,
+			IncludeGlobal: includeGlobal,
+			MaxItems:      limit,
+			OverFetch:     limit * 2,
+			Order:         memory.OrderDecay,
+		}},
+	}
 }
 
 func projectContextGlobalBudget(limit int) assemble.Budget {
@@ -55,6 +59,84 @@ func projectContextResourceBudget(projectID string, limit int) assemble.Budget {
 	return project
 }
 
+func projectContextFitCap(budget int) int {
+	if budget <= 0 {
+		return 1
+	}
+	return budget
+}
+
+func assemblerBudgetCuts(trace *assemble.Trace) (cut, pinned int) {
+	if trace == nil {
+		return 0, 0
+	}
+	for _, d := range trace.Decisions {
+		if d.Stage == assemble.StageResponseFit && d.Reason == assemble.ReasonBudgetDropped {
+			cut++
+			if d.Pinned {
+				pinned++
+			}
+		}
+	}
+	return cut, pinned
+}
+
+func projectContextNoticeReserve(cut, pinned, budget int, items []assemble.Item, extraNotes string) int {
+	if cut <= 0 {
+		return 0
+	}
+	hasPinned := false
+	for _, it := range items {
+		if it.Pinned {
+			hasPinned = true
+			break
+		}
+	}
+	notice := responseCapNoticeFor(cut, budget, projectContextCutAdvice, hasPinned) + responseCapPinnedNotice(pinned, budget) + extraNotes
+	return len(notice)
+}
+
+func projectContextMemoryMeasure(projectID string, budget int) func([]assemble.Item, *assemble.Trace) int {
+	return func(items []assemble.Item, trace *assemble.Trace) int {
+		ownM, globalsM := projectContextSplit(items)
+		ownLineM, foldedOwnM, globalLineM := projectContextPinnedLines(assemble.Result{Trace: trace}, projectID, ownM, globalsM)
+		var p []responsePart
+		p = append(p, responseItemSection(responsePartsLen(p), memorySectionHeading, ownM, ownLineM)...)
+		p = append(p, responseItemSection(responsePartsLen(p), globalSectionHeading, globalsM, foldedOwnM+globalLineM)...)
+		cut, pinned := assemblerBudgetCuts(trace)
+		return responsePartsLen(p) + projectContextNoticeReserve(cut, pinned, budget, items, "")
+	}
+}
+
+func (s *Server) projectContextResourceMemories(ctx context.Context, projectID string, limit, maxBytes int) (assemble.Result, error) {
+	var b assemble.Budget
+	if projectID == memory.GlobalProjectID {
+		b = projectContextOwnBudget(projectID, limit)
+	} else {
+		b = projectContextResourceBudget(projectID, limit)
+	}
+	b.MaxBytes = projectContextFitCap(maxBytes)
+	b.Measure = projectContextMemoryMeasure(projectID, b.MaxBytes)
+	return assembleProjectContextTo(ctx, s, assemble.Request{ProjectID: projectID, Budget: b})
+}
+
+func asOfLimitCutDecisions(live []memory.AsOfRow, limit int) ([]memory.AsOfRow, []assemble.Decision, map[string]int) {
+	pinnedCut := map[string]int{}
+	if len(live) <= limit {
+		return live, nil, pinnedCut
+	}
+	decisions := make([]assemble.Decision, 0, len(live)-limit)
+	for _, r := range live[limit:] {
+		decisions = append(decisions, assemble.Decision{
+			ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageBudget, Reason: assemble.ReasonSliceBudget, Pinned: r.Pinned,
+		})
+		if r.Pinned {
+			pinnedCut[r.ProjectID]++
+		}
+	}
+	return live[:limit], decisions, pinnedCut
+}
+
 // recordAsOfProjectContext writes the retrieval record for the historical
 // project-context listing, which reads the change log directly rather than
 // through assemble.Run. rendered holds the rows the listing still carries after
@@ -63,7 +145,7 @@ func projectContextResourceBudget(projectID string, limit int) assemble.Budget {
 // rows the response cap cut. The cap keeps a sole first row, so a non-empty
 // live set cannot normally arrive here with no rendered rows; if a response-fit
 // cut did empty it, that outcome is all_over_budget rather than all_invalid.
-func (s *Server) recordAsOfProjectContext(ctx context.Context, projectID string, asOf time.Time, inScope int, rendered []memory.AsOfRow, decisions []assemble.Decision) {
+func (s *Server) recordAsOfProjectContext(ctx context.Context, projectID string, asOf time.Time, inScope int, rendered []memory.AsOfRow, decisions []assemble.Decision, pinnedCut map[string]int) {
 	res := assemble.Result{
 		Items:   make([]assemble.Item, 0, len(rendered)),
 		Outcome: assemble.OutcomeAnswerable,
@@ -72,6 +154,7 @@ func (s *Server) recordAsOfProjectContext(ctx context.Context, projectID string,
 			ProjectID: projectID,
 			AsOf:      asOf.UTC().Format(time.RFC3339),
 			Decisions: decisions,
+			PinnedCut: pinnedCut,
 		},
 	}
 	if len(rendered) == 0 {
@@ -149,8 +232,14 @@ func narrowProjectContextResult(res assemble.Result, cutIDs map[string]bool) ass
 	if res.Trace != nil {
 		for _, it := range dropped {
 			res.Trace.Decisions = append(res.Trace.Decisions, assemble.Decision{
-				ID: it.ID, ProjectID: it.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
+				ID: it.ID, ProjectID: it.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped, Pinned: it.Pinned,
 			})
+			if it.Pinned {
+				if res.Trace.PinnedCut == nil {
+					res.Trace.PinnedCut = map[string]int{}
+				}
+				res.Trace.PinnedCut[it.ProjectID]++
+			}
 		}
 	}
 	return res
@@ -200,6 +289,10 @@ func projectContextPinnedLine(n int, whose string, shown int) string {
 		"best-ranked of them. Call ghost_memories_list to see the rest.)\n", n, whose)
 }
 
+func projectContextGlobalNoneLine(n int) string {
+	return fmt.Sprintf("(%d pinned global memories cut: none of them is in the block above. Call ghost_memories_list to see them.)\n", n)
+}
+
 func projectContextPinnedLines(res assemble.Result, projectID string, own, globals []assemble.Item) (ownLine, foldedOwn, globalLine string) {
 	if res.Trace == nil {
 		return "", "", ""
@@ -241,6 +334,14 @@ func splitAsOfRowsByProject(rows []memory.AsOfRow) (own, globals []memory.AsOfRo
 	return own, globals
 }
 
+func asOfPins(rows []memory.AsOfRow) []bool {
+	pins := make([]bool, len(rows))
+	for i, r := range rows {
+		pins[i] = r.Pinned
+	}
+	return pins
+}
+
 func projectContextSection(sb *strings.Builder, heading, body string) {
 	if body == "" {
 		return
@@ -264,8 +365,39 @@ func projectNotRegisteredAsOf(asked string, asOf time.Time) string {
 		recallProjectPrefaceName(asked), asOf.Format(time.RFC3339))
 }
 
-func (s *Server) projectContextGlobalRows(ctx context.Context, limit int) (rows []assemble.Item, line string, res assemble.Result, err error) {
-	globals, err := s.projectContextGlobals(ctx, limit)
+func projectContextFixedParts(decisions []memory.Decision, learned string) []responsePart {
+	var parts []responsePart
+	noted := false
+	note := func() string {
+		if noted {
+			return ""
+		}
+		noted = true
+		return dataDelimiterNote + "\n\n"
+	}
+	if len(decisions) > 0 {
+		head := "\n\n## Recent Decisions\n\n" + note()
+		parts = append(parts, responsePart{text: head})
+		headIdx := len(parts) - 1
+		for _, d := range decisions {
+			line := fmt.Sprintf("- `%s` **%s**%s: %s\n",
+				assemble.Token(d.ID), quoteData(d.Title), decisionRevisitMarker(d.Status), quoteData(d.Decision))
+			parts = append(parts, responsePart{text: line, cuttable: true})
+		}
+		parts[headIdx].section = len(parts) - 1 - headIdx
+	}
+	if learned != "" {
+		head := "\n\n## Learned Context\n\n" + note()
+		parts = append(parts, responsePart{text: head})
+		headIdx := len(parts) - 1
+		parts = append(parts, responsePart{text: quoteData(learned), cuttable: true})
+		parts[headIdx].section = len(parts) - 1 - headIdx
+	}
+	return parts
+}
+
+func (s *Server) projectContextGlobalRows(ctx context.Context, limit, maxBytes int) (rows []assemble.Item, line string, res assemble.Result, err error) {
+	globals, err := s.projectContextGlobals(ctx, limit, maxBytes, globalSectionHeading)
 	if err != nil {
 		return nil, "", assemble.Result{}, err
 	}
@@ -330,9 +462,41 @@ func (s *Server) projectContextOwnRowsNote(ctx context.Context, projectID string
 func (s *Server) projectContextParts(ctx context.Context, projectID string, limit int, learned string) (parts []responsePart, memories assemble.Result, summaryAt int, err error) {
 	summaryAt = -1
 	if projectID != "" {
+		budget := projectContextBudget(projectID, limit)
+		budget.MaxBytes = projectContextFitCap(s.searchResponseCap())
+		budget.Measure = func(items []assemble.Item, trace *assemble.Trace) int {
+			own, globals := projectContextSplit(items)
+			ownLine, foldedOwn, globalLine := projectContextPinnedLines(assemble.Result{Trace: trace}, projectID, own, globals)
+			if len(globals) == 0 && globalLine != "" {
+				cut := 0
+				if trace != nil && trace.PinnedCut != nil {
+					cut = trace.PinnedCut[memory.GlobalProjectID]
+				}
+				ownLine += projectContextGlobalNoneLine(cut)
+				globalLine = ""
+			}
+			var p []responsePart
+			if (len(own) > 0 || len(globals) > 0) && learned == "" {
+				p = append(p, responsePart{text: dataDelimiterNote})
+			}
+			p = append(p, responseItemSection(responsePartsLen(p), memorySectionHeading, own, ownLine)...)
+			p = append(p, responseItemSection(responsePartsLen(p), globalSectionHeading, globals, foldedOwn+globalLine)...)
+			var extraNotes string
+			if learned != "" {
+				head := "\n\n## Learned Context\n\n" + dataDelimiterNote + "\n\n"
+				body := quoteData(learned)
+				if len(body) > s.searchResponseCap()/projectLearnedCutShare {
+					extraNotes = projectLearnedCutNote
+				} else {
+					p = append(p, responsePart{text: head + body})
+				}
+			}
+			cut, pinned := assemblerBudgetCuts(trace)
+			return responsePartsLen(p) + projectContextNoticeReserve(cut, pinned, s.searchResponseCap(), items, extraNotes)
+		}
 		memories, err = assembleProjectContextTo(ctx, s, assemble.Request{
 			ProjectID: projectID,
-			Budget:    projectContextBudget(projectID, limit),
+			Budget:    budget,
 		})
 		if err != nil {
 			return nil, memories, summaryAt, err
@@ -340,8 +504,7 @@ func (s *Server) projectContextParts(ctx context.Context, projectID string, limi
 		own, globals := projectContextSplit(memories.Items)
 		ownLine, foldedOwn, globalLine := projectContextPinnedLines(memories, projectID, own, globals)
 		if len(globals) == 0 && globalLine != "" {
-			ownLine += fmt.Sprintf("(%d pinned global memories cut: none of them is in the block above. Call ghost_memories_list to see them.)\n",
-				memories.Trace.PinnedCut[memory.GlobalProjectID])
+			ownLine += projectContextGlobalNoneLine(memories.Trace.PinnedCut[memory.GlobalProjectID])
 			globalLine = ""
 		}
 		if (len(own) > 0 || len(globals) > 0) && learned == "" {
@@ -377,30 +540,186 @@ func (s *Server) projectContextNotes(ctx context.Context, projectID string, part
 	return parts
 }
 
+func replaceOnce(text, old, new string) string {
+	if old == "" || old == new {
+		return text
+	}
+	return strings.Replace(text, old, new, 1)
+}
+
+func splitNoticeLines(note string) []string {
+	if note == "" {
+		return nil
+	}
+	parts := strings.SplitAfter(note, "\n")
+	if len(parts) > 0 && parts[len(parts)-1] == "" {
+		parts = parts[:len(parts)-1]
+	}
+	return parts
+}
+
+// insertSectionNote inserts note after the memory rows of the named section.
+// If the section heading is absent it appends the note so it is not lost.
+func insertSectionNote(text, heading, note string) string {
+	if note == "" {
+		return text
+	}
+	lines := strings.SplitAfter(text, "\n")
+	idx := -1
+	for i, l := range lines {
+		if strings.TrimSuffix(l, "\n") == heading {
+			idx = i
+			break
+		}
+	}
+	parts := splitNoticeLines(note)
+	if idx == -1 {
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		return text + note
+	}
+	j := idx + 1
+	for j < len(lines) && strings.TrimSuffix(lines[j], "\n") == "" {
+		j++
+	}
+	for j < len(lines) {
+		line := strings.TrimSuffix(lines[j], "\n")
+		if strings.HasPrefix(line, "- [") ||
+			(strings.HasPrefix(line, "(") && (strings.Contains(line, " pinned memories cut:") || strings.Contains(line, " pinned global memories cut:"))) {
+			j++
+			continue
+		}
+		break
+	}
+	var out []string
+	out = append(out, lines[:j]...)
+	out = append(out, parts...)
+	out = append(out, lines[j:]...)
+	return strings.Join(out, "")
+}
+
+// reconcileProjectContextPinnedLines rewrites section pinned-cut lines to
+// reflect post-cap cuts. The lines are baked from the assembler trace; when a
+// render-level cap removes rows, the rendered lines must match the final count.
+func reconcileProjectContextPinnedLines(text, projectID string, before assemble.Result, cutIDs map[string]bool) string {
+	if before.Trace == nil || len(cutIDs) == 0 {
+		return text
+	}
+	cp := before
+	cp.Items = append([]assemble.Item(nil), before.Items...)
+	tr := *before.Trace
+	if tr.PinnedCut != nil {
+		tr.PinnedCut = make(map[string]int, len(before.Trace.PinnedCut))
+		for k, v := range before.Trace.PinnedCut {
+			tr.PinnedCut[k] = v
+		}
+	}
+	tr.Decisions = append([]assemble.Decision(nil), before.Trace.Decisions...)
+	cp.Trace = &tr
+	after := narrowProjectContextResult(cp, cutIDs)
+	beforeOwn, beforeGlobals := projectContextSplit(before.Items)
+	afterOwn, afterGlobals := projectContextSplit(after.Items)
+	oldOwn, oldFolded, oldGlobal := projectContextPinnedLines(before, projectID, beforeOwn, beforeGlobals)
+	newOwn, newFolded, newGlobal := projectContextPinnedLines(after, projectID, afterOwn, afterGlobals)
+	text = replaceOnce(text, oldOwn, newOwn)
+	text = replaceOnce(text, oldFolded, newFolded)
+	text = replaceOnce(text, oldGlobal, newGlobal)
+	if oldOwn == "" && newOwn != "" {
+		text = insertSectionNote(text, memorySectionHeading, newOwn)
+	}
+	if oldFolded == "" && newFolded != "" {
+		text = insertSectionNote(text, globalSectionHeading, newFolded)
+	}
+	if oldGlobal == "" && newGlobal != "" {
+		text = insertSectionNote(text, globalSectionHeading, newGlobal)
+	}
+	// projectContextParts adds a manual global-pinned line when globals were
+	// present in trace but none survived to render.
+	if len(beforeGlobals) == 0 && before.Trace != nil && before.Trace.PinnedCut[memory.GlobalProjectID] > 0 && len(afterGlobals) == 0 {
+		oldN := before.Trace.PinnedCut[memory.GlobalProjectID]
+		newN := after.Trace.PinnedCut[memory.GlobalProjectID]
+		if newN != oldN {
+			oldLine := projectContextGlobalNoneLine(oldN)
+			newLine := projectContextGlobalNoneLine(newN)
+			text = replaceOnce(text, oldLine, newLine)
+		}
+	}
+	return text
+}
+
 // capProjectContextParts applies the response byte cap and keeps the own-rows
 // note truthful when the cap removed the only row of the requested project: the
 // note is decided before the cap, so a cut can leave no own row in the block
 // while the note says nothing about it. The note is re-evaluated against the
 // rows that survived the cap and, when it becomes necessary, appended as
 // framing and the cap is applied again.
+func responsePartsFramingLen(parts []responsePart) int {
+	n := 0
+	for _, p := range parts {
+		if !p.cuttable {
+			n += len(p.text)
+		}
+	}
+	return n
+}
+
 func (s *Server) capProjectContextParts(ctx context.Context, projectID string, memories assemble.Result, parts []responsePart, budget int) (string, int, map[string]bool) {
-	text, cut, cutSet := capResponsePartsTracked(parts, budget, projectContextCutAdvice)
-	cutIDs := cutResponseItemIDs(parts, cutSet)
-	if len(cutIDs) == 0 {
-		return text, cut, cutIDs
+	asmCut, asmPinnedCut := assemblerBudgetCuts(memories.Trace)
+	capOnce := func(reserve int) (string, int, map[string]bool, bool, bool) {
+		work := append([]responsePart(nil), parts...)
+		capWork := func(w []responsePart) (string, int, []bool, bool) {
+			if reserve > 0 && budget-reserve <= responsePartsFramingLen(w) {
+				return "", 0, nil, false
+			}
+			text, cut, cutSet, _ := capResponsePartsTrackedWithNotice(w, budget, projectContextCutAdvice, asmCut, asmPinnedCut, reserve)
+			return text, cut, cutSet, true
+		}
+		raw, cut, cutSet, ok := capWork(work)
+		if !ok {
+			return "", 0, nil, false, false
+		}
+		cutIDs := cutResponseItemIDs(work, cutSet)
+		probe := memories
+		probe.Trace = nil
+		post := s.projectContextOwnRowsNote(ctx, projectID, narrowProjectContextResult(probe, cutIDs))
+		if post == "" {
+			text := reconcileProjectContextPinnedLines(raw, projectID, memories, cutIDs)
+			return text, cut, cutIDs, text != raw, true
+		}
+		if pre := s.projectContextOwnRowsNote(ctx, projectID, memories); pre != "" {
+			text := reconcileProjectContextPinnedLines(raw, projectID, memories, cutIDs)
+			return text, cut, cutIDs, text != raw, true
+		}
+		work = append(work, responsePart{text: "\n\n" + post})
+		raw, cut, cutSet, ok = capWork(work)
+		if !ok {
+			return "", 0, nil, false, false
+		}
+		cutIDs = cutResponseItemIDs(work, cutSet)
+		text := reconcileProjectContextPinnedLines(raw, projectID, memories, cutIDs)
+		return text, cut, cutIDs, text != raw, true
 	}
-	probe := memories
-	probe.Trace = nil
-	post := s.projectContextOwnRowsNote(ctx, projectID, narrowProjectContextResult(probe, cutIDs))
-	if post == "" {
-		return text, cut, cutIDs
+	firstText, firstCut, firstCutIDs, changed, ok := capOnce(0)
+	if !ok || !changed || len(firstText) <= budget {
+		return firstText, firstCut, firstCutIDs
 	}
-	if pre := s.projectContextOwnRowsNote(ctx, projectID, memories); pre != "" {
-		return text, cut, cutIDs
+	text, cut, cutIDs := firstText, firstCut, firstCutIDs
+	reserve := 0
+	for i := 0; i < 8 && changed && len(text) > budget; i++ {
+		reserve += len(text) - budget
+		if reserve >= budget {
+			return firstText, firstCut, firstCutIDs
+		}
+		nextText, nextCut, nextCutIDs, nextChanged, nextOK := capOnce(reserve)
+		if !nextOK {
+			return firstText, firstCut, firstCutIDs
+		}
+		text, cut, cutIDs, changed = nextText, nextCut, nextCutIDs, nextChanged
 	}
-	parts = append(parts, responsePart{text: "\n\n" + post})
-	text, cut, cutSet = capResponsePartsTracked(parts, budget, projectContextCutAdvice)
-	cutIDs = cutResponseItemIDs(parts, cutSet)
+	if len(text) > budget {
+		return firstText, firstCut, firstCutIDs
+	}
 	return text, cut, cutIDs
 }
 

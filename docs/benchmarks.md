@@ -373,8 +373,8 @@ The `contradicts`-withheld row is graded **withheld** rather than expected becau
 |---|---|---|
 | session start and `ghost context` | `mcpinit.SessionBlockAt` → `loadSessionContextFrom` → `loadSessionPassive` → `assemble.Run` | `sessionPassiveBudget`: 15 project rows + 8 `_global` rows |
 | the same, with `injection.session_scope` = `env=production` | the same | the same, so out-of-scope rows are withheld |
-| `ghost_project_context` | `mcpserver.ProjectContextAt` → `projectContextBlock` → `projectContextMemories` → `assemble.Run` | `projectContextBudget(project, 20)`: one union bucket |
-| `ghost://project/{id}/context`, `recall_project` | `mcpserver.ProjectResourceAt` → `buildProjectContext` | one passive request with a 20-row project-only slice for `## Memories` and a 15-row `_global`-only slice for `## Global` |
+| `ghost_project_context` | `mcpserver.ProjectContextAt` → `projectContextBlock` → `projectContextParts` → `assemble.Run` | `projectContextBudget(project, 20)`: one union bucket |
+| `ghost://project/{id}/context`, `recall_project` | `mcpserver.ProjectResourceAt` → `buildProjectContext` → `projectContextResourceMemories` → `assemble.Run` | one passive request with a 20-row project-only slice for `## Memories` and a 15-row `_global`-only slice for `## Global` |
 
 `SessionBlockAt`, `ProjectContextAt` and `ProjectResourceAt` are the only production changes this bench needed: each is the code the surface already ran, moved behind a function that takes the clock and leaves out the side effects of a session starting (the Obsidian mirror, the session counter, the query-key write). The hook, the CLI and the tool call the same functions as before. The configuration is the compiled defaults with the two knobs the passive budget reads stated in code, so a `GHOST_*` variable on the machine cannot move the report.
 

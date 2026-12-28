@@ -87,6 +87,7 @@ type Budget struct {
 	SaveFrame              func() func()
 	FramingCeiling         int
 	KeepPinned             bool
+	KeepLastRow            bool
 	ReserveByProject       map[string]int
 	ReservePinnedByProject map[string]int
 }
