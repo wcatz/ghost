@@ -330,6 +330,44 @@ func TestPassiveValidityCensusCappedUnionKeepsProjectUncertain(t *testing.T) {
 	}
 }
 
+func TestPassiveValidityCensusCappedUnionShortWindowNoUncertainty(t *testing.T) {
+	db, err := OpenDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('p','/p','p')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('_global','_global','global')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO memories (id, project_id, category, content, source, importance) VALUES ('g-live','_global','fact','live global row','manual',0.9)`); err != nil {
+		t.Fatal(err)
+	}
+	n := PassiveEligibleCountCap + 100
+	if _, err := db.Exec(`
+		WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
+		INSERT INTO memories (id, project_id, category, content, source, importance, valid_until, expires_at)
+		SELECT 'gexp' || i, '_global', 'fact', 'expired global row', 'manual', 0.5, '2020-01-01 00:00:00', '2020-01-01 00:00:00' FROM seq`, n); err != nil {
+		t.Fatal(err)
+	}
+	st := NewStore(db, nil)
+	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	pol := SlicePolicy{Bucket: "p", IncludeGlobal: true, Order: OrderDecay, OverFetch: 20}
+	req := CandidateRequest{ProjectID: "p", Mode: ProjectScoped, Now: now, Condition: CondHybrid, Passive: []SlicePolicy{pol}}
+	set, err := st.Candidates(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set.ValidityCensusCapped {
+		t.Fatalf("expected capped census: EligibleRowsNotFetchedByProject=%v", set.EligibleRowsNotFetchedByProject)
+	}
+	if len(set.EligibleRowsNotFetchedByProject) != 0 {
+		t.Fatalf("capped=true rows=%d notFetched=%v", len(set.Rows), set.EligibleRowsNotFetchedByProject)
+	}
+}
+
 func TestPassiveValidityCensusCappedUnionAllInvalidProjectUncertain(t *testing.T) {
 	db, err := OpenDB(":memory:")
 	if err != nil {
