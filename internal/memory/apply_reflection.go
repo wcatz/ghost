@@ -215,6 +215,34 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 				if candidateErr != nil {
 					return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, candidateErr
 				}
+				var overflow *promotionOverflowError
+				if errors.As(promoteErr, &overflow) {
+					for _, id := range claimedSourceIDs(m) {
+						if id == "" {
+							continue
+						}
+						var exists int
+						if err := tx.QueryRowContext(txCtx, `SELECT count(*) FROM memories WHERE id = ? AND project_id = ?`, id, projectID).Scan(&exists); err != nil {
+							return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, fmt.Errorf("check kept source %s: %w", RefusalArg("memory_id", id), err)
+						}
+						if exists == 0 {
+							continue
+						}
+						already := false
+						for _, keptID := range preserved {
+							if keptID == id {
+								already = true
+								break
+							}
+						}
+						if !already {
+							preserved = append(preserved, id)
+							globalDropped.RefusalKept++
+						}
+					}
+					globalDropped.record(dropOverflow, overflow.links)
+					continue
+				}
 				if promoteErr != nil {
 					back := m
 					back.Scope = globalScope[i]
