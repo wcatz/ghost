@@ -546,3 +546,92 @@ func TestPassiveValidityCensusOfAFilledBucketStopsAtTheCap(t *testing.T) {
 		})
 	}
 }
+
+func TestPassiveValidityCensusCappedUnionDropDemotedLosersDoesNotInferValidityExclusion(t *testing.T) {
+	db, err := OpenDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('p','/p','p'), ('_global','_global','global')`); err != nil {
+		t.Fatal(err)
+	}
+	n := PassiveEligibleCountCap + 50
+	if _, err := db.Exec(`
+		WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
+		INSERT INTO memories (id, project_id, category, content, source, importance, valid_until, expires_at)
+		SELECT 'gexp' || i, '_global', 'fact', 'expired global row', 'manual', 0.5, '2020-01-01 00:00:00', '2020-01-01 00:00:00' FROM seq`, n); err != nil {
+		t.Fatal(err)
+	}
+	const sharedText = "always use context timeouts on outbound HTTP requests in production services"
+	if _, err := db.Exec(`INSERT INTO memories (id, project_id, category, content, source, importance) VALUES ('gwin','_global','convention',?,'manual',0.95)`, sharedText); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO memories (id, project_id, category, content, source, importance) VALUES ('plose','p','convention',?,'manual',0.40)`, sharedText); err != nil {
+		t.Fatal(err)
+	}
+
+	st := NewStore(db, nil)
+	if err := st.CreateLink(context.Background(), "gwin", "plose", "duplicate", 0.95, "auto"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	pol := SlicePolicy{Bucket: "p", IncludeGlobal: true, DropDemotedLosers: true, Order: OrderDecay, OverFetch: 20, ItemCap: 10}
+	req := CandidateRequest{ProjectID: "p", Mode: ProjectScoped, Now: now, Condition: CondHybrid, Passive: []SlicePolicy{pol}}
+	set, err := st.Candidates(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.ValidityExcludedByBucket["p"] != 0 {
+		t.Fatalf("valid loser in project p was misclassified as validity-excluded: ValidityExcludedByBucket=%v", set.ValidityExcludedByBucket)
+	}
+	foundLoser := false
+	for _, l := range set.DroppedLosers {
+		if l.ID == "plose" && l.ProjectID == "p" {
+			foundLoser = true
+			break
+		}
+	}
+	if !foundLoser {
+		t.Fatalf("expected plose in DroppedLosers, got %v", set.DroppedLosers)
+	}
+}
+
+func TestPassiveValidityCensusCappedUnionPreValidityStoreDoesNotInferValidityExclusion(t *testing.T) {
+	db, err := OpenDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('p','/p','p'), ('_global','_global','global')`); err != nil {
+		t.Fatal(err)
+	}
+	n := PassiveEligibleCountCap + 50
+	if _, err := db.Exec(`
+		WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
+		INSERT INTO memories (id, project_id, category, content, source, importance)
+		SELECT 'g' || i, '_global', 'fact', 'global row', 'manual', 0.9 FROM seq`, n); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO memories (id, project_id, category, content, source, importance) VALUES ('p1','p','fact','project row','manual',0.1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA user_version = 9`); err != nil {
+		t.Fatal(err)
+	}
+
+	st := NewStore(db, nil)
+	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	pol := SlicePolicy{Bucket: "p", IncludeGlobal: true, Order: OrderDecay, OverFetch: 20}
+	req := CandidateRequest{ProjectID: "p", Mode: ProjectScoped, Now: now, Condition: CondHybrid, Passive: []SlicePolicy{pol}}
+	set, err := st.Candidates(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.ValidityExcluded != 0 || set.ValidityExcludedByBucket["p"] != 0 {
+		t.Fatalf("pre-validity store reported validity exclusions: total=%d byBucket=%v", set.ValidityExcluded, set.ValidityExcludedByBucket)
+	}
+	if set.EligibleRowsNotFetchedByProject["p"] == 0 {
+		t.Fatalf("expected p to record EligibleRowsNotFetchedByProject uncertainty, got %v", set.EligibleRowsNotFetchedByProject)
+	}
+}

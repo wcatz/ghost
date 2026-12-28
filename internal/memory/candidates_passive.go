@@ -125,6 +125,13 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 		for _, r := range fetched {
 			fetchedByProject[r.ProjectID]++
 		}
+		windowByProject := map[string]int{}
+		for _, m := range window {
+			windowByProject[m.ProjectID]++
+		}
+		for _, l := range losers {
+			windowByProject[l.ProjectID]++
+		}
 		needCensus := len(fetched) == 0 || req.CountValidityExcluded
 		if !needCensus && pol.IncludeGlobal {
 			needCensus = fetchedByProject[pol.Bucket] == 0 || fetchedByProject[GlobalProjectID] == 0
@@ -147,13 +154,13 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 					}
 					set.ValidityExcludedByBucket[proj] += c.invalid
 				}
-				if fetchedByProject[proj] == 0 && c.read > c.invalid {
+				if fetchedByProject[proj] == 0 && windowByProject[proj] == 0 && c.read > c.invalid {
 					if set.EligibleRowsNotFetchedByProject == nil {
 						set.EligibleRowsNotFetchedByProject = map[string]int{}
 					}
 					set.EligibleRowsNotFetchedByProject[proj] = c.read - c.invalid
 				}
-				if capped && pol.IncludeGlobal && len(window) >= pol.OverFetch && fetchedByProject[proj] == 0 && set.EligibleRowsNotFetchedByProject[proj] == 0 {
+				if capped && pol.IncludeGlobal && len(window) >= pol.OverFetch && fetchedByProject[proj] == 0 && windowByProject[proj] == 0 && set.EligibleRowsNotFetchedByProject[proj] == 0 {
 					if set.EligibleRowsNotFetchedByProject == nil {
 						set.EligibleRowsNotFetchedByProject = map[string]int{}
 					}
@@ -170,7 +177,7 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 					if _, seen := byProject[proj]; seen {
 						continue
 					}
-					if fetchedByProject[proj] > 0 {
+					if fetchedByProject[proj] > 0 || windowByProject[proj] > 0 {
 						continue
 					}
 					exists, err := s.passiveProjectHasRows(ctx, req, proj, cols)
@@ -180,22 +187,23 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 					if !exists {
 						continue
 					}
-					if fullWindow {
-						if set.EligibleRowsNotFetchedByProject == nil {
-							set.EligibleRowsNotFetchedByProject = map[string]int{}
+					if !fullWindow && cols.HasValidity && !pol.DropDemotedLosers {
+						// Without loser drops, a short window returned every
+						// validity-eligible row in the union, so an existing
+						// row missed by both fetch and sample was withheld.
+						if set.ValidityExcludedByBucket == nil {
+							set.ValidityExcludedByBucket = map[string]int{}
 						}
-						if set.EligibleRowsNotFetchedByProject[proj] == 0 {
-							set.EligibleRowsNotFetchedByProject[proj] = 1
-						}
+						set.ValidityExcludedByBucket[proj]++
+						set.ValidityExcluded++
 						continue
 					}
-					// A short window returned every validity-eligible row, so an
-					// existing row the fetch and sample both missed was withheld.
-					if set.ValidityExcludedByBucket == nil {
-						set.ValidityExcludedByBucket = map[string]int{}
+					if set.EligibleRowsNotFetchedByProject == nil {
+						set.EligibleRowsNotFetchedByProject = map[string]int{}
 					}
-					set.ValidityExcludedByBucket[proj]++
-					set.ValidityExcluded++
+					if set.EligibleRowsNotFetchedByProject[proj] == 0 {
+						set.EligibleRowsNotFetchedByProject[proj] = 1
+					}
 				}
 			}
 			set.ValidityCensusCapped = set.ValidityCensusCapped || capped

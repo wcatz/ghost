@@ -7,35 +7,36 @@ import (
 	"testing"
 )
 
-// TestMigrateV33AddsProjectResolvedIndex runs the frozen v33 step directly so
-// the index it adds is the one the capped union existence probe can seek, not
-// one initSQL happened to create first.
-func TestMigrateV33AddsProjectResolvedIndex(t *testing.T) {
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "ghost.db"))
+// TestOpenDBEnsuresProjectResolvedIndex verifies OpenDB creates the post-migration
+// per-project resolved-row index on an existing v32 database without requiring a
+// schema version bump, and that the capped union existence probe seeks it.
+func TestOpenDBEnsuresProjectResolvedIndex(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "ghost.db")
+	raw, err := sql.Open("sqlite", dbPath)
 	if err != nil {
-		t.Fatalf("open: %v", err)
+		t.Fatalf("open raw: %v", err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.Exec(initSQL); err != nil {
+	if _, err := raw.Exec(initSQL); err != nil {
+		_ = raw.Close()
 		t.Fatalf("initSQL: %v", err)
 	}
-	if _, err := db.Exec(`DROP INDEX IF EXISTS idx_memories_project_resolved`); err != nil {
+	if _, err := raw.Exec(`PRAGMA user_version = 32; DROP INDEX IF EXISTS idx_memories_project_resolved`); err != nil {
+		_ = raw.Close()
 		t.Fatalf("drop index: %v", err)
 	}
-	tx, err := db.Begin()
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw: %v", err)
+	}
+
+	db, err := OpenDB(dbPath)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("OpenDB: %v", err)
 	}
-	if err := migrateV33(tx); err != nil {
-		_ = tx.Rollback()
-		t.Fatalf("migrateV33: %v", err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { _ = db.Close() })
+
 	var name string
 	if err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_memories_project_resolved'`).Scan(&name); err != nil {
-		t.Fatalf("idx_memories_project_resolved missing after migrateV33: %v", err)
+		t.Fatalf("idx_memories_project_resolved missing after OpenDB: %v", err)
 	}
 	rows, err := db.Query(`EXPLAIN QUERY PLAN SELECT 1 FROM memories WHERE project_id = ? AND resolved_at IS NULL LIMIT 1`, "p")
 	if err != nil {
