@@ -116,8 +116,9 @@ func carryEvidenceTx(ctx context.Context, tx *sql.Tx, toMemoryID string, fromIDs
 		return nil
 	}
 	args = append([]any{toMemoryID}, args...)
-	// Skip a source whose evidence was already carried onto this memory so a
-	// rerun of the same promotion does not duplicate rows.
+	// Skip a source row whose copy is already carried onto this memory so a
+	// rerun of the same promotion does not duplicate rows while a row added to
+	// a still-live source afterwards is still carried.
 	args = append(args, toMemoryID)
 
 	if _, err := tx.ExecContext(ctx, `
@@ -128,6 +129,13 @@ func carryEvidenceTx(ctx context.Context, tx *sql.Tx, toMemoryID string, fromIDs
 		  AND NOT EXISTS (
 			SELECT 1 FROM memory_provenance existing
 			WHERE existing.memory_id = ? AND existing.carried_from = p.memory_id
+			  AND existing.kind IS p.kind
+			  AND existing.agent IS p.agent
+			  AND existing.session_id IS p.session_id
+			  AND existing.source_ref IS p.source_ref
+			  AND existing.confidence IS p.confidence
+			  AND existing.observed_at IS p.observed_at
+			  AND existing.verified_at IS p.verified_at
 		  )
 		ORDER BY p.memory_id, p.rowid`,
 		args...,

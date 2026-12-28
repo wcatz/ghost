@@ -110,3 +110,48 @@ func TestCarryEvidenceTxDoesNotDuplicateOnRerun(t *testing.T) {
 		t.Fatalf("carried rows = %d, want 2 (no duplicates on rerun)", n)
 	}
 }
+
+func TestCarryEvidenceTxCarriesNewSourceEvidenceOnce(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	source, err := s.Create(ctx, testProject, Memory{Category: "fact", Content: "source fact", Source: "mcp", Importance: 0.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := s.Create(ctx, testProject, Memory{Category: "fact", Content: "target fact", Source: "mcp", Importance: 0.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	padEvidence(t, s, source, 2)
+
+	carry := func() {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback() //nolint:errcheck
+		if err := carryEvidenceTx(ctx, tx, target, []string{source}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	carry()
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO memory_provenance (memory_id, kind, agent, observed_at) VALUES (?, 'verified', 'agent-new', datetime('now'))`, source); err != nil {
+		t.Fatal(err)
+	}
+	carry()
+
+	var carried, newRows int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM memory_provenance WHERE memory_id=? AND carried_from=?`, target, source).Scan(&carried); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM memory_provenance WHERE memory_id=? AND carried_from=? AND agent='agent-new'`, target, source).Scan(&newRows); err != nil {
+		t.Fatal(err)
+	}
+	if carried != 3 || newRows != 1 {
+		t.Fatalf("carried rows=%d new rows=%d, want 3 and 1", carried, newRows)
+	}
+}
