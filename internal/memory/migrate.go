@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const schemaVersion = 32
+const schemaVersion = 33
 
 func SchemaVersion() int { return schemaVersion }
 
@@ -69,6 +69,7 @@ var migrations = []func(*sql.Tx) error{
 	migrateV30,
 	migrateV31,
 	migrateV32,
+	migrateV33,
 }
 
 func migrate(db *sql.DB, from int) error {
@@ -1420,6 +1421,16 @@ func migrateV32(tx *sql.Tx) error {
 		if _, err := tx.Exec(s); err != nil {
 			return fmt.Errorf("migrate v32: %w", err)
 		}
+	}
+	return nil
+}
+
+// migrateV33 adds the per-project resolved-row index the capped union existence
+// probe seeks, so a project whose rows are all resolved skips them instead of
+// scanning the project's whole range.
+func migrateV33(tx *sql.Tx) error {
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_memories_project_resolved ON memories(project_id, resolved_at)`); err != nil {
+		return fmt.Errorf("migrate v33: %w", err)
 	}
 	return nil
 }

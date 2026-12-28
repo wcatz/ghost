@@ -32,8 +32,8 @@ import (
 )
 
 // The two sentinels are the text a leak would have to carry: a project memory and
-// a `_global` one, because the session block renders both buckets and the record
-// is written once for the union.
+// a `_global` one, because the session block renders both buckets and records two
+// rows, one per bucket.
 const (
 	recordProjectSentinel = "SENTINEL-PROJECT-TEXT-4c1a"
 	recordGlobalSentinel  = "SENTINEL-GLOBAL-TEXT-9f3b"

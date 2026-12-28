@@ -494,6 +494,11 @@ func Passive(req Request) bool { return req.Query == "" }
 // literal would work until the vocabulary moved.
 const ReasonNoMemories = reasonNoMemories
 
+// ReasonNoCandidates is the empty reason for a passive block that found rows
+// outside the window or census sample but rendered none, exported for the same
+// reason as ReasonNoMemories.
+const ReasonNoCandidates = reasonNoCandidates
+
 // ReasonAllInvalid is the empty reason for a block whose every row was withheld
 // as out of date, exported for the same reason as ReasonNoMemories and beside it
 // so a caller comparing reasons reads them from one place.

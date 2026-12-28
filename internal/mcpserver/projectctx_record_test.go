@@ -186,7 +186,7 @@ func TestProjectContextRecordsExpiredGlobalBucketAsAllInvalid(t *testing.T) {
 	if !ok {
 		t.Fatalf("no record attributed to vproj: %+v", records)
 	}
-	if proj.Outcome != "empty" || proj.Reason != "no_memories" {
+	if proj.Outcome != "empty" || proj.Reason != assemble.ReasonNoMemories {
 		t.Errorf("project outcome/reason = (%q, %q), want (empty, no_memories)", proj.Outcome, proj.Reason)
 	}
 
@@ -194,7 +194,7 @@ func TestProjectContextRecordsExpiredGlobalBucketAsAllInvalid(t *testing.T) {
 	if !ok {
 		t.Fatalf("no record attributed to %s: %+v", memory.GlobalProjectID, records)
 	}
-	if glob.Outcome != "empty" || glob.Reason != "all_invalid" {
+	if glob.Outcome != "empty" || glob.Reason != assemble.ReasonAllInvalid {
 		t.Errorf("global outcome/reason = (%q, %q), want (empty, all_invalid)", glob.Outcome, glob.Reason)
 	}
 }
@@ -229,7 +229,7 @@ func TestProjectContextRecordsExpiredGlobalBucketWhenProjectHasRows(t *testing.T
 	if !ok {
 		t.Fatalf("no record attributed to vproj: %+v", records)
 	}
-	if proj.Outcome != "answerable" || proj.Reason != "not_applicable" {
+	if proj.Outcome != "answerable" || proj.Reason != assemble.ReasonNotApplicable {
 		t.Errorf("project outcome/reason = (%q, %q), want (answerable, not_applicable)", proj.Outcome, proj.Reason)
 	}
 
@@ -237,7 +237,7 @@ func TestProjectContextRecordsExpiredGlobalBucketWhenProjectHasRows(t *testing.T
 	if !ok {
 		t.Fatalf("no record attributed to %s: %+v", memory.GlobalProjectID, records)
 	}
-	if glob.Outcome != "empty" || glob.Reason != "all_invalid" {
+	if glob.Outcome != "empty" || glob.Reason != assemble.ReasonAllInvalid {
 		t.Errorf("global outcome/reason = (%q, %q), want (empty, all_invalid)", glob.Outcome, glob.Reason)
 	}
 }
@@ -289,10 +289,10 @@ func TestProjectContextToolProjectBucketNotNoMemoriesWhenWindowFilledByGlobal(t 
 	if len(records) != 2 {
 		t.Fatalf("recorded %d rows, want 2 (one per bucket). Recorded: %+v", len(records), records)
 	}
-	if proj.Outcome != "empty" || proj.Reason != "no_candidates" {
+	if proj.Outcome != "empty" || proj.Reason != assemble.ReasonNoCandidates {
 		t.Fatalf("project outcome/reason = (%q, %q), want (empty, no_candidates): %+v", proj.Outcome, proj.Reason, proj)
 	}
-	if glob.Outcome != "answerable" || glob.Reason != "not_applicable" {
+	if glob.Outcome != "answerable" || glob.Reason != assemble.ReasonNotApplicable {
 		t.Fatalf("global outcome/reason = (%q, %q), want (answerable, not_applicable): %+v", glob.Outcome, glob.Reason, glob)
 	}
 	kept := 0
@@ -346,10 +346,10 @@ func TestProjectContextToolMixedExpiredAndUnfetchedProjectRows(t *testing.T) {
 	if len(records) != 2 {
 		t.Fatalf("recorded %d rows, want 2 (one per bucket). Recorded: %+v", len(records), records)
 	}
-	if proj.Outcome != "empty" || proj.Reason != "no_candidates" {
+	if proj.Outcome != "empty" || proj.Reason != assemble.ReasonNoCandidates {
 		t.Fatalf("project outcome/reason = (%q, %q), want (empty, no_candidates): %+v", proj.Outcome, proj.Reason, proj)
 	}
-	if glob.Outcome != "answerable" || glob.Reason != "not_applicable" {
+	if glob.Outcome != "answerable" || glob.Reason != assemble.ReasonNotApplicable {
 		t.Fatalf("global outcome/reason = (%q, %q), want (answerable, not_applicable): %+v", glob.Outcome, glob.Reason, glob)
 	}
 	kept := 0
@@ -402,7 +402,7 @@ func TestProjectContextAsOfRecordsTheCallItRendered(t *testing.T) {
 	if got.AsOf != instant {
 		t.Errorf("as_of = %q, want %q — the record names the instant the historical read was answered at", got.AsOf, instant)
 	}
-	if got.Outcome != "answerable" || got.Reason != "not_applicable" {
+	if got.Outcome != "answerable" || got.Reason != assemble.ReasonNotApplicable {
 		t.Errorf("outcome/reason = (%q, %q), want (answerable, not_applicable)", got.Outcome, got.Reason)
 	}
 	if len(got.Verdicts) != 1 || got.Verdicts[0].ID != id || !got.Verdicts[0].Kept {
@@ -466,7 +466,7 @@ func TestProjectContextAsOfRecordsTheGlobalReadForAnUnresolvedProject(t *testing
 	if got.AsOf != instant {
 		t.Errorf("as_of = %q, want %q", got.AsOf, instant)
 	}
-	if got.Outcome != "answerable" || got.Reason != "not_applicable" {
+	if got.Outcome != "answerable" || got.Reason != assemble.ReasonNotApplicable {
 		t.Errorf("outcome/reason = (%q, %q), want (answerable, not_applicable)", got.Outcome, got.Reason)
 	}
 	if len(got.Verdicts) != 1 || got.Verdicts[0].ID != id || !got.Verdicts[0].Kept {
@@ -673,7 +673,7 @@ func TestProjectContextAsOfRecordsEmptyOutcomeReasons(t *testing.T) {
 		if len(records) != 1 {
 			t.Fatalf("recorded %d rows, want exactly 1. Recorded: %+v", len(records), records)
 		}
-		if records[0].Outcome != "empty" || records[0].Reason != "no_memories" {
+		if records[0].Outcome != "empty" || records[0].Reason != assemble.ReasonNoMemories {
 			t.Errorf("outcome/reason = (%q, %q), want (empty, no_memories)", records[0].Outcome, records[0].Reason)
 		}
 	})
@@ -699,7 +699,7 @@ func TestProjectContextAsOfRecordsEmptyOutcomeReasons(t *testing.T) {
 		if len(records) != 1 {
 			t.Fatalf("recorded %d rows, want exactly 1. Recorded: %+v", len(records), records)
 		}
-		if records[0].Outcome != "empty" || records[0].Reason != "all_invalid" {
+		if records[0].Outcome != "empty" || records[0].Reason != assemble.ReasonAllInvalid {
 			t.Errorf("outcome/reason = (%q, %q), want (empty, all_invalid)", records[0].Outcome, records[0].Reason)
 		}
 	})
@@ -767,7 +767,7 @@ func TestProjectContextResourceCappedAllInvalidProjectOnlyStaysAllInvalid(t *tes
 	if !ok {
 		t.Fatalf("no record for vproj: %+v", records)
 	}
-	if project.Outcome != string(assemble.OutcomeEmpty) || project.Reason != "all_invalid" {
+	if project.Outcome != string(assemble.OutcomeEmpty) || project.Reason != assemble.ReasonAllInvalid {
 		t.Fatalf("project outcome/reason = (%q, %q), want (%q, %q)", project.Outcome, project.Reason, assemble.OutcomeEmpty, "all_invalid")
 	}
 }

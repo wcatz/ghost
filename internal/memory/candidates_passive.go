@@ -871,7 +871,7 @@ func (s *Store) PassiveEligibleCount(ctx context.Context, pol SlicePolicy, now t
 // totals for PassiveEligibleCount, while passiveValidityExcluded consumes the
 // per-project breakdown.
 func (s *Store) passiveValidityCensus(ctx context.Context, where string, popArgs []any, now time.Time) (read, invalid int, capped bool, err error) {
-	read, invalid, _, capped, err = s.passiveValidityCensusByProject(ctx, where, popArgs, now)
+	read, invalid, _, capped, err = s.passiveValidityCensusByProject(ctx, where, popArgs, now, true)
 	return read, invalid, capped, err
 }
 
@@ -883,10 +883,17 @@ type passiveBucketCensus struct {
 // row's own project_id. The per-project counts let a union slice (one bucket
 // that includes _global) attribute validity exclusions and empty-window cases
 // to the project that owns the rows.
-func (s *Store) passiveValidityCensusByProject(ctx context.Context, where string, popArgs []any, now time.Time) (read, invalid int, byProject map[string]passiveBucketCensus, capped bool, err error) {
-	stamp := now.UTC().Format(stampLayoutForSQL)
-	inner := "SELECT project_id, CASE WHEN " + validityMatchesSQL() + " THEN 0 ELSE 1 END AS invalid FROM memories WHERE " + where + " LIMIT ?"
-	args := append([]any{stamp, stamp}, popArgs...)
+func (s *Store) passiveValidityCensusByProject(ctx context.Context, where string, popArgs []any, now time.Time, hasValidity bool) (read, invalid int, byProject map[string]passiveBucketCensus, capped bool, err error) {
+	var inner string
+	var args []any
+	if hasValidity {
+		stamp := now.UTC().Format(stampLayoutForSQL)
+		inner = "SELECT project_id, CASE WHEN " + validityMatchesSQL() + " THEN 0 ELSE 1 END AS invalid FROM memories WHERE " + where + " LIMIT ?"
+		args = append([]any{stamp, stamp}, popArgs...)
+	} else {
+		inner = "SELECT project_id, 0 AS invalid FROM memories WHERE " + where + " LIMIT ?"
+		args = append([]any{}, popArgs...)
+	}
 	args = append(args, PassiveEligibleCountCap)
 	query := "SELECT project_id, COUNT(*), COALESCE(SUM(invalid), 0) FROM (" + inner + ") GROUP BY project_id"
 	rows, err := s.queryDB().QueryContext(ctx, query, args...)
@@ -921,11 +928,8 @@ func (s *Store) passiveValidityCensusByProject(ctx context.Context, where string
 // because it runs at session start; capped reports that it stopped there, where
 // a zero count no longer means the bucket holds no excluded row.
 func (s *Store) passiveValidityExcluded(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns) (map[string]passiveBucketCensus, bool, error) {
-	if !cols.HasValidity {
-		return nil, false, nil
-	}
 	where, popArgs := passivePopulationSQL(pol, req, cols)
-	_, _, byProject, capped, err := s.passiveValidityCensusByProject(ctx, where, popArgs, req.Now)
+	_, _, byProject, capped, err := s.passiveValidityCensusByProject(ctx, where, popArgs, req.Now, cols.HasValidity)
 	if err != nil {
 		return nil, false, fmt.Errorf("candidates: passive validity exclusion count for bucket %q: %w", pol.Bucket, err)
 	}
