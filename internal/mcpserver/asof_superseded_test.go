@@ -171,3 +171,59 @@ func TestProjectContextAsOfCapOmitsCutSuperseder(t *testing.T) {
 		t.Fatalf("capped answer does not report the cut row:\n%s", out)
 	}
 }
+
+func countMemoryLines(out string) int {
+	n := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "- [") && strings.Contains(line, "] `") {
+			n++
+		}
+	}
+	return n
+}
+
+func TestProjectContextAsOfCapDoesNotOvercutForOffPageSuperseder(t *testing.T) {
+	srv, session := newCapSession(t)
+	srv.searchMaxBytes = 5000
+	ctx := context.Background()
+	projectIDs := make([]string, 0, 30)
+	for i := 0; i < 30; i++ {
+		id := saveMemoryID(t, session, "test-project", fmt.Sprintf("project fact %02d %s", i, strings.Repeat("p", 160)), 0.9)
+		projectIDs = append(projectIDs, id)
+	}
+	globalID := saveMemoryID(t, session, "_global", fmt.Sprintf("global superseder %s", strings.Repeat("g", 160)), 0.5)
+
+	asOf := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	noLinks := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "test-project",
+		"as_of":      asOf,
+		"limit":      100,
+	}))
+	noLinksCount := countMemoryLines(noLinks)
+	if noLinksCount == 0 || noLinksCount >= 31 {
+		t.Fatalf("fixture did not force a cap cut without links (rows=%d):\n%s", noLinksCount, noLinks)
+	}
+
+	lc, ok := srv.store.(supersedesLinker)
+	if !ok {
+		t.Fatalf("store does not support CreateLink")
+	}
+	for _, id := range projectIDs {
+		if err := lc.CreateLink(ctx, globalID, id, "supersedes", 1, "manual"); err != nil {
+			t.Fatalf("CreateLink(%s supersedes %s): %v", globalID, id, err)
+		}
+	}
+
+	withLinks := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "test-project",
+		"as_of":      asOf,
+		"limit":      100,
+	}))
+	withLinksCount := countMemoryLines(withLinks)
+	if withLinksCount != noLinksCount {
+		t.Fatalf("off-page superseder changed capped row count: noLinks=%d withLinks=%d\nnoLinks:\n%s\nwithLinks:\n%s", noLinksCount, withLinksCount, noLinks, withLinks)
+	}
+	if strings.Contains(withLinks, "superseded_by=`"+globalID+"`") || strings.Contains(withLinks, "[superseded by a newer note]") {
+		t.Fatalf("cut superseder was named in capped answer:\n%s", withLinks)
+	}
+}

@@ -1752,17 +1752,68 @@ func (s *Server) registerTools() {
 				own, globals := splitAsOfRowsByProject(live)
 				rendered = append(append(rendered, own...), globals...)
 			}
+			budget := s.searchResponseCap()
+			cappedAsOf := func(kept []memory.AsOfRow, alreadyCut int) (int, string) {
+				parts := buildParts(kept)
+				for i := 0; i < alreadyCut; i++ {
+					parts = append(parts, responsePart{text: "", cuttable: true})
+				}
+				_, cut, _, notice := capResponsePartsWithNotice(parts, budget, projectContextCutAdvice)
+				return cut, notice
+			}
+
 			parts := buildParts(rendered)
-			text, cut, _, notice := capResponsePartsWithNotice(parts, s.searchResponseCap(), projectContextCutAdvice)
+			text, cut, _, _ := capResponsePartsWithNotice(parts, budget, projectContextCutAdvice)
 			if cut > 0 {
+				// The first pass measures markers for rows that may be cut; shrink the
+				// cut to the smallest count that fits once off-page markers are gone.
+				for cut > 1 {
+					kept := rendered[:len(rendered)-(cut-1)]
+					tryCut, _ := cappedAsOf(kept, cut-1)
+					if tryCut > cut-1 {
+						break
+					}
+					cut--
+				}
+				kept := rendered[:len(rendered)-cut]
+				_, notice2 := cappedAsOf(kept, cut)
+				if notice2 == "" {
+					pinned := false
+					for _, r := range kept {
+						if r.Pinned {
+							pinned = true
+							break
+						}
+					}
+					notice2 = responseCapNoticeFor(cut, budget, projectContextCutAdvice, pinned)
+				}
 				cutRows := rendered[len(rendered)-cut:]
-				rendered = rendered[:len(rendered)-cut]
+				rendered = kept
 				for _, r := range cutRows {
 					decisions = append(decisions, assemble.Decision{
 						ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
 					})
 				}
-				text = joinResponseParts(buildParts(rendered)) + notice
+				text = joinResponseParts(buildParts(rendered)) + notice2
+				if budget > 0 && len(text) > budget {
+					parts = buildParts(rendered)
+					text, cut2, _, notice2 := capResponsePartsWithNotice(parts, budget, projectContextCutAdvice)
+					for cut2 > 0 {
+						cutRows = rendered[len(rendered)-cut2:]
+						rendered = rendered[:len(rendered)-cut2]
+						for _, r := range cutRows {
+							decisions = append(decisions, assemble.Decision{
+								ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
+							})
+						}
+						text = joinResponseParts(buildParts(rendered)) + notice2
+						if budget <= 0 || len(text) <= budget {
+							break
+						}
+						parts = buildParts(rendered)
+						text, cut2, _, notice2 = capResponsePartsWithNotice(parts, budget, projectContextCutAdvice)
+					}
+				}
 			}
 			recordID := args.ProjectID
 			if unknownProject {
