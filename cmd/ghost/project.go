@@ -310,11 +310,17 @@ func printBinding(out io.Writer, binding memory.ProjectBinding) error {
 	return nil
 }
 
+// projectLabel renders a stored project as "name (id)", or the id alone. Both
+// fields consult the token guard first, as reflectProjectHeader does: a stored
+// name or id that is token-shaped prints as the guard placeholder, never raw
+// (#2380). assemble.Label and assemble.Token only escape line-breaking
+// characters.
 func projectLabel(name, id string) string {
+	renderedID := memory.GuardedToken("project", id)
 	if name == "" || name == id {
-		return assemble.Token(id)
+		return renderedID
 	}
-	return fmt.Sprintf("%s (%s)", assemble.Label(name), assemble.Token(id))
+	return fmt.Sprintf("%s (%s)", lifecycleProjectLabel(name), renderedID)
 }
 
 func openDiagnosticStore() *memory.Store {
@@ -341,8 +347,14 @@ func writeUnboundProjectNotice(ctx context.Context, out io.Writer, store *memory
 		return err
 	}
 	for _, p := range unbound {
+		// A token-shaped id is withheld in the suggested command as well as in
+		// the label: printing it there would hand the token back in full.
+		bindID := assemble.Token(p.ID)
+		if _, withheld := memory.TokenGuardPlaceholder("project", p.ID); withheld {
+			bindID = "<project-id>"
+		}
 		if _, err := fmt.Fprintf(out, "  %s — run: ghost project bind %s /path/to/checkout\n",
-			projectLabel(p.Name, p.ID), assemble.Token(p.ID)); err != nil {
+			projectLabel(p.Name, p.ID), bindID); err != nil {
 			return err
 		}
 	}
