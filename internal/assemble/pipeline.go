@@ -1450,11 +1450,30 @@ func (p *pipeline) markConflicts() {
 	}
 }
 
-func (p *pipeline) markSuperseded() {
-	present := make(map[string]bool, len(p.items))
-	for _, it := range p.items {
+// KeepSupersedersOnPage drops from each item the superseders that are not
+// themselves rendered on the page. It is the one place the rule is decided:
+// query and passive reads and both historical as_of renders use it, so a
+// superseder that was cut, withheld or left off the page is never named.
+func KeepSupersedersOnPage(items []Item) {
+	present := make(map[string]bool, len(items))
+	for _, it := range items {
 		present[it.ID] = true
 	}
+	for i := range items {
+		if len(items[i].SupersededBy) == 0 {
+			continue
+		}
+		kept := items[i].SupersededBy[:0]
+		for _, id := range items[i].SupersededBy {
+			if present[id] {
+				kept = append(kept, id)
+			}
+		}
+		items[i].SupersededBy = kept
+	}
+}
+
+func (p *pipeline) markSuperseded() {
 	named := make(map[string][]string)
 	for _, c := range p.set.Rows {
 		if len(c.SupersededBy) > 0 {
@@ -1462,13 +1481,13 @@ func (p *pipeline) markSuperseded() {
 		}
 	}
 	for i := range p.items {
-		p.items[i].SupersededBy = nil
-		for _, id := range named[p.items[i].ID] {
-			if present[id] {
-				p.items[i].SupersededBy = append(p.items[i].SupersededBy, id)
-			}
+		if len(named[p.items[i].ID]) > 0 {
+			p.items[i].SupersededBy = append([]string(nil), named[p.items[i].ID]...)
+		} else {
+			p.items[i].SupersededBy = nil
 		}
 	}
+	KeepSupersedersOnPage(p.items)
 }
 
 func (p *pipeline) arrangeReplacements() {

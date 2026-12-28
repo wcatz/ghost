@@ -2,9 +2,12 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func containsLineFor(out, id, want string) bool {
@@ -16,47 +19,59 @@ func containsLineFor(out, id, want string) bool {
 	return false
 }
 
-func TestProjectContextAsOfKeepsSupersededMarker(t *testing.T) {
-	srv, session := newCapSession(t)
-	ctx := context.Background()
-
-	save := func(projectID, content string) string {
-		t.Helper()
-		args := map[string]any{"content": content, "category": "fact"}
-		tool := "ghost_memory_save"
-		if projectID == "_global" {
-			tool = "ghost_save_global"
-		} else {
-			args["project_id"] = projectID
+func lineForID(out, id string) string {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "] `"+id+"` (") {
+			return line
 		}
-		res := callTool(t, session, tool, args)
-		if res.IsError {
-			t.Fatalf("save: %s", resultText(res))
-		}
-		id, ok := extractID(resultText(res))
-		if !ok {
-			t.Fatalf("no id in %q", resultText(res))
-		}
-		return id
 	}
+	return ""
+}
 
-	oldProj := save("test-project", "old project fact")
-	newProj := save("test-project", "new project fact")
-	oldGlobal := save("_global", "old global fact")
-	newGlobal := save("_global", "new global fact")
+type supersedesLinker interface {
+	CreateLink(ctx context.Context, sourceID, targetID, relation string, strength float32, source string) error
+}
 
-	type linkCreator interface {
-		CreateLink(ctx context.Context, sourceID, targetID, relation string, strength float32, source string) error
+func saveMemoryID(t *testing.T, session *mcp.ClientSession, projectID, content string, importance float64) string {
+	t.Helper()
+	args := map[string]any{"content": content, "category": "fact", "importance": importance}
+	tool := "ghost_memory_save"
+	if projectID == "_global" {
+		tool = "ghost_save_global"
+	} else {
+		args["project_id"] = projectID
 	}
-	lc, ok := srv.store.(linkCreator)
+	res := callTool(t, session, tool, args)
+	if res.IsError {
+		t.Fatalf("save: %s", resultText(res))
+	}
+	id, ok := extractID(resultText(res))
+	if !ok {
+		t.Fatalf("no id in %q", resultText(res))
+	}
+	return id
+}
+
+func linkSupersedes(t *testing.T, srv *Server, newer, older string) {
+	t.Helper()
+	lc, ok := srv.store.(supersedesLinker)
 	if !ok {
 		t.Fatalf("store does not support CreateLink")
 	}
-	for _, pair := range [][2]string{{newProj, oldProj}, {newGlobal, oldGlobal}} {
-		if err := lc.CreateLink(ctx, pair[0], pair[1], "supersedes", 1, "manual"); err != nil {
-			t.Fatalf("CreateLink(%s supersedes %s): %v", pair[0], pair[1], err)
-		}
+	if err := lc.CreateLink(context.Background(), newer, older, "supersedes", 1, "manual"); err != nil {
+		t.Fatalf("CreateLink(%s supersedes %s): %v", newer, older, err)
 	}
+}
+
+func TestProjectContextAsOfKeepsSupersededMarker(t *testing.T) {
+	srv, session := newCapSession(t)
+
+	oldProj := saveMemoryID(t, session, "test-project", "old project fact", 0.8)
+	newProj := saveMemoryID(t, session, "test-project", "new project fact", 0.7)
+	oldGlobal := saveMemoryID(t, session, "_global", "old global fact", 0.8)
+	newGlobal := saveMemoryID(t, session, "_global", "new global fact", 0.7)
+	linkSupersedes(t, srv, newProj, oldProj)
+	linkSupersedes(t, srv, newGlobal, oldGlobal)
 
 	asOf := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
@@ -81,5 +96,78 @@ func TestProjectContextAsOfKeepsSupersededMarker(t *testing.T) {
 	}
 	if containsLineFor(out, newGlobal, "superseded_by=") || containsLineFor(out, newGlobal, "[superseded by a newer note]") {
 		t.Fatalf("new global row should not be marked superseded:\n%s", out)
+	}
+}
+
+func TestProjectContextAsOfOmitsSupersederOutsideLimit(t *testing.T) {
+	srv, session := newCapSession(t)
+	oldID := saveMemoryID(t, session, "test-project", "old project fact kept by the limit", 0.9)
+	newID := saveMemoryID(t, session, "test-project", "new project fact outside the limit", 0.1)
+	linkSupersedes(t, srv, newID, oldID)
+
+	asOf := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "test-project",
+		"as_of":      asOf,
+		"limit":      1,
+	}))
+	oldLine := lineForID(out, oldID)
+	if oldLine == "" {
+		t.Fatalf("old row missing from limited answer:\n%s", out)
+	}
+	if line := lineForID(out, newID); line != "" {
+		t.Fatalf("the superseder was rendered despite limit=1:\n%s", out)
+	}
+	if strings.Contains(oldLine, "superseded_by=") || strings.Contains(oldLine, "[superseded by a newer note]") {
+		t.Errorf("old row names superseder outside limit: %q", oldLine)
+	}
+}
+
+func TestProjectContextAsOfTruncatedAnswerKeepsCutNotice(t *testing.T) {
+	srv, session := newCapSession(t)
+	srv.searchMaxBytes = 2500
+	for i := 0; i < 8; i++ {
+		saveMemoryID(t, session, "test-project", fmt.Sprintf("large fact text %d ", i)+strings.Repeat("x", 900), 0.7)
+	}
+	asOf := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "test-project",
+		"as_of":      asOf,
+	}))
+	if !strings.Contains(out, "7 rows were cut") {
+		t.Fatalf("truncated as_of answer does not report the cut rows:\n%s", out)
+	}
+	if !strings.Contains(out, "2500-byte response budget") {
+		t.Fatalf("truncated as_of answer does not name the budget:\n%s", out)
+	}
+	if len(out) > 2500 {
+		t.Errorf("truncated as_of answer is %d bytes, over the 2500-byte budget", len(out))
+	}
+}
+
+func TestProjectContextAsOfCapOmitsCutSuperseder(t *testing.T) {
+	srv, session := newCapSession(t)
+	oldID := saveMemoryID(t, session, "test-project", "old project fact "+strings.Repeat("a", 900), 0.9)
+	newID := saveMemoryID(t, session, "test-project", "new project fact "+strings.Repeat("b", 900), 0.1)
+	linkSupersedes(t, srv, newID, oldID)
+	srv.searchMaxBytes = 2500
+
+	asOf := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "test-project",
+		"as_of":      asOf,
+	}))
+	oldLine := lineForID(out, oldID)
+	if oldLine == "" {
+		t.Fatalf("old row missing from capped answer:\n%s", out)
+	}
+	if lineForID(out, newID) != "" {
+		t.Fatalf("superseder was not cut by the response cap:\n%s", out)
+	}
+	if strings.Contains(oldLine, "superseded_by=") || strings.Contains(oldLine, "[superseded by a newer note]") {
+		t.Errorf("old row names superseder cut by the response cap: %q", oldLine)
+	}
+	if !strings.Contains(out, "1 row was cut") {
+		t.Fatalf("capped answer does not report the cut row:\n%s", out)
 	}
 }

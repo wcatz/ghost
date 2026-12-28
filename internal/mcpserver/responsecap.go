@@ -37,6 +37,15 @@ func capResponseParts(parts []responsePart, budget int, advice string) (string, 
 }
 
 func capResponsePartsTracked(parts []responsePart, budget int, advice string) (string, int, []bool) {
+	text, cut, cutSet, _ := capResponsePartsWithNotice(parts, budget, advice)
+	return text, cut, cutSet
+}
+
+// capResponsePartsWithNotice is capResponsePartsTracked that also returns the
+// cut notice it appended, so a caller that re-renders the kept rows shorter
+// (dropping markers that pointed at cut rows) can keep the original notice
+// naming the number of rows cut.
+func capResponsePartsWithNotice(parts []responsePart, budget int, advice string) (string, int, []bool, string) {
 	total := 0
 	framing := 0
 	var unpinned, pinned []int
@@ -52,10 +61,10 @@ func capResponsePartsTracked(parts []responsePart, budget int, advice string) (s
 		}
 	}
 	if budget <= 0 || total <= budget {
-		return joinResponseParts(parts), 0, nil
+		return joinResponseParts(parts), 0, nil, ""
 	}
 	if framing >= budget {
-		return joinResponseParts(parts), 0, nil
+		return joinResponseParts(parts), 0, nil, ""
 	}
 	order := make([]int, 0, len(parts))
 	for i := len(unpinned) - 1; i >= 0; i-- {
@@ -65,7 +74,7 @@ func capResponsePartsTracked(parts []responsePart, budget int, advice string) (s
 		order = append(order, pinned[i])
 	}
 	if len(order) == 0 {
-		return joinResponseParts(parts), 0, nil
+		return joinResponseParts(parts), 0, nil, ""
 	}
 	cutSet := make([]bool, len(parts))
 	pinnedCut := 0
@@ -102,7 +111,7 @@ func capResponsePartsTracked(parts []responsePart, budget int, advice string) (s
 		notice := cutNotice(cut)
 		kept := trimmedParts(parts, cutSet)
 		if textsLen(kept)+len(notice) <= budget {
-			return strings.Join(kept, "") + notice, cut, cutSet
+			return strings.Join(kept, "") + notice, cut, cutSet, notice
 		}
 	}
 	cut := len(order) - 1
@@ -111,11 +120,11 @@ func capResponsePartsTracked(parts []responsePart, budget int, advice string) (s
 		mark(at)
 		n := cut + 1
 		notice := cutNotice(n)
-		return strings.Join(trimmedParts(parts, cutSet), "") + notice, n, cutSet
+		return strings.Join(trimmedParts(parts, cutSet), "") + notice, n, cutSet, notice
 	}
 	rowAlone := len(parts[at].text) > budget
 	notice := responseCapNoticeFirstKept(cut, budget, len(pinned) > 0, rowAlone) + responseCapPinnedNotice(pinnedCut, budget) + cutNotes
-	return strings.Join(trimmedParts(parts, cutSet), "") + notice, cut, cutSet
+	return strings.Join(trimmedParts(parts, cutSet), "") + notice, cut, cutSet, notice
 }
 
 // cutResponseItemIDs returns the memory rows removed by a render-level cap.

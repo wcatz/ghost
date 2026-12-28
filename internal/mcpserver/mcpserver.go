@@ -1753,7 +1753,7 @@ func (s *Server) registerTools() {
 				rendered = append(append(rendered, own...), globals...)
 			}
 			parts := buildParts(rendered)
-			text, cut := capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
+			text, cut, _, notice := capResponsePartsWithNotice(parts, s.searchResponseCap(), projectContextCutAdvice)
 			if cut > 0 {
 				cutRows := rendered[len(rendered)-cut:]
 				rendered = rendered[:len(rendered)-cut]
@@ -1762,7 +1762,7 @@ func (s *Server) registerTools() {
 						ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
 					})
 				}
-				text, _ = capResponseParts(buildParts(rendered), s.searchResponseCap(), projectContextCutAdvice)
+				text = joinResponseParts(buildParts(rendered)) + notice
 			}
 			recordID := args.ProjectID
 			if unknownProject {
@@ -3730,14 +3730,19 @@ func searchAllLines(memories []memory.Memory) []string {
 }
 
 func asOfSupersededBy(rows []memory.AsOfRow) map[string]string {
-	present := make(map[string]bool, len(rows))
+	items := make([]assemble.Item, 0, len(rows))
 	for _, r := range rows {
-		present[r.ID] = true
+		it := assemble.Item{ID: r.ID}
+		if r.SupersededBy != "" {
+			it.SupersededBy = []string{r.SupersededBy}
+		}
+		items = append(items, it)
 	}
+	assemble.KeepSupersedersOnPage(items)
 	out := make(map[string]string, len(rows))
-	for _, r := range rows {
-		if r.SupersededBy != "" && present[r.SupersededBy] {
-			out[r.ID] = r.SupersededBy
+	for i, it := range items {
+		if len(it.SupersededBy) > 0 {
+			out[rows[i].ID] = it.SupersededBy[0]
 		}
 	}
 	if len(out) == 0 {
@@ -3767,9 +3772,12 @@ func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bo
 		if m.ResolvedAt != nil {
 			resolved = " [resolved]"
 		}
+		var superseders []string
 		if sb := supersededBy[m.ID]; sb != "" {
-			resolved += " " + assemble.SupersededMarker
+			superseders = []string{sb}
 		}
+		supersededMarker, supersededLabel := assemble.SupersededFields(superseders)
+		resolved += supersededMarker
 		var verdict string
 		if asOf == nil {
 			verdict = assemble.ValidityStateOf(m.ValidFrom, m.ValidUntil, m.VerifiedAt, now)
@@ -3785,15 +3793,11 @@ func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bo
 		if withProject {
 			project = assemble.ProjectLabel(m.ProjectID)
 		}
-		superseded := ""
-		if sb := supersededBy[m.ID]; sb != "" {
-			superseded = assemble.SupersededByLabel([]string{sb})
-		}
 		lines = append(lines, fmt.Sprintf("- [%s] `%s` (%.1f%s%s%s%s%s%s%s%s%s%s%s) %s\n", assemble.Token(m.Category), assemble.Token(m.ID), m.Importance, project, pin, tags, resolved,
 			assemble.ScopeLabel(m.Scope),
 			validity,
 			assemble.ConfidenceLabel(m.Confidence), assemble.AgentLabel(m.Agent), assemble.SourceRefLabel(m.SourceRef),
-			sourceLabelForMemory(m), superseded, assemble.Data(m.Content)))
+			sourceLabelForMemory(m), supersededLabel, assemble.Data(m.Content)))
 	}
 	return lines
 }

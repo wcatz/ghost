@@ -80,9 +80,8 @@ func (i Item) Line() string {
 	if i.ResolvedAt != nil {
 		resolved = " [resolved]"
 	}
-	if len(i.SupersededBy) > 0 {
-		resolved += " " + SupersededMarker
-	}
+	supersededMarker, supersededLabel := SupersededFields(i.SupersededBy)
+	resolved += supersededMarker
 	if len(i.MaybeReplacedBy) > 0 {
 		resolved += " " + MaybeReplacedMarker
 	}
@@ -95,7 +94,7 @@ func (i Item) Line() string {
 		strconv.FormatFloat(i.Importance, 'f', 1, 64) + pin + tags + resolved + ScopeLabel(i.Scope) +
 		validityLabel(i.ValidityState, i.ValidFrom, i.ValidUntil, i.VerifiedAt) +
 		ConfidenceLabel(i.Confidence) + AgentLabel(i.Agent) + SourceRefLabel(i.SourceRef) + origin + conflicts + ContradictedByLabel(i.ContradictedBy) +
-		SupersededByLabel(i.SupersededBy) + MaybeReplacedByLabel(i.MaybeReplacedBy) +
+		supersededLabel + MaybeReplacedByLabel(i.MaybeReplacedBy) +
 		") " + Data(i.Content)
 }
 
@@ -140,6 +139,17 @@ func boundedIDLabel(name string, ids []string) string {
 // with the same bound as ConflictsLabel, or "" when none is in this answer.
 func MaybeReplacedByLabel(ids []string) string {
 	return boundedIDLabel(" maybe_replaced_by=", ids)
+}
+
+// SupersededFields returns the prefix marker and the superseded_by label for a
+// row's superseders: both empty when there are none. One place decides how the
+// marker and the id list are placed, so Item.Line and the listing renderer
+// cannot drift.
+func SupersededFields(ids []string) (marker, label string) {
+	if len(ids) == 0 {
+		return "", ""
+	}
+	return " " + SupersededMarker, SupersededByLabel(ids)
 }
 
 // SupersededByLabel renders the rows that replaced a memory, as they are
