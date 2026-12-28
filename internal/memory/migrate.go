@@ -1426,10 +1426,11 @@ func migrateV32(tx *sql.Tx) error {
 }
 
 // migrateV33 adds the per-project resolved-row index the capped union existence
-// probe seeks, so a project whose rows are all resolved skips them instead of
-// scanning the project's whole range.
+// lookup seeks. The leading project and resolved_at columns skip resolved rows,
+// and the trailing pinned and category columns let the category-presence read
+// seek the same index instead of scanning the project's resolved-free rows.
 func migrateV33(tx *sql.Tx) error {
-	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_memories_project_resolved ON memories(project_id, resolved_at)`); err != nil {
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_memories_project_resolved ON memories(project_id, resolved_at, pinned, category)`); err != nil {
 		return fmt.Errorf("migrate v33: %w", err)
 	}
 	return nil

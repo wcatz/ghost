@@ -999,7 +999,7 @@ func ensurePostMigrationIndexes(db *sql.DB) error {
 		`},
 		{"project resolved index", `
 			CREATE INDEX IF NOT EXISTS idx_memories_project_resolved
-			ON memories(project_id, resolved_at)
+			ON memories(project_id, resolved_at, pinned, category)
 		`},
 		{"vector epoch", vectorEpochSQL},
 		{"full-text content view", memoriesFTSSourceSQL},
