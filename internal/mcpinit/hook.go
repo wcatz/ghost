@@ -786,7 +786,7 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 		KeepPinned:             true,
 		FramingCeiling:         SessionHostLimit,
 		ReserveByProject:       sessionGlobalReserve(),
-		ReservePinnedByProject: sessionGlobalPinnedReserve(),
+		ReservePinnedByProject: sessionPinnedReserve(""),
 	}, func(rows []assemble.Item) int { return len(render(rows, tally)) }, allCutFraming, cut, nil, false)
 	return render(items, tally)
 }
@@ -945,7 +945,8 @@ func loadSessionContextFrom(dbPath, cwd string, cfg *config.Config, clock func()
 
 	if projectID == "" {
 		record, closeRecord := sessionRecordSink(dbPath)
-		_, globals, tally = loadSessionPassive(context.Background(), store, cfg, "", clock(), record, sessionID, sessionFrame{covered: covered, budgetReserve: handoffReserve(handoff)})
+		frame := sessionFrame{covered: covered, budgetReserve: handoffReserve(handoff)}
+		_, globals, tally = loadSessionPassive(context.Background(), store, cfg, "", clock(), record, sessionID, &frame)
 		closeRecord()
 		return
 	}
@@ -1005,11 +1006,11 @@ func loadSessionContextFrom(dbPath, cwd string, cfg *config.Config, clock func()
 		budgetReserve: handoffReserve(handoff),
 	}
 	fitFraming(projectID, &frame)
-	learned, tasks, decisions = frame.learned, frame.tasks, frame.decisions
 
 	record, closeRecord := sessionRecordSink(dbPath)
-	memories, globals, tally = loadSessionPassive(context.Background(), store, cfg, projectID, now, record, sessionID, frame)
+	memories, globals, tally = loadSessionPassive(context.Background(), store, cfg, projectID, now, record, sessionID, &frame)
 	closeRecord()
+	learned, tasks, decisions = frame.learned, frame.tasks, frame.decisions
 
 	return
 }

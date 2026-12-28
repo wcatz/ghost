@@ -83,6 +83,8 @@ type Budget struct {
 	MaxNotesBytes          int // total notes maximum; 0 = use the documented default
 	Slices                 []Slice
 	Measure                func(items []Item, trace *Trace) int
+	GiveWay                func() bool
+	SaveFrame              func() func()
 	FramingCeiling         int
 	KeepPinned             bool
 	ReserveByProject       map[string]int

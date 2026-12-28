@@ -25,12 +25,6 @@ const responseFitStage = "response_fit"
 // few hundred bytes of the host limit with rows still in it.
 const bandNameBytes = 3424
 
-// bandFramingMargin is how close to the host limit the band fixture's framing has
-// to sit: the count line a cut adds, and the heading it earns, are longer than
-// this, so a framing this close crosses the limit the moment a single row is cut
-// — which is the whole of the band the fit pass has to decide about.
-const bandFramingMargin = 300
-
 // seedFitBandStore builds the fixture for the band edge: a store whose
 // session-start block has a FRAMING — everything but the memory rows — within a
 // few hundred bytes of the host's 10,000-character limit, with rows in it that
@@ -134,9 +128,38 @@ func bandFramings(t *testing.T, dbPath, projectPath string) (block string, noCut
 	return block, noCut, allCut
 }
 
+// bandFramingMargin is how close to the host limit the band fixture's framing has
+// to sit: the count line a cut adds, and the heading it earns, are longer than
+// this, so a framing this close crosses the limit the moment a single row is cut
+// — which is the whole of the band the fit pass has to decide about.
+const bandFramingMargin = 300
+
+func seedFitBandStoreNoShrinkableFraming(t *testing.T) (string, string) {
+	t.Helper()
+	// Same shape as the band fixture but with no learned/tasks/decisions, so the
+	// give-way path cannot shrink framing. The longer name compensates so the
+	// all-cut framing still lands in the #987 band.
+	dbPath, projectPath := seedFitBandStoreWith(t, 4520, false)
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	defer db.Close() //nolint:errcheck
+	for _, q := range []string{
+		`DELETE FROM ghost_state WHERE project_id = 'pband'`,
+		`DELETE FROM tasks WHERE project_id = 'pband'`,
+		`DELETE FROM decisions WHERE project_id = 'pband'`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+	return dbPath, projectPath
+}
+
 // TestSessionStartFitPassDecidesTheCeilingOnce is the band edge of issue #987.
 func TestSessionStartFitPassDecidesTheCeilingOnce(t *testing.T) {
-	dbPath, projectPath := seedFitBandStore(t)
+	dbPath, projectPath := seedFitBandStoreNoShrinkableFraming(t)
 	block, noCut, allCut := bandFramings(t, dbPath, projectPath)
 	t.Logf("framing %d bytes uncut, %d with every row cut, block %d bytes", noCut, allCut, len(block))
 
@@ -144,7 +167,8 @@ func TestSessionStartFitPassDecidesTheCeilingOnce(t *testing.T) {
 	// The uncut framing has to be UNDER the limit (or the pass would never have
 	// started cutting, and the bug could not reproduce) and within a few hundred
 	// bytes of it, and the all-cut framing has to be OVER it (or cutting could
-	// have helped and the rows should have gone).
+	// have helped and the rows should have gone). No shrinkable framing exists,
+	// so give-way cannot change the ceiling decision.
 	if noCut < SessionHostLimit-bandFramingMargin || noCut >= SessionHostLimit {
 		t.Fatalf("fixture framing is %d bytes uncut, want within %d of the %d host limit: the band is the case under test",
 			noCut, bandFramingMargin, SessionHostLimit)

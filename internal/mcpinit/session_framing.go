@@ -93,3 +93,24 @@ func fitFraming(projectID string, frame *sessionFrame) {
 		frame.cut.omitted = append(frame.cut.omitted, "Open Tasks")
 	}
 }
+
+// shrinkSessionFraming drops one framing section so pinned memory rows can fit.
+// It is used during response-fit give-way before cutting a reserved pinned row.
+func shrinkSessionFraming(frame *sessionFrame) bool {
+	switch {
+	case frame.learned != "":
+		frame.learned = ""
+		frame.cut.omitted = append(frame.cut.omitted, "Summary")
+		return true
+	case len(frame.decisions) > 0:
+		frame.decisions = nil
+		frame.cut.omitted = append(frame.cut.omitted, "Recent Decisions")
+		return true
+	case len(frame.tasks) > 0:
+		frame.tasks = nil
+		frame.cut.omitted = append(frame.cut.omitted, "Open Tasks")
+		return true
+	default:
+		return false
+	}
+}
