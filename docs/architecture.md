@@ -1279,10 +1279,14 @@ anywhere in the read, and no inference: it is a selection.
   version is after T is dropped (it did not exist yet). `resolved_at` comes from
   the version row, so a `resolve` / `unresolve` pair is read as a sequence rather
   than as a single current value. The supersede **claim** is read separately,
-  from the newest `supersede`/`unsupersede` row at or before T, because a
-  supersede records a claim about a memory rather than a change to it: the
-  target's own state columns are identical whether the claim is live or
-  withdrawn.
+  because a supersede records a claim about a memory rather than a change to
+  it: the target's own state columns are identical whether the claim is live or
+  withdrawn. History records one event per edge, with `related_id` naming the
+  source, so the claim is decided per `(memory_id, related_id)` edge from that
+  edge's newest `supersede`/`unsupersede` row at or before T; a target is
+  superseded when any edge's newest event is `supersede`, and the newest live
+  edge names `superseded_by`. Withdrawing one of two live superseders therefore
+  leaves the other edge live instead of clearing the marker.
 - **The gap, reported.** A live in-scope memory with no recorded version at or
   before T is **unknown**, not guessed. `migrateV17` backfills nothing, so every
   memory written before the table existed reads this way until something writes
