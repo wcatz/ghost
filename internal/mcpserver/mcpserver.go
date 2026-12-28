@@ -1778,14 +1778,7 @@ func (s *Server) registerTools() {
 				kept := rendered[:len(rendered)-cut]
 				_, notice2 := cappedAsOf(kept, cut)
 				if notice2 == "" {
-					pinned := false
-					for _, r := range kept {
-						if r.Pinned {
-							pinned = true
-							break
-						}
-					}
-					notice2 = responseCapNoticeFor(cut, budget, projectContextCutAdvice, pinned)
+					notice2 = responseCapNoticeFor(cut, budget, projectContextCutAdvice, false)
 				}
 				cutRows := rendered[len(rendered)-cut:]
 				rendered = kept
@@ -1796,7 +1789,7 @@ func (s *Server) registerTools() {
 					})
 				}
 				text = joinResponseParts(buildParts(rendered)) + notice2
-				for budget > 0 && len(text) > budget && len(rendered) > 0 {
+				for budget > 0 && len(text) > budget && len(rendered) > 1 {
 					more := rendered[len(rendered)-1]
 					rendered = rendered[:len(rendered)-1]
 					totalCut++
@@ -1805,14 +1798,7 @@ func (s *Server) registerTools() {
 					})
 					_, notice2 = cappedAsOf(rendered, totalCut)
 					if notice2 == "" {
-						pinned := false
-						for _, r := range rendered {
-							if r.Pinned {
-								pinned = true
-								break
-							}
-						}
-						notice2 = responseCapNoticeFor(totalCut, budget, projectContextCutAdvice, pinned)
+						notice2 = responseCapNoticeFor(totalCut, budget, projectContextCutAdvice, false)
 					}
 					text = joinResponseParts(buildParts(rendered)) + notice2
 				}

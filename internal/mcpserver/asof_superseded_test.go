@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wcatz/ghost/internal/memory"
 )
 
 func containsLineFor(out, id, want string) bool {
@@ -244,14 +245,73 @@ func TestProjectContextAsOfCapReportsCumulativeCutCount(t *testing.T) {
 	if rows == 0 || rows >= 5 {
 		t.Fatalf("fixture did not force a cap cut (rows=%d len=%d):\n%s", rows, len(out), out)
 	}
-	if len(out) > 1900 {
-		t.Fatalf("answer over budget: len=%d", len(out))
-	}
 	want := fmt.Sprintf("%d rows were cut", 5-rows)
 	if 5-rows == 1 {
 		want = "1 row was cut"
 	}
 	if !strings.Contains(out, want) {
 		t.Fatalf("answer does not report cumulative cut count %q:\n%s", want, out)
+	}
+	if len(out) > 1900 {
+		t.Fatalf("answer over budget: len=%d", len(out))
+	}
+	st, ok := srv.store.(*memory.Store)
+	if !ok {
+		t.Fatalf("store is not *memory.Store")
+	}
+	records, err := st.RetrievalRecords(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("recorded %d rows, want 1", len(records))
+	}
+	kept, dropped := 0, 0
+	for _, v := range records[0].Verdicts {
+		if v.Kept {
+			kept++
+		} else {
+			dropped++
+		}
+	}
+	if kept != rows || dropped != 5-rows {
+		t.Fatalf("record kept=%d dropped=%d, want kept=%d dropped=%d", kept, dropped, rows, 5-rows)
+	}
+}
+
+func TestProjectContextAsOfCapKeepsLastRowAndRecordsIt(t *testing.T) {
+	srv, session := newCapSession(t)
+	srv.searchMaxBytes = 1200
+	for i := 0; i < 5; i++ {
+		saveMemoryID(t, session, "test-project", fmt.Sprintf("project fact %02d %s", i, strings.Repeat("p", 180)), 0.9)
+	}
+	asOf := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "test-project",
+		"as_of":      asOf,
+		"limit":      100,
+	}))
+	if rows := countMemoryLines(out); rows != 1 {
+		t.Fatalf("low-cap as_of answer rendered %d rows, want the sole first row kept:\n%s", rows, out)
+	}
+	st, ok := srv.store.(*memory.Store)
+	if !ok {
+		t.Fatalf("store is not *memory.Store")
+	}
+	records, err := st.RetrievalRecords(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("recorded %d rows, want 1", len(records))
+	}
+	kept := 0
+	for _, v := range records[0].Verdicts {
+		if v.Kept {
+			kept++
+		}
+	}
+	if kept != 1 {
+		t.Fatalf("record keeps %d rows, want the 1 rendered row: %+v", kept, records[0].Verdicts)
 	}
 }
