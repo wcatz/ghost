@@ -130,25 +130,7 @@ func dropCredentialProposals(projectMems, globalMems []reflection.ReflectMemory)
 }
 
 func proposalReplaces(m reflection.ReflectMemory, replaced map[replacedKey][]string) []string {
-	var replaces, carriers []string
-	switch {
-	case len(m.SourceIDs) > 0:
-		replaces = append(replaces, m.SourceIDs...)
-		carriers = m.SourceIDs
-	case m.RestatesID == "":
-		replaces = append(replaces, replaced[replacedKey{text: m.Content}]...)
-		carriers = append([]string(nil), replaces...)
-		for _, id := range carriers {
-			replaces = append(replaces, replaced[replacedKey{id: id}]...)
-		}
-		return replaces
-	default:
-		replaces = append(replaces, replaced[replacedKey{id: m.RestatesID}]...)
-	}
-	for _, id := range carriers {
-		replaces = append(replaces, replaced[replacedKey{id: id}]...)
-	}
-	return replaces
+	return reflection.ProposalReplaces(m, replaced)
 }
 
 func claimedIDs(m reflection.ReflectMemory, replaced map[replacedKey][]string) []string {
@@ -200,10 +182,7 @@ func recoverDroppedSources(droppedProject, droppedGlobal, keptProject, keptGloba
 	return protectedIDs, unrecovered, claimed
 }
 
-type replacedKey struct {
-	text string
-	id   string
-}
+type replacedKey = reflection.ReplacedKey
 
 func reflectMemoriesToMemory(projectID string, mems []reflection.ReflectMemory, replaced map[replacedKey][]string) []memory.Memory {
 	if len(mems) == 0 {
@@ -226,35 +205,7 @@ func reflectMemoriesToMemory(projectID string, mems []reflection.ReflectMemory, 
 }
 
 func replacedIDsFor(result *reflection.ReflectionResult) map[replacedKey][]string {
-	out := map[replacedKey][]string{}
-	if result == nil {
-		return out
-	}
-	// A superseded drop also records a synthetic Replacement carrying the
-	// successor's text; its claim belongs to the successor by id, not to every
-	// other emission that happens to produce the same text.
-	dropIDs := make(map[string]bool, len(result.Drops))
-	for _, d := range result.Drops {
-		dropIDs[strings.ToUpper(strings.TrimSpace(d.ID))] = true
-	}
-	for _, m := range result.Merges {
-		key, _ := memory.ClampContent(m.Text)
-		out[replacedKey{text: key}] = append(out[replacedKey{text: key}], m.IDs...)
-	}
-	for _, r := range result.Replacements {
-		if dropIDs[strings.ToUpper(strings.TrimSpace(r.ID))] {
-			continue
-		}
-		key, _ := memory.ClampContent(r.Text)
-		out[replacedKey{text: key}] = append(out[replacedKey{text: key}], r.ID)
-	}
-	for _, d := range result.Drops {
-		if d.Successor == "" {
-			continue
-		}
-		out[replacedKey{id: d.Successor}] = append(out[replacedKey{id: d.Successor}], d.ID)
-	}
-	return out
+	return reflection.ReplacedIDs(result)
 }
 
 func reflectCategoryParts(counts map[string]int) string {

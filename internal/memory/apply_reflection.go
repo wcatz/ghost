@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 )
 
@@ -93,7 +94,7 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 	defer tx.Rollback() //nolint:errcheck
 
 	txCtx := withStoreTx(ctx, tx)
-	view := &applyView{concurrent: make(map[string]bool), scopeKept: make(map[string]bool), overflowKept: make(map[string]bool), protected: make(map[string]bool), crossProjectFrom: -1}
+	view := &applyView{concurrent: make(map[string]bool), scopeKept: make(map[string]bool), overflowKept: make(map[string]bool), textTwins: make(map[string]bool), protected: make(map[string]bool), crossProjectFrom: -1}
 	for _, id := range protectedIDs {
 		if id != "" {
 			view.protected[id] = true
@@ -113,10 +114,6 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 		globalMems = nil
 	}
 
-	candidateIDs := make(map[string]bool, len(globalGuard.candidates))
-	for _, c := range globalGuard.candidates {
-		candidateIDs[c.id] = true
-	}
 	promotable := make([]Memory, 0, len(globalMems))
 	globalScope := make([]map[string]string, 0, len(globalMems))
 	for _, m := range globalMems {
@@ -125,15 +122,7 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 			return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, overErr
 		}
 		if over {
-			moved := make(map[string]bool, len(view.concurrent))
-			for id := range view.concurrent {
-				moved[id] = true
-			}
-			for _, id := range keepEmissionClaims(globalGuard.candidates, view.concurrent, m) {
-				if !moved[id] {
-					view.overflowKept[id] = true
-				}
-			}
+			view.keepRefused(globalGuard.candidates, view.overflowKept, m)
 			globalDropped.record(dropOverflow, links)
 			continue
 		}
@@ -142,14 +131,7 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 			if !errors.Is(scopeErr, errScopeConflict) {
 				return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, fmt.Errorf("resolve cross-project scope: %w", scopeErr)
 			}
-			for _, id := range claimedSourceIDs(m) {
-				if candidateIDs[id] {
-					if !view.concurrent[id] {
-						view.scopeKept[id] = true
-					}
-					view.concurrent[id] = true
-				}
-			}
+			view.keepRefused(globalGuard.candidates, view.scopeKept, m)
 			globalDropped.record(dropScope, 0)
 			continue
 		}
@@ -185,8 +167,15 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 		projectDropped = projectDropped.sub(view.crossProjectDropped)
 		globalDropped = globalDropped.add(view.crossProjectDropped)
 		globalDropped = globalDropped.add(view.promotionDropped)
-	} else if len(view.concurrent) > 0 {
-		preserved = make([]string, 0, len(view.concurrent))
+	} else if len(view.concurrent)+len(view.textTwins) > 0 {
+		preserved = make([]string, 0, len(view.concurrent)+len(view.textTwins))
+		// No project replace runs, so no emission can take a twin either.
+		for id := range view.textTwins {
+			if !view.concurrent[id] {
+				preserved = append(preserved, id)
+				globalDropped.RefusalKept++
+			}
+		}
 		for id := range view.concurrent {
 			preserved = append(preserved, id)
 			if view.scopeKept[id] || view.overflowKept[id] {
@@ -245,6 +234,22 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 		}
 	}
 	return preserved, promoted, keptMems, projectDropped, globalDropped, deleted, appliedByCategory, replaceRan, nil
+}
+
+// keepRefused keeps the rows a refused candidate names, recording in kept the
+// ones no concurrent edit already holds, and notes its text twins for the
+// replace to settle.
+func (v *applyView) keepRefused(candidates []replaceCandidate, kept map[string]bool, m Memory) {
+	moved := maps.Clone(v.concurrent)
+	named, twins := keepEmissionClaims(candidates, v.concurrent, m)
+	for _, id := range named {
+		if !moved[id] {
+			kept[id] = true
+		}
+	}
+	for _, id := range twins {
+		v.textTwins[id] = true
+	}
 }
 
 func dropConcurrentClaims(g *fedGuard, memories []Memory) (live []Memory, dropped EmissionDrops) {
