@@ -69,6 +69,16 @@ func runLifecycle() int {
 		os.Exit(1)
 	}
 
+	// _global has no unattended fold (#1846): the stop hook refuses it after
+	// resolution, and a manual or scripted `ghost lifecycle` naming it must not
+	// be the way around that (#2379). Refused before the lock, the start stamp
+	// and any failure marker, so a refused run leaves no file behind.
+	if lifecycleOperandIsGlobal(projectName) {
+		lifecycleLogf(projectName, "error: lifecycle refuses %s: it has no unattended maintenance; run `ghost maintenance consolidate-global --apply` or `ghost reflect _global --apply` by hand",
+			memory.GlobalProjectID)
+		return 1
+	}
+
 	// The run's opening line, before anything else it writes and before the
 	// lock, so even a run the lock turns away has a start its refusal can be
 	// matched to. Every later line carries the same project and its own time
@@ -282,6 +292,30 @@ func runLifecycle() int {
 		return 1
 	}
 	return 0
+}
+
+// lifecycleOperandIsGlobal reports whether a `ghost lifecycle` operand names
+// _global: the literal id, or any operand the store resolves to it (its name,
+// for one). A store that cannot be read is not _global as far as this check
+// knows, and the run goes on to the lock, which resolves through the same
+// store and reports the failure itself.
+func lifecycleOperandIsGlobal(projectName string) bool {
+	if projectName == memory.GlobalProjectID {
+		return true
+	}
+	dataDir, err := config.DataDirPath()
+	if err != nil {
+		return false
+	}
+	db, err := memory.OpenReadDB(filepath.Join(dataDir, "ghost.db"))
+	if err != nil {
+		return false
+	}
+	defer db.Close() //nolint:errcheck
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	id, _, err := memory.NewStore(db, nil).ResolveProject(ctx, projectName)
+	return err == nil && id == memory.GlobalProjectID
 }
 
 // projectHasConsolidatableInput reports whether projectName still has at least
