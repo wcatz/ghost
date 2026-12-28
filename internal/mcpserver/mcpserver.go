@@ -1726,34 +1726,81 @@ func (s *Server) registerTools() {
 				}
 				live = live[:args.Limit]
 			}
-			var parts []responsePart
-			parts = append(parts, responsePart{text: memory.AsOfSourceNote(*asOf)})
+			buildParts := func(rows []memory.AsOfRow) []responsePart {
+				out := []responsePart{{text: memory.AsOfSourceNote(*asOf)}}
+				if len(rows) > 0 {
+					out = append(out, responsePart{text: "\n\n" + dataDelimiterNote})
+					own, globals := splitAsOfRowsByProject(rows)
+					supersededBy := asOfSupersededBy(rows)
+					out = append(out, responseSection(responsePartsLen(out), memorySectionHeading, asOfMemoryLinesFromRows(own, asOf, supersededBy), nil, "")...)
+					out = append(out, responseSection(responsePartsLen(out), globalSectionHeading, asOfMemoryLinesFromRows(globals, asOf, supersededBy), nil, "")...)
+				}
+				if note := set.UnknownNote(); note != "" {
+					out = append(out, responsePart{text: "\n" + note + "\n"})
+				}
+				if len(inScope) > 0 {
+					out = append(out, responsePart{text: "\n(" + memory.AsOfValidityNote(*asOf, withheldAtT) + ")\n"})
+				}
+				out = append(out, responsePart{text: "\n(" + memory.AsOfUnversionedNote() + ")\n"})
+				if unknownProject {
+					out = append(out, responsePart{text: "\n" + projectNotRegisteredAsOf(asked, *asOf)})
+				}
+				return out
+			}
 			var rendered []memory.AsOfRow
 			if len(live) > 0 {
-				parts = append(parts, responsePart{text: "\n\n" + dataDelimiterNote})
 				own, globals := splitAsOfRowsByProject(live)
-				parts = append(parts, responseSection(responsePartsLen(parts), memorySectionHeading, memoryLines(asOfRowMemories(own), asOf), nil, "")...)
-				parts = append(parts, responseSection(responsePartsLen(parts), globalSectionHeading, memoryLines(asOfRowMemories(globals), asOf), nil, "")...)
 				rendered = append(append(rendered, own...), globals...)
 			}
-			if note := set.UnknownNote(); note != "" {
-				parts = append(parts, responsePart{text: "\n" + note + "\n"})
+			budget := s.searchResponseCap()
+			cappedAsOf := func(kept []memory.AsOfRow, alreadyCut int) (int, string) {
+				parts := buildParts(kept)
+				for i := 0; i < alreadyCut; i++ {
+					parts = append(parts, responsePart{text: "", cuttable: true})
+				}
+				_, cut, _, notice := capResponsePartsWithNotice(parts, budget, projectContextCutAdvice)
+				return cut, notice
 			}
-			if len(inScope) > 0 {
-				parts = append(parts, responsePart{text: "\n(" + memory.AsOfValidityNote(*asOf, withheldAtT) + ")\n"})
-			}
-			parts = append(parts, responsePart{text: "\n(" + memory.AsOfUnversionedNote() + ")\n"})
-			if unknownProject {
-				parts = append(parts, responsePart{text: "\n" + projectNotRegisteredAsOf(asked, *asOf)})
-			}
-			text, cut := capResponseParts(parts, s.searchResponseCap(), projectContextCutAdvice)
+
+			parts := buildParts(rendered)
+			text, cut, _, _ := capResponsePartsWithNotice(parts, budget, projectContextCutAdvice)
 			if cut > 0 {
+				// The first pass measures markers for rows that may be cut; shrink the
+				// cut to the smallest count that fits once off-page markers are gone.
+				for cut > 1 {
+					kept := rendered[:len(rendered)-(cut-1)]
+					tryCut, _ := cappedAsOf(kept, cut-1)
+					if tryCut > cut-1 {
+						break
+					}
+					cut--
+				}
+				kept := rendered[:len(rendered)-cut]
+				_, notice2 := cappedAsOf(kept, cut)
+				if notice2 == "" {
+					notice2 = responseCapNoticeFor(cut, budget, projectContextCutAdvice, false)
+				}
 				cutRows := rendered[len(rendered)-cut:]
-				rendered = rendered[:len(rendered)-cut]
+				rendered = kept
+				totalCut := cut
 				for _, r := range cutRows {
 					decisions = append(decisions, assemble.Decision{
 						ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
 					})
+				}
+				text = joinResponseParts(buildParts(rendered)) + notice2
+				for budget > 0 && len(text) > budget && len(rendered) > 1 {
+					more := rendered[len(rendered)-1]
+					rendered = rendered[:len(rendered)-1]
+					totalCut++
+					decisions = append(decisions, assemble.Decision{
+						ID: more.ID, ProjectID: more.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
+					})
+					_, notice2 = cappedAsOf(rendered, totalCut)
+					if notice2 == "" {
+						notice2 = responseCapNoticeFor(totalCut, budget, projectContextCutAdvice, false)
+					}
+					text = joinResponseParts(buildParts(rendered)) + notice2
 				}
 			}
 			recordID := args.ProjectID
@@ -3714,14 +3761,44 @@ func formatMemoriesInternal(memories []memory.Memory, asOf *time.Time) string {
 }
 
 func memoryLines(memories []memory.Memory, asOf *time.Time) []string {
-	return renderMemoryLines(memories, asOf, false)
+	return renderMemoryLines(memories, asOf, false, nil)
 }
 
 func searchAllLines(memories []memory.Memory) []string {
-	return renderMemoryLines(memories, nil, true)
+	return renderMemoryLines(memories, nil, true, nil)
 }
 
-func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bool) []string {
+func asOfSupersededBy(rows []memory.AsOfRow) map[string]string {
+	items := make([]assemble.Item, 0, len(rows))
+	for _, r := range rows {
+		it := assemble.Item{ID: r.ID}
+		if r.SupersededBy != "" {
+			it.SupersededBy = []string{r.SupersededBy}
+		}
+		items = append(items, it)
+	}
+	assemble.KeepSupersedersOnPage(items)
+	out := make(map[string]string, len(rows))
+	for i, it := range items {
+		if len(it.SupersededBy) > 0 {
+			out[rows[i].ID] = it.SupersededBy[0]
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func asOfMemoryLinesFromRows(rows []memory.AsOfRow, asOf *time.Time, supersededBy map[string]string) []string {
+	memories := make([]memory.Memory, 0, len(rows))
+	for _, r := range rows {
+		memories = append(memories, r.Memory)
+	}
+	return renderMemoryLines(memories, asOf, false, supersededBy)
+}
+
+func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bool, supersededBy map[string]string) []string {
 	lines := make([]string, 0, len(memories))
 	now := time.Now().UTC()
 	for _, m := range memories {
@@ -3734,6 +3811,12 @@ func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bo
 		if m.ResolvedAt != nil {
 			resolved = " [resolved]"
 		}
+		var superseders []string
+		if sb := supersededBy[m.ID]; sb != "" {
+			superseders = []string{sb}
+		}
+		supersededMarker, supersededLabel := assemble.SupersededFields(superseders)
+		resolved += supersededMarker
 		var verdict string
 		if asOf == nil {
 			verdict = assemble.ValidityStateOf(m.ValidFrom, m.ValidUntil, m.VerifiedAt, now)
@@ -3749,11 +3832,11 @@ func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bo
 		if withProject {
 			project = assemble.ProjectLabel(m.ProjectID)
 		}
-		lines = append(lines, fmt.Sprintf("- [%s] `%s` (%.1f%s%s%s%s%s%s%s%s%s%s) %s\n", assemble.Token(m.Category), assemble.Token(m.ID), m.Importance, project, pin, tags, resolved,
+		lines = append(lines, fmt.Sprintf("- [%s] `%s` (%.1f%s%s%s%s%s%s%s%s%s%s%s) %s\n", assemble.Token(m.Category), assemble.Token(m.ID), m.Importance, project, pin, tags, resolved,
 			assemble.ScopeLabel(m.Scope),
 			validity,
 			assemble.ConfidenceLabel(m.Confidence), assemble.AgentLabel(m.Agent), assemble.SourceRefLabel(m.SourceRef),
-			sourceLabelForMemory(m), assemble.Data(m.Content)))
+			sourceLabelForMemory(m), supersededLabel, assemble.Data(m.Content)))
 	}
 	return lines
 }

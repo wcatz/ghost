@@ -241,14 +241,6 @@ func splitAsOfRowsByProject(rows []memory.AsOfRow) (own, globals []memory.AsOfRo
 	return own, globals
 }
 
-func asOfRowMemories(rows []memory.AsOfRow) []memory.Memory {
-	out := make([]memory.Memory, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, r.Memory)
-	}
-	return out
-}
-
 func projectContextSection(sb *strings.Builder, heading, body string) {
 	if body == "" {
 		return

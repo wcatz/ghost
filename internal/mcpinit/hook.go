@@ -787,7 +787,11 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 		FramingCeiling:         SessionHostLimit,
 		ReserveByProject:       sessionGlobalReserve(),
 		ReservePinnedByProject: sessionGlobalPinnedReserve(),
-	}, func(rows []assemble.Item) int { return len(render(rows, tally)) }, allCutFraming, cut, nil, false)
+	}, func(rows []assemble.Item) int {
+		assemble.KeepSupersedersOnPage(rows)
+		return len(render(rows, tally))
+	}, allCutFraming, cut, nil, false)
+	assemble.KeepSupersedersOnPage(items)
 	return render(items, tally)
 }
 
@@ -843,7 +847,7 @@ func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[s
 			}
 		}
 
-		out = append(out, assemble.Item{
+		item := assemble.Item{
 			ID:            row.ID,
 			Category:      row.Category,
 			Content:       row.Content,
@@ -862,7 +866,11 @@ func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[s
 			Confidence:    row.Confidence,
 			Agent:         row.Agent,
 			SourceRef:     row.SourceRef,
-		})
+		}
+		if row.SupersededBy != "" {
+			item.SupersededBy = []string{row.SupersededBy}
+		}
+		out = append(out, item)
 	}
 	return out, withheld, rankedOut
 }
