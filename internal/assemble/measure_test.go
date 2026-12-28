@@ -212,6 +212,61 @@ func TestReservePinnedByProjectKeepsPinnedGlobalsOverProjectPins(t *testing.T) {
 	}
 }
 
+// TestReserveTiersKeepPinnedGlobalsOverProjectPinsWhenFramingCannotGiveWay:
+// when pinned reserves cannot all fit and framing cannot give way, project pins
+// are cut before pinned globals, while the global floor is kept last.
+func TestReserveTiersKeepPinnedGlobalsOverProjectPinsWhenFramingCannotGiveWay(t *testing.T) {
+	var cands []memory.Candidate
+	for i, id := range []string{"P1", "P2"} {
+		c := ranked(id, i, strings.Repeat("x", 100))
+		c.ProjectID = "proj"
+		c.Pinned = true
+		cands = append(cands, c)
+	}
+	for i, id := range []string{"GP1", "GP2"} {
+		c := ranked(id, 10+i, strings.Repeat("x", 100))
+		c.ProjectID = memory.GlobalProjectID
+		c.Pinned = true
+		cands = append(cands, c)
+	}
+	req := baseRequest()
+	req.Budget.MaxItems = 10
+	req.Budget.KeepPinned = true
+	req.Budget.MaxBytes = 200
+	req.Budget.ReserveByProject = map[string]int{memory.GlobalProjectID: 1}
+	req.Budget.ReservePinnedByProject = map[string]int{"proj": 15, memory.GlobalProjectID: 8}
+	req.Budget.Measure = func(items []Item, _ *Trace) int { return 100 * len(items) }
+	res := run(t, &fakeRetriever{set: ftsOnlySet(cands...)}, req)
+	if got := strings.Join(itemIDs(res.Items), ","); got != "GP1,GP2" {
+		t.Errorf("kept %q, want GP1,GP2: pinned globals outrank project pins when framing cannot give way, and the global floor stays last", got)
+	}
+}
+
+func TestReserveTiersKeepTheGlobalFloorAheadOfPinnedReserves(t *testing.T) {
+	var cands []memory.Candidate
+	for i, id := range []string{"P1", "P2"} {
+		c := ranked(id, i, strings.Repeat("x", 100))
+		c.ProjectID = "proj"
+		c.Pinned = true
+		cands = append(cands, c)
+	}
+	g := ranked("G1", 10, strings.Repeat("x", 100))
+	g.ProjectID = memory.GlobalProjectID
+	cands = append(cands, g)
+
+	req := baseRequest()
+	req.Budget.MaxItems = 10
+	req.Budget.KeepPinned = true
+	req.Budget.MaxBytes = 100
+	req.Budget.ReserveByProject = map[string]int{memory.GlobalProjectID: 1}
+	req.Budget.ReservePinnedByProject = map[string]int{"proj": 15, memory.GlobalProjectID: 8}
+	req.Budget.Measure = func(items []Item, _ *Trace) int { return 100 * len(items) }
+	res := run(t, &fakeRetriever{set: ftsOnlySet(cands...)}, req)
+	if got := strings.Join(itemIDs(res.Items), ","); got != "G1" {
+		t.Errorf("kept %q, want G1: the whole-row global floor outranks pinned reserves", got)
+	}
+}
+
 func TestReserveGivesWayWhenASingleGlobalRowCannotStay(t *testing.T) {
 	c := ranked("G1", 0, strings.Repeat("x", 100))
 	c.ProjectID = memory.GlobalProjectID

@@ -121,19 +121,90 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 			set.WindowExtra[pol.Bucket] = extra
 		}
 		set.DroppedLosers = append(set.DroppedLosers, losers...)
+		fetchedByProject := map[string]int{}
+		for _, r := range fetched {
+			fetchedByProject[r.ProjectID]++
+		}
+		windowByProject := map[string]int{}
+		for _, m := range window {
+			windowByProject[m.ProjectID]++
+		}
+		for _, l := range losers {
+			windowByProject[l.ProjectID]++
+		}
+		needCensus := len(fetched) == 0 || req.CountValidityExcluded
+		if !needCensus && pol.IncludeGlobal {
+			needCensus = fetchedByProject[pol.Bucket] == 0 || fetchedByProject[GlobalProjectID] == 0
+		}
 		// An empty bucket needs the count to tell withheld from absent; otherwise
-		// the probe runs only when the caller asks.
-		if len(fetched) == 0 || req.CountValidityExcluded {
-			excluded, capped, err := s.passiveValidityExcluded(ctx, req, pol, cols)
+		// the probe runs only when the caller asks. A union slice checks each
+		// bucket separately so an expired global row is not attributed to the
+		// project, and a project with no fetched rows is not reported absent when
+		// its rows fell beyond the union window.
+		if needCensus {
+			byProject, capped, err := s.passiveValidityExcluded(ctx, req, pol, cols)
 			if err != nil {
 				return nil, err
 			}
-			set.ValidityExcluded += excluded
-			if excluded > 0 {
-				if set.ValidityExcludedByBucket == nil {
-					set.ValidityExcludedByBucket = map[string]int{}
+			for proj, c := range byProject {
+				if c.invalid > 0 {
+					set.ValidityExcluded += c.invalid
+					if set.ValidityExcludedByBucket == nil {
+						set.ValidityExcludedByBucket = map[string]int{}
+					}
+					set.ValidityExcludedByBucket[proj] += c.invalid
 				}
-				set.ValidityExcludedByBucket[pol.Bucket] += excluded
+				if fetchedByProject[proj] == 0 && windowByProject[proj] == 0 && c.read > c.invalid {
+					if set.EligibleRowsNotFetchedByProject == nil {
+						set.EligibleRowsNotFetchedByProject = map[string]int{}
+					}
+					set.EligibleRowsNotFetchedByProject[proj] = c.read - c.invalid
+				}
+				if capped && pol.IncludeGlobal && len(window) >= pol.OverFetch && fetchedByProject[proj] == 0 && windowByProject[proj] == 0 && set.EligibleRowsNotFetchedByProject[proj] == 0 {
+					if set.EligibleRowsNotFetchedByProject == nil {
+						set.EligibleRowsNotFetchedByProject = map[string]int{}
+					}
+					set.EligibleRowsNotFetchedByProject[proj] = 1
+				}
+			}
+			if capped && pol.IncludeGlobal {
+				expected := []string{pol.Bucket}
+				if pol.Bucket != GlobalProjectID {
+					expected = append(expected, GlobalProjectID)
+				}
+				fullWindow := len(window) >= pol.OverFetch
+				for _, proj := range expected {
+					if _, seen := byProject[proj]; seen {
+						continue
+					}
+					if fetchedByProject[proj] > 0 || windowByProject[proj] > 0 {
+						continue
+					}
+					exists, err := s.passiveProjectHasRows(ctx, req, proj, cols)
+					if err != nil {
+						return nil, err
+					}
+					if !exists {
+						continue
+					}
+					if !fullWindow && cols.HasValidity && !pol.DropDemotedLosers {
+						// Without loser drops, a short window returned every
+						// validity-eligible row in the union, so an existing
+						// row missed by both fetch and sample was withheld.
+						if set.ValidityExcludedByBucket == nil {
+							set.ValidityExcludedByBucket = map[string]int{}
+						}
+						set.ValidityExcludedByBucket[proj]++
+						set.ValidityExcluded++
+						continue
+					}
+					if set.EligibleRowsNotFetchedByProject == nil {
+						set.EligibleRowsNotFetchedByProject = map[string]int{}
+					}
+					if set.EligibleRowsNotFetchedByProject[proj] == 0 {
+						set.EligibleRowsNotFetchedByProject[proj] = 1
+					}
+				}
 			}
 			set.ValidityCensusCapped = set.ValidityCensusCapped || capped
 		}
@@ -715,6 +786,22 @@ func passivePopulationSQLWithProjectTerm(pol SlicePolicy, req CandidateRequest, 
 	return where, []any{pol.Bucket}
 }
 
+// passiveProjectHasRows reports whether one project's passive population
+// holds any unresolved row, including validity-excluded rows a capped census
+// sample may have missed.
+func (s *Store) passiveProjectHasRows(ctx context.Context, req CandidateRequest, project string, cols passiveColumns) (bool, error) {
+	where, args := passivePopulationSQL(SlicePolicy{Bucket: project}, req, cols)
+	var one int
+	err := s.queryDB().QueryRowContext(ctx, "SELECT 1 FROM memories WHERE "+where+" LIMIT 1", args...).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("candidates: passive existence for project %q: %w", project, err)
+	}
+	return true, nil
+}
+
 func (s *Store) passivePinnedBeyond(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, window []Memory) (map[string]int, error) {
 	if len(window) < pol.OverFetch {
 		return nil, nil
@@ -787,40 +874,74 @@ func (s *Store) PassiveEligibleCount(ctx context.Context, pol SlicePolicy, now t
 
 // passiveValidityCensus reads at most PassiveEligibleCountCap rows of the
 // population where selects, and reports how many it read, how many of those the
-// validity predicate removes, and whether it stopped at the cap. It is the one
-// statement and the one capped rule behind PassiveEligibleCount and
-// passiveValidityExcluded. The caller has checked that the validity columns
-// exist.
+// validity predicate removes, and whether it stopped at the cap. The capped
+// SQL lives in passiveValidityCensusByProject; this wrapper returns only the
+// totals for PassiveEligibleCount, while passiveValidityExcluded consumes the
+// per-project breakdown.
 func (s *Store) passiveValidityCensus(ctx context.Context, where string, popArgs []any, now time.Time) (read, invalid int, capped bool, err error) {
-	stamp := now.UTC().Format(stampLayoutForSQL)
-	inner := "SELECT CASE WHEN " + validityMatchesSQL() + " THEN 0 ELSE 1 END AS invalid FROM memories WHERE " + where + " LIMIT ?"
-	args := append([]any{stamp, stamp}, popArgs...)
-	args = append(args, PassiveEligibleCountCap)
-	query := "SELECT COUNT(*), COALESCE(SUM(invalid), 0) FROM (" + inner + ")"
-	if err := s.queryDB().QueryRowContext(ctx, query, args...).Scan(&read, &invalid); err != nil {
-		return 0, 0, false, err
+	read, invalid, _, capped, err = s.passiveValidityCensusByProject(ctx, where, popArgs, now, true)
+	return read, invalid, capped, err
+}
+
+type passiveBucketCensus struct {
+	read, invalid int
+}
+
+// passiveValidityCensusByProject is passiveValidityCensus broken down by the
+// row's own project_id. The per-project counts let a union slice (one bucket
+// that includes _global) attribute validity exclusions and empty-window cases
+// to the project that owns the rows.
+func (s *Store) passiveValidityCensusByProject(ctx context.Context, where string, popArgs []any, now time.Time, hasValidity bool) (read, invalid int, byProject map[string]passiveBucketCensus, capped bool, err error) {
+	var inner string
+	var args []any
+	if hasValidity {
+		stamp := now.UTC().Format(stampLayoutForSQL)
+		inner = "SELECT project_id, CASE WHEN " + validityMatchesSQL() + " THEN 0 ELSE 1 END AS invalid FROM memories WHERE " + where + " LIMIT ?"
+		args = append([]any{stamp, stamp}, popArgs...)
+	} else {
+		inner = "SELECT project_id, 0 AS invalid FROM memories WHERE " + where + " LIMIT ?"
+		args = append([]any{}, popArgs...)
 	}
-	return read, invalid, read >= PassiveEligibleCountCap, nil
+	args = append(args, PassiveEligibleCountCap)
+	query := "SELECT project_id, COUNT(*), COALESCE(SUM(invalid), 0) FROM (" + inner + ") GROUP BY project_id"
+	rows, err := s.queryDB().QueryContext(ctx, query, args...)
+	if err != nil {
+		return 0, 0, nil, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	byProject = map[string]passiveBucketCensus{}
+	for rows.Next() {
+		var project string
+		var n, inv int
+		if err := rows.Scan(&project, &n, &inv); err != nil {
+			return 0, 0, nil, false, err
+		}
+		read += n
+		invalid += inv
+		byProject[project] = passiveBucketCensus{read: n, invalid: inv}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, nil, false, err
+	}
+	return read, invalid, byProject, read >= PassiveEligibleCountCap, nil
 }
 
 // passiveValidityExcluded counts rows the validity predicate removed before the
-// LIMIT. SQL filtering alone would leave the assembler an empty set with no
-// verdict, and "nothing was found" (no_memories) differs from "rows were found
-// and withheld" (all_invalid); only the first licenses a claim of absence.
+// LIMIT, keyed by the row's own project. SQL filtering alone would leave the
+// assembler an empty set with no verdict, and "nothing was found" (no_memories)
+// differs from "rows were found and withheld" (all_invalid); only the first
+// licenses a claim of absence.
 //
 // It reads at most PassiveEligibleCountCap rows of the bucket, excluded or not,
 // because it runs at session start; capped reports that it stopped there, where
 // a zero count no longer means the bucket holds no excluded row.
-func (s *Store) passiveValidityExcluded(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns) (int, bool, error) {
-	if !cols.HasValidity {
-		return 0, false, nil
-	}
+func (s *Store) passiveValidityExcluded(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns) (map[string]passiveBucketCensus, bool, error) {
 	where, popArgs := passivePopulationSQL(pol, req, cols)
-	_, n, capped, err := s.passiveValidityCensus(ctx, where, popArgs, req.Now)
+	_, _, byProject, capped, err := s.passiveValidityCensusByProject(ctx, where, popArgs, req.Now, cols.HasValidity)
 	if err != nil {
-		return 0, false, fmt.Errorf("candidates: passive validity exclusion count for bucket %q: %w", pol.Bucket, err)
+		return nil, false, fmt.Errorf("candidates: passive validity exclusion count for bucket %q: %w", pol.Bucket, err)
 	}
-	return n, capped, nil
+	return byProject, capped, nil
 }
 
 func (s *Store) selectPassive(ctx context.Context, memories []Memory, pol SlicePolicy, now time.Time, fetchedBy string) ([]Candidate, []DroppedLoser, error) {

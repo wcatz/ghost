@@ -83,6 +83,8 @@ type Budget struct {
 	MaxNotesBytes          int // total notes maximum; 0 = use the documented default
 	Slices                 []Slice
 	Measure                func(items []Item, trace *Trace) int
+	GiveWay                func() bool
+	SaveFrame              func() func()
 	FramingCeiling         int
 	KeepPinned             bool
 	ReserveByProject       map[string]int
@@ -493,6 +495,11 @@ func Passive(req Request) bool { return req.Query == "" }
 // the other a report of rows found and withheld. Comparing against the string
 // literal would work until the vocabulary moved.
 const ReasonNoMemories = reasonNoMemories
+
+// ReasonNoCandidates is the empty reason for a passive block that found rows
+// outside the window or census sample but rendered none, exported for the same
+// reason as ReasonNoMemories.
+const ReasonNoCandidates = reasonNoCandidates
 
 // ReasonAllInvalid is the empty reason for a block whose every row was withheld
 // as out of date, exported for the same reason as ReasonNoMemories and beside it

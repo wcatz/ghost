@@ -55,8 +55,16 @@ func sessionGlobalReserve() map[string]int {
 	return map[string]int{memory.GlobalProjectID: 1}
 }
 
-func sessionGlobalPinnedReserve() map[string]int {
-	return map[string]int{memory.GlobalProjectID: globalsCap}
+// sessionPinnedReserve protects each bucket's pinned rows up to its bucket cap
+// through the response byte fit. Framing gives way before a pinned row is cut;
+// if both buckets still cannot fit, pinned globals outrank project pins and the
+// one-row global floor is kept last.
+func sessionPinnedReserve(projectID string) map[string]int {
+	reserve := map[string]int{memory.GlobalProjectID: globalsCap}
+	if projectID != "" && projectID != memory.GlobalProjectID {
+		reserve[projectID] = sessionMemoriesCap
+	}
+	return reserve
 }
 
 // sessionRuleReserve and globalsRuleReserve are the slots standing rules own
@@ -135,7 +143,7 @@ func sessionPassiveBudget(cfg *config.Config, projectID string) assemble.Budget 
 	return assemble.Budget{
 		Slices:                 slices,
 		ReserveByProject:       sessionGlobalReserve(),
-		ReservePinnedByProject: sessionGlobalPinnedReserve(),
+		ReservePinnedByProject: sessionPinnedReserve(projectID),
 	}
 }
 
@@ -244,10 +252,9 @@ func foldBucket(t assemble.BucketTally, counts map[string]eligibleCount, bucket 
 	return foldCount(t, c.n, c.excluded, c.capped, overFetch)
 }
 
-func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Config, projectID string, now time.Time, record assemble.RecordSink, sessionID string, frames ...sessionFrame) (memories, globals []sessionMemory, tally sessionTally) {
-	var frame sessionFrame
-	if len(frames) > 0 {
-		frame = frames[0]
+func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Config, projectID string, now time.Time, record assemble.RecordSink, sessionID string, frame *sessionFrame) (memories, globals []sessionMemory, tally sessionTally) {
+	if frame == nil {
+		frame = &sessionFrame{}
 	}
 	budget := sessionPassiveBudget(cfg, projectID)
 
@@ -281,13 +288,22 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	budget.MaxBytes = sessionStartByteCap - frame.budgetReserve
 	budget.KeepPinned = true
 	budget.ReserveByProject = sessionGlobalReserve()
-	budget.ReservePinnedByProject = sessionGlobalPinnedReserve()
+	budget.ReservePinnedByProject = sessionPinnedReserve(projectID)
 	budget.FramingCeiling = SessionHostLimit
+	budget.GiveWay = func() bool {
+		return shrinkSessionFraming(frame, func() int {
+			return budget.Measure(nil, &assemble.Trace{})
+		})
+	}
+	budget.SaveFrame = func() func() {
+		saved := *frame
+		return func() { *frame = saved }
+	}
 	budget.Measure = func(items []assemble.Item, trace *assemble.Trace) int {
 		mem, glob := sessionRowsFrom(items)
 		return len(formatSessionContext(projectID, frame.project, nil, mem, frame.learned, frame.tasks, frame.decisions, frame.interactionCount, glob, tallyFor(trace, len(mem), len(glob)), frame.cwd))
 	}
-	res, err := assemble.Run(ctx, store, assemble.Request{
+	req := assemble.Request{
 		ProjectID: projectID,
 		Query:     "",
 		Source:    assemble.SourceSessionStart,
@@ -295,11 +311,11 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 		Now:       now,
 		Scope:     cfg.Injection.SessionScope,
 		Budget:    budget,
-		Record:    record,
 		Covered:   frame.covered,
 		SessionID: sessionID,
 		Logger:    sessionLog(),
-	})
+	}
+	res, err := assemble.Run(ctx, store, req)
 	if err != nil {
 		slog.Warn("ghost: session-start assembly failed, so the block has no memory rows", "error", err)
 		return nil, nil, sessionTally{cut: frame.cut}
@@ -308,6 +324,23 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	tally = tallyFor(res.Trace, len(memories), len(globals))
 	if tally.globals.Total() == 0 && tally.project.WithheldNote() != "" {
 		tally.emptyNote = assemble.EmptyNote(res)
+	}
+	if record != nil && res.Trace != nil {
+		req.Record = record
+		if projectID != "" && projectID != memory.GlobalProjectID {
+			projectReq := req
+			projectReq.ProjectID = projectID
+			globalReq := req
+			globalReq.ProjectID = memory.GlobalProjectID
+			assemble.RecordResult(ctx, projectReq, assemble.BucketResult(res, projectID))
+			assemble.RecordResult(ctx, globalReq, assemble.BucketResult(res, memory.GlobalProjectID))
+		} else {
+			globalReq := req
+			if globalReq.ProjectID == "" {
+				globalReq.ProjectID = memory.GlobalProjectID
+			}
+			assemble.RecordResult(ctx, globalReq, res)
+		}
 	}
 	return memories, globals, tally
 }
