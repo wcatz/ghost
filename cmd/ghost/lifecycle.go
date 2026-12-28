@@ -1680,6 +1680,22 @@ func runReflect() {
 			return
 		}
 	}
+	// Check the consolidation bound from the count, before backend selection
+	// and without loading row content. An over-bound run writes nothing and
+	// needs no model, so, as with the empty-input no-op above, an undetectable
+	// caller or an unavailable harness must not turn the lifecycle form's skip
+	// into a failure, or a manual run's bound refusal into a backend error
+	// (#2372). Materialising every row's full content only to discard it is the
+	// cost the bound exists to make cheap; rows are loaded only for a project
+	// within the bound.
+	if line, refuse := consolidationBound(projectName, consolidatableCount, skipUnchanged, apply); line != "" {
+		if refuse {
+			fmt.Fprint(os.Stderr, line)
+			os.Exit(1)
+		}
+		fmt.Print(line)
+		return
+	}
 
 	// An explicit --source always wins; otherwise the auto tier needs the
 	// calling harness so consolidation runs through the session's own
@@ -1804,19 +1820,6 @@ func runReflect() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: get timestamp: %v\n", err)
 		os.Exit(1)
-	}
-	// Check the consolidation bound from the count read before backend
-	// selection, without loading row content: an over-bound project is
-	// skipped (or refused) here, and materialising every row's full content
-	// only to discard it is the cost the bound exists to make cheap. Rows are
-	// loaded only for a project that is within the bound.
-	if line, refuse := consolidationBound(projectName, consolidatableCount, skipUnchanged, apply); line != "" {
-		if refuse {
-			fmt.Fprint(os.Stderr, line)
-			os.Exit(1)
-		}
-		fmt.Print(line)
-		return
 	}
 	// Load every memory, not a capped page: ReplaceNonManual replaces the whole
 	// non-manual/unpinned/unresolved/non-persistent set for the project, so the
