@@ -23,9 +23,15 @@ type Trace struct {
 	PinnedCut        map[string]int
 	WindowExtra      map[string]int
 	// ValidityExcludedByBucket carries the fetch-level validity exclusions per
-	// passive bucket, which never produce a decision but decide an empty bucket's
+	// row project, which never produce a decision but decide an empty bucket's
 	// reason.
 	ValidityExcludedByBucket map[string]int
+	// EligibleRowsNotFetchedByProject is set per project with no fetched row.
+	// The value is the number of eligible rows seen by the census, or a
+	// placeholder 1 (meaning "unknown, do not claim no_memories") when the
+	// census was capped. Copied from the candidate set and consumed by
+	// BucketResult.
+	EligibleRowsNotFetchedByProject map[string]int
 }
 
 // Floors records the thresholds a relevance floor used.
@@ -111,6 +117,12 @@ func newTrace(req Request, set *memory.CandidateSet) *Trace {
 		t.AsOf = req.AsOf.UTC().Format(time.RFC3339)
 	}
 	t.WindowExtra = set.WindowExtra
+	if len(set.EligibleRowsNotFetchedByProject) > 0 {
+		t.EligibleRowsNotFetchedByProject = make(map[string]int, len(set.EligibleRowsNotFetchedByProject))
+		for bucket, n := range set.EligibleRowsNotFetchedByProject {
+			t.EligibleRowsNotFetchedByProject[bucket] = n
+		}
+	}
 	if len(set.ValidityExcludedByBucket) > 0 {
 		t.ValidityExcludedByBucket = make(map[string]int, len(set.ValidityExcludedByBucket))
 		for bucket, n := range set.ValidityExcludedByBucket {

@@ -303,7 +303,7 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 		mem, glob := sessionRowsFrom(items)
 		return len(formatSessionContext(projectID, frame.project, nil, mem, frame.learned, frame.tasks, frame.decisions, frame.interactionCount, glob, tallyFor(trace, len(mem), len(glob)), frame.cwd))
 	}
-	res, err := assemble.Run(ctx, store, assemble.Request{
+	req := assemble.Request{
 		ProjectID: projectID,
 		Query:     "",
 		Source:    assemble.SourceSessionStart,
@@ -311,11 +311,11 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 		Now:       now,
 		Scope:     cfg.Injection.SessionScope,
 		Budget:    budget,
-		Record:    record,
 		Covered:   frame.covered,
 		SessionID: sessionID,
 		Logger:    sessionLog(),
-	})
+	}
+	res, err := assemble.Run(ctx, store, req)
 	if err != nil {
 		slog.Warn("ghost: session-start assembly failed, so the block has no memory rows", "error", err)
 		return nil, nil, sessionTally{cut: frame.cut}
@@ -324,6 +324,23 @@ func loadSessionPassive(ctx context.Context, store *memory.Store, cfg *config.Co
 	tally = tallyFor(res.Trace, len(memories), len(globals))
 	if tally.globals.Total() == 0 && tally.project.WithheldNote() != "" {
 		tally.emptyNote = assemble.EmptyNote(res)
+	}
+	if record != nil && res.Trace != nil {
+		req.Record = record
+		if projectID != "" && projectID != memory.GlobalProjectID {
+			projectReq := req
+			projectReq.ProjectID = projectID
+			globalReq := req
+			globalReq.ProjectID = memory.GlobalProjectID
+			assemble.RecordResult(ctx, projectReq, assemble.BucketResult(res, projectID))
+			assemble.RecordResult(ctx, globalReq, assemble.BucketResult(res, memory.GlobalProjectID))
+		} else {
+			globalReq := req
+			if globalReq.ProjectID == "" {
+				globalReq.ProjectID = memory.GlobalProjectID
+			}
+			assemble.RecordResult(ctx, globalReq, res)
+		}
 	}
 	return memories, globals, tally
 }
