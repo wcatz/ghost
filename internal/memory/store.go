@@ -4803,7 +4803,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		return (overflowKept[id] || scopeKept[id]) && !moved[id]
 	}
 	verbatimOfKept := func(m Memory) bool {
-		if len(m.ReplacesIDs) != 0 || m.RestatesID != "" || m.Scope != nil {
+		if len(m.ReplacesIDs) != 0 || m.Scope != nil {
 			return false
 		}
 		found := false
@@ -4918,7 +4918,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		}
 	}
 	for i, m := range memories {
-		if dropEmission[i] || m.Scope != nil || (len(m.ReplacesIDs) == 0 && m.RestatesID == "") {
+		if dropEmission[i] || m.Scope != nil || len(m.ReplacesIDs) == 0 {
 			continue
 		}
 		stored, ok := reuseFor[i]
@@ -4939,7 +4939,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 	keptAsIs := make(map[int]bool)
 	keptClaimed := make(map[string]bool)
 	for i, m := range memories {
-		if dropEmission[i] || len(m.ReplacesIDs) != 0 || m.RestatesID != "" || m.Scope != nil {
+		if dropEmission[i] || len(m.ReplacesIDs) != 0 || m.Scope != nil {
 			continue
 		}
 		if _, ok := reuseFor[i]; ok {
@@ -5263,7 +5263,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		// emission whose text matches a refusal-kept row is already stored.
 		for k := range plans {
 			w := plans[k].written
-			if plans[k].useStored || len(w.ReplacesIDs) != 0 || w.RestatesID != "" || w.Scope != nil {
+			if plans[k].useStored || len(w.ReplacesIDs) != 0 || w.Scope != nil {
 				continue
 			}
 			for _, c := range candidates {
