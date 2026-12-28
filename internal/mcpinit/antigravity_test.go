@@ -350,13 +350,7 @@ func TestInstallAntigravityMCP(t *testing.T) {
 	if changed, err := installAntigravityMCP(&w, bin, false); err != nil || !changed {
 		t.Fatalf("install = changed %v, err %v", changed, err)
 	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode().Perm() != 0o640 {
-		t.Errorf("mode = %v, want the file's own 0640 kept", fi.Mode().Perm())
-	}
+	assertFileMode(t, path, 0o640) // the file's own mode is kept
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -398,6 +392,7 @@ func TestStatusAntigravityReportsEntry(t *testing.T) {
 	setHome(t, home)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir()) // status reads the working directory's own hooks.json
 	var w bytes.Buffer
 	healthy, err := StatusAntigravity(&w)
 	if err != nil {
@@ -427,20 +422,21 @@ func TestAntigravityGhostHooks(t *testing.T) {
 	writeFile(t, filepath.Join(cfgDir, "plugins", "off", "hooks.json"), `{"g":{"Stop":[{"command":"ghost hook stop --source antigravity"}]}}`)
 	writeFile(t, filepath.Join(cfgDir, "plugins", "on", "hooks", "hooks.json"), `{"g":{"Stop":[{"command":"ghost hook stop --source antigravity"}]}}`)
 
-	got := antigravityGhostHooks(home)
+	got := antigravityGhostHooks(home, "")
 	want := map[string]string{"SessionStart": filepath.Join(cfgDir, "plugins", "on", "hooks.json")}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("hooks = %v, want %v", got, want)
 	}
 
 	writeFile(t, filepath.Join(cfgDir, "hooks.json"), `{"g":{"Stop":[{"matcher":"","hooks":[{"command":"/opt/bin/ghost hook stop --source antigravity"}]}]}}`)
-	if got := antigravityGhostHooks(home); got["Stop"] != filepath.Join(cfgDir, "hooks.json") {
+	if got := antigravityGhostHooks(home, ""); got["Stop"] != filepath.Join(cfgDir, "hooks.json") {
 		t.Errorf("global Stop hook not found: %v", got)
 	}
 
 	setHome(t, home)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
 	var w bytes.Buffer
 	reportAntigravityHooks(&w)
 	for _, line := range []string{"✓ SessionStart hook runs ghost", "✓ Stop hook runs ghost"} {
@@ -455,6 +451,119 @@ func TestAntigravityGhostHooks(t *testing.T) {
 	reportAntigravityHooks(&w)
 	if !strings.Contains(w.String(), "! no Stop hook runs ghost (MCP only)") {
 		t.Errorf("status does not report the missing Stop hook:\n%s", w.String())
+	}
+}
+
+// TestStatusAntigravityFindsWorkspaceHooks: hooks wired only in the workspace's
+// .agents/hooks.json are reported, from the repository root and from a
+// directory below it, and a file above the repository root is not read.
+func TestStatusAntigravityFindsWorkspaceHooks(t *testing.T) {
+	home := t.TempDir()
+	setHome(t, home)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	const hooks = `{"ghost":{"SessionStart":[{"type":"command","command":"ghost hook session-start --source antigravity"}],` +
+		`"Stop":[{"type":"command","command":"ghost hook stop --source antigravity"}]}}`
+	above := t.TempDir()
+	repo := filepath.Join(above, "repo")
+	sub := filepath.Join(repo, "sub")
+	for _, d := range []string{filepath.Join(repo, ".git"), sub} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeFile(t, filepath.Join(above, ".agents", "hooks.json"), hooks)
+	if got := antigravityGhostHooks(home, sub); len(got) != 0 {
+		t.Errorf("a hooks.json above the repository root was read: %v", got)
+	}
+
+	path := filepath.Join(repo, ".agents", "hooks.json")
+	writeFile(t, path, hooks)
+	want := map[string]string{"SessionStart": path, "Stop": path}
+	for _, cwd := range []string{repo, sub} {
+		if got := antigravityGhostHooks(home, cwd); !reflect.DeepEqual(got, want) {
+			t.Errorf("hooks from %s = %v, want %v", cwd, got, want)
+		}
+		t.Chdir(cwd)
+		var w bytes.Buffer
+		if _, err := StatusAntigravity(&w); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range []string{"✓ SessionStart hook runs ghost: ", "✓ Stop hook runs ghost: "} {
+			if !strings.Contains(w.String(), line) {
+				t.Errorf("status from %s lacks %q:\n%s", cwd, line, w.String())
+			}
+		}
+		if strings.Contains(w.String(), "hook runs ghost (MCP only)") {
+			t.Errorf("status from %s reports a wired hook as missing:\n%s", cwd, w.String())
+		}
+	}
+	// Outside a repository only the working directory's own file is read.
+	bare := t.TempDir()
+	writeFile(t, filepath.Join(bare, ".agents", "hooks.json"), hooks)
+	if got := antigravityGhostHooks(home, bare); len(got) != 2 {
+		t.Errorf("hooks in a workspace with no repository = %v, want both events", got)
+	}
+}
+
+// TestAntigravityGhostEntryJudgesTheFileItRuns: a registration is current when
+// its command resolves to this ghost binary, however it is spelled, and init
+// leaves such an entry byte for byte alone. Any other program is drift, one
+// named ghost included.
+func TestAntigravityGhostEntryJudgesTheFileItRuns(t *testing.T) {
+	binDir, otherDir := t.TempDir(), t.TempDir()
+	bin := writeStub(t, binDir, "ghost")
+	sibling := writeStub(t, otherDir, "ghost")
+	other := writeStub(t, otherDir, "not-it")
+	t.Setenv("PATH", binDir)
+
+	type entryCase struct {
+		name, command, ghostBin string
+		args                    []string
+		want                    bool
+	}
+	mcp := []string{"mcp"}
+	cases := []entryCase{
+		{"the absolute path", bin, bin, mcp, true},
+		{"ghost on PATH", "ghost", bin, mcp, true},
+		{"ghost on PATH with the wrong arguments", "ghost", bin, []string{"serve"}, false},
+		{"a different binary", other, bin, mcp, false},
+		{"a different binary named ghost", sibling, bin, mcp, false},
+		{"a command that is not there", filepath.Join(otherDir, "gone", "ghost"), bin, mcp, false},
+		{"no command", "", bin, mcp, false},
+		{"no ghost binary, a command named ghost", sibling, "", mcp, true},
+		{"no ghost binary, another command", other, "", mcp, false},
+		{"no ghost binary and no command", "", "", mcp, false},
+	}
+	link := stubPath(otherDir, "ghost-link")
+	if err := os.Symlink(bin, link); err != nil {
+		t.Logf("symlink case not run: %v", err)
+	} else {
+		cases = append(cases, entryCase{"a symlink onto the binary", link, bin, mcp, true})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(map[string]any{"mcpServers": map[string]any{
+				"ghost": map[string]any{"command": tc.command, "args": tc.args}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			present, current, _, err := antigravityGhostEntry(data, tc.ghostBin)
+			if err != nil || !present || current != tc.want {
+				t.Fatalf("entry = present %v, current %v, err %v; want current %v", present, current, err, tc.want)
+			}
+			if tc.ghostBin == "" {
+				return // init refuses to run without a ghost binary
+			}
+			out, changed, err := mergeAntigravityMCPConfig(data, tc.ghostBin)
+			if err != nil || changed == tc.want {
+				t.Fatalf("merge = changed %v, err %v; want changed %v", changed, err, !tc.want)
+			}
+			if tc.want && !bytes.Equal(out, data) {
+				t.Errorf("a current entry was rewritten:\n%s", out)
+			}
+		})
 	}
 }
 
@@ -504,8 +613,30 @@ func TestAntigravityInstructionTexts(t *testing.T) {
 		{"global rule with no frontmatter", func(t *testing.T, home, _ string) {
 			writeFile(t, filepath.Join(cfg(home), "rules", "git.md"), sampleInstructions)
 		}, false},
-		{"~/.gemini/GEMINI.md is not a loaded file", func(t *testing.T, home, _ string) {
+		{"global ~/.gemini/GEMINI.md", func(t *testing.T, home, _ string) {
 			writeFile(t, filepath.Join(home, ".gemini", "GEMINI.md"), sampleInstructions)
+		}, true},
+		{"global ~/.gemini/AGENTS.md", func(t *testing.T, home, _ string) {
+			writeFile(t, filepath.Join(home, ".gemini", "AGENTS.md"), sampleInstructions)
+		}, true},
+		{"global ~/.gemini/config/AGENTS.md", func(t *testing.T, home, _ string) {
+			writeFile(t, filepath.Join(cfg(home), "AGENTS.md"), sampleInstructions)
+		}, true},
+		{"a global GEMINI.md spends the budget", func(t *testing.T, home, _ string) {
+			writeFile(t, filepath.Join(cfg(home), "rules", "git.md"), alwaysOnRule)
+			writeFile(t, filepath.Join(home, ".gemini", "GEMINI.md"), strings.Repeat("filler line\n", antigravityRulesBudgetBytes/12+1))
+		}, false},
+		{"a global AGENTS.md past the read ceiling", func(t *testing.T, home, _ string) {
+			writeFile(t, filepath.Join(cfg(home), "rules", "git.md"), alwaysOnRule)
+			writeFile(t, filepath.Join(home, ".gemini", "AGENTS.md"), strings.Repeat("x", maxHostConfigFileBytes+1))
+		}, false},
+		{"plugin under a config.json past the read ceiling", func(t *testing.T, home, _ string) {
+			writeFile(t, filepath.Join(cfg(home), "config.json"), `{"plugins":{"kit":{"enabled":true}}}`+strings.Repeat(" ", maxHostConfigFileBytes))
+			plugin(t, home, "kit", `{"name":"kit"}`, alwaysOnRule)
+		}, false},
+		{"an unreadable manifest is not answered for by another spelling", func(t *testing.T, home, _ string) {
+			plugin(t, home, "kit", `{"disabled":true}`+strings.Repeat(" ", maxHostConfigFileBytes), alwaysOnRule)
+			writeFile(t, filepath.Join(cfg(home), "plugins", "kit", ".antigravity-plugin", "plugin.json"), `{"name":"kit"}`)
 		}, false},
 		{"plugin enabled in config.json", func(t *testing.T, home, _ string) {
 			writeFile(t, filepath.Join(cfg(home), "config.json"), `{"plugins":{"kit":{"enabled":true}}}`)
@@ -595,8 +726,32 @@ func TestAntigravityInstructionTexts(t *testing.T) {
 	}
 }
 
-// TestAntigravityInstructionTextsEmptyCWD: with no cwd only the global root is
-// read; a workspace file is not.
+// TestAntigravityGlobalInstructionFileCountsOnce: a session working inside
+// ~/.gemini reaches the global GEMINI.md on its walk as well, and a symlinked
+// AGENTS.md is the same file again. Antigravity applies a rule file once per
+// resolved path, so a file over half the budget must not be counted twice and
+// put the set over it.
+func TestAntigravityGlobalInstructionFileCountsOnce(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".gemini", "GEMINI.md")
+	writeFile(t, path, sampleInstructions+"\n"+strings.Repeat("filler line\n", antigravityRulesBudgetBytes*6/10/12))
+	cwd := filepath.Join(home, ".gemini", "scratch", "work")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !agyCovers(cwd, home) {
+		t.Error("the global GEMINI.md was counted twice for a cwd inside ~/.gemini")
+	}
+	if err := os.Symlink(path, filepath.Join(home, ".gemini", "AGENTS.md")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if !agyCovers(cwd, home) {
+		t.Error("a symlink to the global GEMINI.md was counted as a second file")
+	}
+}
+
+// TestAntigravityInstructionTextsEmptyCWD: with no cwd only the global files
+// are read; a workspace file is not.
 func TestAntigravityInstructionTextsEmptyCWD(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, filepath.Join(home, ".gemini", "config", "rules", "git.md"), alwaysOnRule)
@@ -672,24 +827,32 @@ func addGlobalRule(t *testing.T, fx antigravityFixture) {
 	}
 }
 
-// TestRenderSessionContextForAntigravityWithholdsAlwaysOnRules: a global that
-// restates an always_on rule in ~/.gemini/config/rules is left out of an
-// Antigravity block and kept without a source; one that restates only
-// ~/.gemini/GEMINI.md, which Antigravity does not load, is kept.
-func TestRenderSessionContextForAntigravityWithholdsAlwaysOnRules(t *testing.T) {
-	fx := newAntigravityFixture(t)
-	addGlobalRule(t, fx)
-	writeFile(t, filepath.Join(fx.home, ".gemini", "GEMINI.md"), sampleInstructions)
-	if agy := RenderSessionContextFor(fx.projDir, hostevent.SourceAntigravity); !strings.Contains(agy, "GEMCOVR1") {
-		t.Fatalf("a rule only ~/.gemini/GEMINI.md states was withheld:\n%s", agy)
-	}
-
-	writeFile(t, filepath.Join(fx.home, ".gemini", "config", "rules", "git.md"), alwaysOnRule)
-	if plain := RenderSessionContext(fx.projDir); !strings.Contains(plain, "GEMCOVR1") {
-		t.Fatalf("without a source the rule must stay:\n%s", plain)
-	}
-	if agy := RenderSessionContextFor(fx.projDir, hostevent.SourceAntigravity); strings.Contains(agy, "GEMCOVR1") {
-		t.Errorf("antigravity block repeats an always_on rule it already loaded:\n%s", agy)
+// TestRenderSessionContextForAntigravityWithholdsGlobalRules: a memory that
+// restates a rule in a file Antigravity loads in every session (an always_on
+// rule in ~/.gemini/config/rules, or the global GEMINI.md or AGENTS.md) is left
+// out of an Antigravity block for a project outside ~/.gemini, and kept without
+// a source. With none of those files it is kept.
+func TestRenderSessionContextForAntigravityWithholdsGlobalRules(t *testing.T) {
+	for _, tc := range []struct{ name, file, body string }{
+		{"no global file", "", ""},
+		{"config/rules always_on", filepath.Join("config", "rules", "git.md"), alwaysOnRule},
+		{"GEMINI.md", "GEMINI.md", sampleInstructions},
+		{"AGENTS.md", "AGENTS.md", sampleInstructions},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newAntigravityFixture(t)
+			addGlobalRule(t, fx)
+			if tc.file != "" {
+				writeFile(t, filepath.Join(fx.home, ".gemini", tc.file), tc.body)
+			}
+			if plain := RenderSessionContext(fx.projDir); !strings.Contains(plain, "GEMCOVR1") {
+				t.Fatalf("without a source the rule must stay:\n%s", plain)
+			}
+			withheld := !strings.Contains(RenderSessionContextFor(fx.projDir, hostevent.SourceAntigravity), "GEMCOVR1")
+			if want := tc.file != ""; withheld != want {
+				t.Errorf("withheld = %v, want %v", withheld, want)
+			}
+		})
 	}
 }
 

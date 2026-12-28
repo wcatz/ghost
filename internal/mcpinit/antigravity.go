@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -126,9 +127,10 @@ func antigravityMCPConfigPath() (string, error) {
 }
 
 // antigravityGhostEntry reads Ghost's entry from an Antigravity MCP config:
-// whether it is present, whether it runs ghostBin with args ["mcp"], and
-// whether the user has disabled it there. A file that is not a JSON object, or
-// whose mcpServers or ghost entry is not one, is an error.
+// whether it is present, whether it runs ghostBin with args ["mcp"]
+// (antigravityCommandIsGhost), and whether the user has disabled it there. A
+// file that is not a JSON object, or whose mcpServers or ghost entry is not
+// one, is an error.
 func antigravityGhostEntry(data []byte, ghostBin string) (present, current, disabled bool, err error) {
 	_, _, entry, err := decodeAntigravityMCPConfig(data)
 	if err != nil {
@@ -148,8 +150,23 @@ func antigravityGhostEntry(data []byte, ghostBin string) (present, current, disa
 	if raw, ok := entry["disabled"]; ok {
 		_ = json.Unmarshal(raw, &disabled)
 	}
-	current = command == ghostBin && len(args) == 1 && args[0] == "mcp"
+	current = antigravityCommandIsGhost(command, ghostBin) && len(args) == 1 && args[0] == "mcp"
 	return true, current, disabled, nil
+}
+
+// antigravityCommandIsGhost reports whether a registered command runs ghostBin.
+// It is judged by the file it resolves to, the rule the Claude and opencode
+// registrations follow (mcpCommandIsGhost), so a bare "ghost" on PATH or a
+// symlink onto the binary is current; the exact path init writes always is.
+func antigravityCommandIsGhost(command, ghostBin string) bool {
+	if command == "" {
+		return false
+	}
+	if command == ghostBin {
+		return true
+	}
+	resolved, err := exec.LookPath(command)
+	return err == nil && mcpCommandIsGhost(resolved, ghostBin)
 }
 
 func decodeAntigravityMCPConfig(data []byte) (top, servers, entry map[string]json.RawMessage, err error) {
@@ -397,15 +414,18 @@ var antigravityHookEvents = []string{"SessionStart", "Stop"}
 
 // antigravityGhostHooks reports, for each lifecycle event, the first hooks.json
 // that runs a command mentioning ghost for it. It reads the global
-// ~/.gemini/config/hooks.json and the root hooks.json of each plugin confirmed
+// ~/.gemini/config/hooks.json, the root hooks.json of each plugin confirmed
 // enabled (Antigravity reads a plugin's hooks.json from the plugin root only),
-// skipping a named hook set to "enabled": false.
-func antigravityGhostHooks(home string) map[string]string {
+// and the workspace's .agents/hooks.json (antigravityWorkspaceHookFiles),
+// skipping a named hook set to "enabled": false. An empty cwd reads no
+// workspace file.
+func antigravityGhostHooks(home, cwd string) map[string]string {
 	cfgDir := filepath.Join(home, ".gemini", "config")
 	files := []string{filepath.Join(cfgDir, "hooks.json")}
 	for _, dir := range antigravityEnabledPluginDirs(home) {
 		files = append(files, filepath.Join(dir, "hooks.json"))
 	}
+	files = append(files, antigravityWorkspaceHookFiles(cwd)...)
 	found := map[string]string{}
 	for _, path := range files {
 		data, err := readHostConfigFile(path)
@@ -436,6 +456,28 @@ func antigravityGhostHooks(home string) map[string]string {
 	return found
 }
 
+// antigravityWorkspaceHookFiles lists where a session in cwd may keep its
+// workspace hooks: .agents/hooks.json in each directory from cwd up to the
+// repository root, the walk Antigravity finds .agents directories on, or in cwd
+// alone when there is no repository. Only the .agents spelling is documented
+// for hooks.
+func antigravityWorkspaceHookFiles(cwd string) []string {
+	if cwd == "" {
+		return nil
+	}
+	root := gitRootOf(cwd)
+	if root == "" {
+		root = cwd
+	}
+	var files []string
+	for dir := cwd; ; dir = filepath.Dir(dir) {
+		files = append(files, filepath.Join(dir, ".agents", "hooks.json"))
+		if dir == root {
+			return files
+		}
+	}
+}
+
 // hookHandlersRunGhost reports whether a hooks.json event value has a command
 // handler mentioning ghost, in the flat form (a list of handlers) or the
 // grouped form (a list of {matcher, hooks}).
@@ -462,21 +504,23 @@ func hookHandlersRunGhost(raw json.RawMessage) bool {
 	return false
 }
 
-// reportAntigravityHooks prints the lifecycle hook wiring for status. A missing
-// event is a note, not a failure: the MCP server works without the hooks, and
-// they are the user's or a plugin's to provide.
+// reportAntigravityHooks prints the lifecycle hook wiring for status, as a
+// session in the current directory would load it. A missing event is a note, not
+// a failure: the MCP server works without the hooks, and they are the user's or
+// a plugin's to provide.
 func reportAntigravityHooks(w io.Writer) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
 	}
-	found := antigravityGhostHooks(home)
+	cwd, _ := os.Getwd()
+	found := antigravityGhostHooks(home, cwd)
 	for _, event := range antigravityHookEvents {
 		if path, ok := found[event]; ok {
 			_, _ = fmt.Fprintf(w, "  ✓ %s hook runs ghost: %s\n", event, path)
 			continue
 		}
-		_, _ = fmt.Fprintf(w, "  ! no %s hook runs ghost (MCP only): wire `ghost hook %s --source antigravity` in ~/.gemini/config/hooks.json or an enabled plugin's hooks.json\n",
+		_, _ = fmt.Fprintf(w, "  ! no %s hook runs ghost (MCP only): wire `ghost hook %s --source antigravity` in ~/.gemini/config/hooks.json, the workspace's .agents/hooks.json or an enabled plugin's hooks.json\n",
 			event, map[string]string{"SessionStart": "session-start", "Stop": "stop"}[event])
 	}
 }

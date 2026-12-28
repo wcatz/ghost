@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wcatz/ghost/internal/claudeimport"
+	"github.com/wcatz/ghost/internal/hostevent"
 	"github.com/wcatz/ghost/internal/memory"
 )
 
@@ -392,4 +393,63 @@ func TestWriteRedirects_AFIFOAtTheRedirectPathIsRefused(t *testing.T) {
 	}
 	// The FIFO must still be there.
 	requireFIFO(t, target)
+}
+
+// TestAntigravityFIFOsNeverBlock: a session start (InstructionCover) and `ghost
+// mcp status --client antigravity` read Antigravity's config.json, plugin
+// manifests, rule files and hooks.json. A FIFO at any of them returns at once,
+// and one that leaves the plugin's state unknown withholds nothing over it.
+func TestAntigravityFIFOsNeverBlock(t *testing.T) {
+	kit := filepath.Join(".gemini", "config", "plugins", "kit")
+	for _, tc := range []struct {
+		name, fifo string
+		covered    bool
+	}{
+		{"control: no FIFO", "", true},
+		{"config.json", filepath.Join(".gemini", "config", "config.json"), false},
+		{"plugin.json", filepath.Join(kit, "plugin.json"), false},
+		{"global GEMINI.md", filepath.Join(".gemini", "GEMINI.md"), true},
+		{"mcp_config.json", filepath.Join(".gemini", "config", "mcp_config.json"), true},
+		{"plugin hooks.json", filepath.Join(kit, "hooks.json"), true},
+		{"workspace hooks.json", filepath.Join("ws", ".agents", "hooks.json"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			setHome(t, home)
+			t.Setenv("XDG_DATA_HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv("GHOST_EMBEDDING_ENABLED", "false")
+			t.Setenv("PATH", writeStubGhost(t))
+			ws := filepath.Join(home, "ws")
+			if err := os.MkdirAll(ws, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(ws)
+			writeFile(t, filepath.Join(home, kit, "rules", "git.md"), alwaysOnRule)
+			// A second manifest spelling says enabled; it must not answer for
+			// an unreadable first one.
+			writeFile(t, filepath.Join(home, kit, ".antigravity-plugin", "plugin.json"), `{"name":"kit"}`)
+			if tc.fifo != "" {
+				plantFIFO(t, filepath.Join(home, tc.fifo))
+			}
+
+			var covered bool
+			var out bytes.Buffer
+			var err error
+			withHostConfigDeadline(t, func() {
+				cover := InstructionCover(hostevent.SourceAntigravity, ws)
+				covered = cover != nil && cover(coveredRule)
+				_, err = StatusAntigravity(&out)
+			})
+			if err != nil {
+				t.Fatalf("StatusAntigravity: %v", err)
+			}
+			if covered != tc.covered {
+				t.Errorf("covered = %v, want %v", covered, tc.covered)
+			}
+			if tc.fifo != "" {
+				requireFIFO(t, filepath.Join(home, tc.fifo))
+			}
+		})
+	}
 }

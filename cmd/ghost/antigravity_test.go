@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/wcatz/ghost/internal/hostevent"
@@ -23,7 +24,11 @@ func TestMCPInitTargetsIncludeAntigravity(t *testing.T) {
 
 func TestDetectClientsFindsAgy(t *testing.T) {
 	dir := t.TempDir()
-	writeStub(t, dir, "agy")
+	stub := "agy"
+	if runtime.GOOS == "windows" {
+		stub = "agy.exe" // LookPath finds only PATHEXT names there
+	}
+	writeStub(t, dir, stub)
 	isolateClientLookup(t)
 	t.Setenv("PATH", dir)
 	got := detectClients()

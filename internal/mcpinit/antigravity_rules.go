@@ -3,22 +3,25 @@ package mcpinit
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
 // Antigravity's rule loading, as its customization guide (agy-customizations:
-// SKILL.md, docs/rules.md, docs/plugins.md) states it:
+// SKILL.md, docs/rules.md, docs/plugins.md) and its rules page
+// (antigravity.google/docs/rules) state it:
 //
 //   - GEMINI.md and AGENTS.md are found by walking up from the agent's
 //     working directory to the repository root, and are always active.
+//   - ~/.gemini/ and ~/.gemini/config/ may each hold a global GEMINI.md and
+//     AGENTS.md, which are always active in every session.
 //   - .agents/rules/*.md is found on the same walk, and ~/.gemini/config/ is
 //     the global customization root. A rule file carries a trigger in its
 //     frontmatter and only an always_on rule is loaded unconditionally; the
 //     guide does not say what a rule file without a trigger gets.
 //   - A plugin's rules/ are loaded only while the plugin is enabled.
+//   - A rule file is applied once per conversation, keyed by its resolved path.
 //   - Each rule file is capped at 24,000 bytes, after its @[label](path)
 //     includes expand, and truncated on line boundaries.
 //   - Always-on and global rules share a 20,000-token budget; a rule over it
@@ -44,6 +47,10 @@ const (
 // spellings count against the budget but are never trusted.
 var antigravityCustomizationDirs = []string{".agents", ".agent", "_agents", "_agent"}
 
+// antigravityInstructionFiles are the standalone rule files Antigravity always
+// loads, from its global directories and from every directory on the walk.
+var antigravityInstructionFiles = []string{"GEMINI.md", "AGENTS.md"}
+
 // antigravityRule is one rule file Antigravity may inline.
 type antigravityRule struct {
 	// text is what Ghost may withhold over: the file as Antigravity inlines
@@ -57,19 +64,24 @@ type antigravityRule struct {
 
 // antigravityInstructionTexts returns the rule texts an Antigravity agent
 // working in cwd certainly has in its prompt, or nil when Ghost cannot be sure
-// of any. An empty cwd reads only the global root.
+// of any. An empty cwd reads only the global files.
 func antigravityInstructionTexts(cwd, home string) []string {
 	var rules []antigravityRule
 	unsure := false
 	seen := map[string]bool{}
 	// add reads one candidate. A file Antigravity might inline counts against
 	// the budget whether or not Ghost trusts it, and one Ghost cannot size
-	// makes the whole set unsure.
+	// makes the whole set unsure. A file reached twice (a walk inside ~/.gemini,
+	// or a symlink) counts once, as Antigravity applies it.
 	add := func(path string, standalone, trusted bool) {
-		if seen[path] {
+		key := path
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			key = resolved
+		}
+		if seen[key] {
 			return
 		}
-		seen[path] = true
+		seen[key] = true
 		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
 			return
 		}
@@ -105,6 +117,11 @@ func antigravityInstructionTexts(cwd, home string) []string {
 	if home != "" {
 		cfgDir := filepath.Join(home, ".gemini", "config")
 		declares(cfgDir)
+		for _, dir := range []string{filepath.Join(home, ".gemini"), cfgDir} {
+			for _, name := range antigravityInstructionFiles {
+				add(filepath.Join(dir, name), true, true)
+			}
+		}
 		for _, p := range sortedGlob(filepath.Join(cfgDir, "rules", "*.md")) {
 			add(p, false, true)
 		}
@@ -130,7 +147,7 @@ func antigravityInstructionTexts(cwd, home string) []string {
 		root := gitRootOf(cwd)
 		for dir := cwd; ; {
 			trusted := dir == cwd || root != ""
-			for _, name := range []string{"GEMINI.md", "AGENTS.md"} {
+			for _, name := range antigravityInstructionFiles {
 				add(filepath.Join(dir, name), true, trusted)
 			}
 			for _, c := range antigravityCustomizationDirs {
@@ -187,18 +204,17 @@ func gitRootOf(dir string) string {
 
 // readAntigravityRule reads a rule file as Antigravity inlines it: whole when
 // it is at most antigravityRuleFileCap bytes, else cut back to the last line
-// that ends within the cap. ok is false when the file cannot be read, when it
-// holds an @[label](path) include (whose expansion Ghost cannot size and which
-// would move the cut), or when its first line alone is over the cap.
+// that ends within the cap. ok is false when readHostConfigFile refuses the
+// file (unreadable, not regular, or past its size ceiling), when it holds an
+// @[label](path) include (whose expansion Ghost cannot size and which would
+// move the cut), or when its first line alone is over the cap.
 func readAntigravityRule(path string) (string, bool) {
-	f, err := os.Open(path)
+	data, err := readHostConfigFile(path)
 	if err != nil {
 		return "", false
 	}
-	data, err := io.ReadAll(io.LimitReader(f, antigravityRuleFileCap+1))
-	_ = f.Close()
-	if err != nil {
-		return "", false
+	if len(data) > antigravityRuleFileCap+1 {
+		data = data[:antigravityRuleFileCap+1]
 	}
 	if bytes.Contains(data, []byte("@[")) {
 		return "", false
@@ -255,7 +271,7 @@ const (
 // file exists but cannot be read as that shape, and then no plugin is
 // confirmed enabled.
 func antigravityPluginStates(path string) (map[string]json.RawMessage, bool) {
-	data, err := os.ReadFile(path)
+	data, err := readHostConfigFile(path)
 	if os.IsNotExist(err) {
 		return nil, true
 	}
@@ -295,9 +311,14 @@ func antigravityPluginState(dir string, states map[string]json.RawMessage) plugi
 		return pluginDisabled
 	}
 	for _, m := range []string{"plugin.json", filepath.Join(".antigravity-plugin", "plugin.json"), filepath.Join(".gemini-plugin", "plugin.json")} {
-		data, err := os.ReadFile(filepath.Join(dir, m))
-		if err != nil {
+		data, err := readHostConfigFile(filepath.Join(dir, m))
+		if os.IsNotExist(err) {
 			continue
+		}
+		if err != nil {
+			// The manifest is there and may say "disabled": true, so another
+			// spelling must not answer for it.
+			return pluginUnknown
 		}
 		var manifest map[string]json.RawMessage
 		if err := json.Unmarshal(data, &manifest); err != nil || manifest == nil {
