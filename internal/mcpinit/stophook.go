@@ -280,9 +280,25 @@ func spawnLifecycleIfConfigured(cwd, source string, stderr io.Writer) {
 	}
 
 	if !safeProjectIDComponent(projectID) {
+		// Reflect over a project with nothing to consolidate is a no-op, whatever
+		// the id looks like, so the refusal does not name it. Resolve and
+		// supersede are named whenever they are enabled: their work is not
+		// counted here.
+		refused := *cfg
+		if refused.Reflection.AutoReflect && nothingToConsolidate(store, projectID) {
+			refused.Reflection.AutoReflect = false
+			if !refused.Reflection.AutoResolve && !refused.Reflection.AutoSupersede {
+				// The run a safe id gets here succeeds and clears an earlier
+				// marker. No run can start for this id, so clear it here.
+				if err := ClearLifecycleFailure(projectID); err != nil && stderr != nil {
+					_, _ = fmt.Fprintf(stderr, "ghost hook: cannot clear the lifecycle failure marker: %s\n", withoutPath(err))
+				}
+				return
+			}
+		}
 		slog.Warn("lifecycle spawn: refusing a project id that is not a safe filename component",
 			"project_id", memory.RefusalArg("project id", projectID))
-		recordSpawnFailure(projectID, cfg, errors.New(UnsafeProjectIDError), stderr)
+		recordSpawnFailure(projectID, &refused, errors.New(UnsafeProjectIDError), stderr)
 		return
 	}
 	pidPath := filepath.Join(dataDir, "lifecycle-"+projectID+".pid")
@@ -346,6 +362,13 @@ var startLifecycleChild = func(cmd *exec.Cmd) error {
 	return nil
 }
 
+// nothingToConsolidate reports a confident zero: a count error is not one, so
+// the caller keeps its failure record rather than assuming there is no work.
+func nothingToConsolidate(store *memory.Store, projectID string) bool {
+	n, err := store.CountConsolidatableMemories(context.Background(), projectID)
+	return err == nil && n == 0
+}
+
 func recordReflectSkipMarker(cwd string, stderr io.Writer) {
 	dataDir, err := config.DataDirPath()
 	if err != nil {
@@ -365,6 +388,14 @@ func recordReflectSkipMarker(cwd string, stderr io.Writer) {
 	if projectID == "" || projectID == memory.GlobalProjectID {
 		return
 	}
+	// A project with nothing left for reflect to consolidate is a successful
+	// no-op, not a paused-maintenance failure: never write a marker for it,
+	// including the unsafe-id refusal's. An earlier marker stays, whatever the
+	// id: without a backend no phase ran, and only a run that did clears one
+	// (FinishLifecycleRun).
+	if nothingToConsolidate(store, projectID) {
+		return
+	}
 	if !safeProjectIDComponent(projectID) {
 		slog.Warn("lifecycle spawn: refusing a project id that is not a safe filename component",
 			"project_id", memory.RefusalArg("project id", projectID))
@@ -373,12 +404,11 @@ func recordReflectSkipMarker(cwd string, stderr io.Writer) {
 		}
 		return
 	}
-	// A project with nothing left for reflect to consolidate is a successful
-	// no-op, and a project above the input bound is a clean skip; neither is a
-	// paused-maintenance failure, so never leave a marker for them. A count
-	// error keeps the failure record rather than assuming either skipped case.
+	// A project above the input bound is a clean skip for reflect, not a
+	// paused-maintenance failure, so never leave a marker for it. A count error
+	// keeps the failure record rather than assuming the project is over the bound.
 	if n, err := store.CountConsolidatableMemories(context.Background(), projectID); err == nil &&
-		(n == 0 || n > reflection.MaxConsolidationInput) {
+		n > reflection.MaxConsolidationInput {
 		return
 	}
 	if err := WriteLifecycleFailure(projectID, []string{"reflect"}, NoLLMBackendError); err != nil && stderr != nil {
