@@ -5213,7 +5213,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 				if _, taken := successorOf[c.id]; taken {
 					continue
 				}
-				if !(slices.Contains(w.ReplacesIDs, c.id) || c.id == w.RestatesID) || !compatible(k, c) {
+				if (!slices.Contains(w.ReplacesIDs, c.id) && c.id != w.RestatesID) || !compatible(k, c) {
 					continue
 				}
 				own = append(own, c)
