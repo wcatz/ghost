@@ -175,6 +175,7 @@ func TestSpawnLifecycle_ReflectOnlyNoLLMUnsafeProjectIDRecordsUnsafeMarker(t *te
 	}
 	const id = "bad/id"
 	seedProject(t, dataHome, id, canonical, "Bad Project")
+	seedHookMemory(t, dataHome, id, "a consolidatable note", "mcp")
 	if safeProjectIDComponent(id) {
 		t.Fatalf("test setup: %q must be unsafe for a path", id)
 	}
@@ -246,6 +247,7 @@ func TestSpawnLifecycle_ReflectOnlyNoLLMTokenShapedUnsafeIDWithholdsMarkerProjec
 	tokenSegment := "ghp_" + strings.Repeat("a", 36)
 	id := "org/" + tokenSegment + "/repo"
 	seedProject(t, dataHome, id, canonical, "Unsafe Project")
+	seedHookMemory(t, dataHome, id, "a consolidatable note", "mcp")
 	if safeProjectIDComponent(id) {
 		t.Fatalf("test setup: %q must be unsafe for a path", id)
 	}
@@ -284,5 +286,123 @@ func TestSpawnLifecycle_ReflectOnlyNoLLMTokenShapedUnsafeIDWithholdsMarkerProjec
 	}
 	if !strings.Contains(alert, "cannot be maintained unattended") {
 		t.Errorf("the alert does not say the project cannot be maintained:\n%s", alert)
+	}
+}
+
+// TestSpawnLifecycle_UnsafeProjectIDRefusalNamesOnlyPhasesWithWork: a project
+// with nothing to consolidate is a successful no-op for reflect, so the
+// unsafe-id refusal must not record reflect as blocked for it, whether or not a
+// backend is available. Phases other than reflect, and a project that does hold
+// input, keep the record (#2394).
+func TestSpawnLifecycle_UnsafeProjectIDRefusalNamesOnlyPhasesWithWork(t *testing.T) {
+	const id = "team/api"
+	backend, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locate an existing executable: %v", err)
+	}
+	for _, tc := range []struct {
+		name    string
+		config  string
+		backend bool
+		source  string
+		want    []string
+	}{
+		{"frozen only, no backend", "reflection:\n  auto_reflect: true\n", false, "manual", nil},
+		{"frozen only, backend", "reflection:\n  auto_reflect: true\n", true, "manual", nil},
+		{"input, backend", "reflection:\n  auto_reflect: true\n", true, "mcp", []string{"reflect"}},
+		{"frozen only, resolve on", "reflection:\n  auto_reflect: true\n  auto_resolve: true\n", true, "manual", []string{"resolve"}},
+		{"input, resolve on", "reflection:\n  auto_reflect: true\n  auto_resolve: true\n", true, "mcp", []string{"reflect", "resolve"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataHome, projDir := setupNoLLMHookProject(t, id)
+			writeGhostConfigFile(t, tc.config)
+			if tc.backend {
+				t.Setenv("GHOST_CLI_CLAUDE_BINARY", backend)
+			}
+			seedHookMemory(t, dataHome, id, "a note about the deploy", tc.source)
+
+			seen := captureLifecycleChild(t)
+			spawnLifecycleIfConfigured(projDir, "claude-code", io.Discard)
+
+			if len(*seen) != 0 {
+				t.Errorf("a lifecycle child was started for an unsafe id: %v", *seen)
+			}
+			b, err := os.ReadFile(filepath.Join(dataHome, "ghost", projectMarkerFile(id))) //nolint:gosec // a path this test chose
+			if tc.want == nil {
+				if !os.IsNotExist(err) {
+					t.Errorf("a project with nothing to consolidate left a failure marker (read err = %v):\n%s", err, b)
+				}
+				if alert := lifecycleFailureAlert(id, "Reflect Project"); alert != "" {
+					t.Errorf("the next session start raises an alert for it:\n%s", alert)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the refusal left no durable failure marker: %v", err)
+			}
+			var m struct {
+				PhasesFailed []string `json:"phases_failed"`
+				Error        string   `json:"error"`
+			}
+			if err := json.Unmarshal(b, &m); err != nil {
+				t.Fatalf("unmarshal marker %q: %v", b, err)
+			}
+			if strings.Join(m.PhasesFailed, ",") != strings.Join(tc.want, ",") || m.Error != UnsafeProjectIDError {
+				t.Errorf("marker = %+v, want phases %v and the unsafe-id cause", m, tc.want)
+			}
+		})
+	}
+}
+
+// TestSpawnLifecycle_UnsafeProjectIDWithNoReflectWorkClearsAnEarlierMarker: no
+// lifecycle run can start for an unsafe id, so the hook itself clears the marker
+// an earlier Stop left once reflect, the only enabled phase, has nothing to do.
+// It clears exactly when the run a safe id gets would: not without a backend,
+// where no phase runs, and not another project's marker.
+func TestSpawnLifecycle_UnsafeProjectIDWithNoReflectWorkClearsAnEarlierMarker(t *testing.T) {
+	backend, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locate an existing executable: %v", err)
+	}
+	for _, tc := range []struct {
+		name    string
+		id      string
+		backend bool
+		cleared bool
+	}{
+		{"backend", "team/api", true, true},
+		{"backend, token-shaped id", "org/ghp_" + strings.Repeat("a", 36) + "/repo", true, true},
+		{"no backend", "team/api", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataHome, projDir := setupNoLLMHookProject(t, tc.id)
+			if tc.backend {
+				t.Setenv("GHOST_CLI_CLAUDE_BINARY", backend)
+			}
+			seedHookMemory(t, dataHome, tc.id, "the user wrote this by hand", "manual")
+			const other = "team_api"
+			for _, id := range []string{tc.id, other} {
+				if err := WriteLifecycleFailure(id, []string{"reflect"}, UnsafeProjectIDError); err != nil {
+					t.Fatalf("write the earlier marker: %v", err)
+				}
+			}
+
+			var stderr strings.Builder
+			spawnLifecycleIfConfigured(projDir, "claude-code", &stderr)
+
+			dir := filepath.Join(dataHome, "ghost")
+			if _, err := os.Stat(filepath.Join(dir, projectMarkerFile(tc.id))); os.IsNotExist(err) != tc.cleared {
+				t.Errorf("marker cleared = %v (stat err = %v), want %v", os.IsNotExist(err), err, tc.cleared)
+			}
+			if alert := lifecycleFailureAlert(tc.id, "Reflect Project"); (alert == "") != tc.cleared {
+				t.Errorf("the next session start's alert = %q, want silence %v", alert, tc.cleared)
+			}
+			if _, err := os.Stat(filepath.Join(dir, projectMarkerFile(other))); err != nil {
+				t.Errorf("another project's marker was removed: %v", err)
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("hook stderr = %q, want nothing", stderr.String())
+			}
+		})
 	}
 }
