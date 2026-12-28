@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wcatz/ghost/internal/assemble"
 	"github.com/wcatz/ghost/internal/memory"
@@ -479,6 +480,61 @@ func TestProjectReportsRenderANameAsALabel(t *testing.T) {
 		assertNoForgedLineOutsideADataBlock(t, "the unbound notice", s2)
 		for _, value := range []string{hostileIDFor(), hostileNameFor()} {
 			assertNotAtLineStart(t, "the unbound notice", s2, value)
+		}
+	})
+}
+
+// TestPruneReportRendersTheProjectScope: the prune headline names the project
+// scope, which can be a stored name carrying a newline, a control or a FORMAT
+// character, or a token-shaped project id that `ghost import` stored verbatim.
+// The scope is a project operand like any other report's: the guard withholds
+// a token-shaped value, and assemble.Label keeps the rest on one line.
+func TestPruneReportRendersTheProjectScope(t *testing.T) {
+	t.Run("a hostile project name is a label", func(t *testing.T) {
+		scope := hostileNameFor()
+		var out bytes.Buffer
+		if err := printPrune(&out, pruneView{Grace: 168 * time.Hour, Scope: scope}); err != nil {
+			t.Fatalf("printPrune: %v", err)
+		}
+		s := out.String()
+		if want := "project " + assemble.Label(scope); !strings.Contains(s, want) {
+			t.Errorf("prune headline does not render the scope through assemble.Label, want %q:\n%s", want, s)
+		}
+		assertNoForgedLineOutsideADataBlock(t, "ghost prune headline", s)
+		assertNotAtLineStart(t, "ghost prune headline", s, scope)
+	})
+
+	t.Run("a format character is escaped", func(t *testing.T) {
+		scope := "pwned\u202eFORGED-LINE"
+		var out bytes.Buffer
+		if err := printPrune(&out, pruneView{Grace: 168 * time.Hour, Scope: scope}); err != nil {
+			t.Fatalf("printPrune: %v", err)
+		}
+		s := out.String()
+		if strings.Contains(s, scope) {
+			t.Errorf("prune headline printed a raw FORMAT character:\n%s", s)
+		}
+		if want := "project " + assemble.Label(scope); !strings.Contains(s, want) {
+			t.Errorf("prune headline does not render the scope through assemble.Label, want %q:\n%s", want, s)
+		}
+	})
+
+	t.Run("a token-shaped scope is withheld", func(t *testing.T) {
+		scope := "ghp_" + strings.Repeat("a1B2c3D4e5F6", 3)
+		placeholder, withheld := memory.TokenGuardPlaceholder("project", scope)
+		if !withheld {
+			t.Fatal("fixture: the project id is not token-shaped to the guard")
+		}
+		var out bytes.Buffer
+		if err := printPrune(&out, pruneView{Grace: 168 * time.Hour, Scope: scope}); err != nil {
+			t.Fatalf("printPrune: %v", err)
+		}
+		s := out.String()
+		if strings.Contains(s, scope) || strings.Contains(s, scope[:8]) || strings.Contains(s, scope[len("ghp_"):len("ghp_")+8]) {
+			t.Errorf("prune headline printed the token-shaped project scope:\n%s", s)
+		}
+		if !strings.Contains(s, "project "+placeholder) {
+			t.Errorf("prune headline does not carry the guard placeholder %q:\n%s", placeholder, s)
 		}
 	})
 }
