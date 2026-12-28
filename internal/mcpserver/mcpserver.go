@@ -1686,11 +1686,20 @@ func (s *Server) registerTools() {
 			var text string
 			var cutIDs map[string]bool
 			parts := responseItemSection(0, globalSectionHeading, rows, globalLine)
+			if len(parts) == 0 {
+				if note := projectContextEmptyNote(globalRead); note != "" {
+					parts = append(parts, responsePart{text: note})
+				}
+			}
 			if len(parts) > 0 {
 				if len(rows) > 0 {
 					parts = append([]responsePart{{text: dataDelimiterNote + "\n\n"}}, parts...)
 				}
-				parts = append(parts, responsePart{text: "\n" + projectNotRegistered(recallProjectPrefaceName(asked))})
+				sep := "\n"
+				if !strings.HasSuffix(parts[len(parts)-1].text, "\n") {
+					sep = "\n\n"
+				}
+				parts = append(parts, responsePart{text: sep + projectNotRegistered(recallProjectPrefaceName(asked))})
 				text, _, cutIDs = s.capProjectContextParts(ctx, memory.GlobalProjectID, globalRead, parts, s.searchResponseCap())
 			} else {
 				text = projectNotRegistered(recallProjectPrefaceName(asked))
@@ -3601,6 +3610,11 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 		}
 	}
 	if projectID == "" && askedName != "" {
+		if responsePartsLen(parts) == 0 {
+			if note := projectContextEmptyNote(globalRead); note != "" {
+				parts = append(parts, responsePart{text: note})
+			}
+		}
 		sep := ""
 		if n := len(parts); n > 0 {
 			if strings.HasSuffix(parts[n-1].text, "\n") {

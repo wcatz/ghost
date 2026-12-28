@@ -108,6 +108,69 @@ func TestTheGlobalMemoriesResourceDoesNotCallResolvedRowsNeverSaved(t *testing.T
 	}
 }
 
+func TestUnknownProjectContextExplainsExpiredGlobalBucket(t *testing.T) {
+	srv, session := newValiditySession(t)
+	saveGlobalValidityRow(t, session, "global: the only cross-project row, long retired",
+		map[string]any{"valid_from": "2020-01-01", "valid_until": "2021-01-01"})
+	const wanted = "never-seen-project"
+
+	globalResource := renderGlobalMemoriesResource(t, srv)
+	if !strings.Contains(globalResource, "withheld as out of date") ||
+		!strings.Contains(globalResource, "ghost_memories_list") {
+		t.Fatalf("fixture: the global resource did not report the withheld bucket:\n%s", globalResource)
+	}
+
+	check := func(surface, out string) {
+		t.Helper()
+		if strings.Contains(out, "global: the only cross-project row, long retired") {
+			t.Errorf("%s rendered the expired global row:\n%s", surface, out)
+		}
+		if !strings.Contains(out, "withheld as out of date") {
+			t.Errorf("%s reported only the missing project and dropped the withheld-globals explanation:\n%s", surface, out)
+		}
+		if !strings.Contains(out, "ghost_memories_list") {
+			t.Errorf("%s did not point at ghost_memories_list as the global resource does:\n%s", surface, out)
+		}
+		if !strings.Contains(out, "is not registered with Ghost yet") {
+			t.Errorf("%s dropped the not-registered sentence:\n%s", surface, out)
+		}
+		if !strings.Contains(out, wanted) {
+			t.Errorf("%s did not name the project the caller asked for:\n%s", surface, out)
+		}
+	}
+
+	check("ghost_project_context", resultText(callTool(t, session, "ghost_project_context",
+		map[string]any{"project_id": wanted})))
+
+	ctx := context.Background()
+	rr, err := session.ReadResource(ctx, &mcp.ReadResourceParams{
+		URI: "ghost://project/" + wanted + "/context",
+	})
+	if err != nil {
+		t.Fatalf("ReadResource context: %v", err)
+	}
+	if len(rr.Contents) != 1 {
+		t.Fatalf("expected 1 resource content, got %d", len(rr.Contents))
+	}
+	check("the context resource", rr.Contents[0].Text)
+
+	pr, err := session.GetPrompt(ctx, &mcp.GetPromptParams{
+		Name:      "recall_project",
+		Arguments: map[string]string{"project_id": wanted},
+	})
+	if err != nil {
+		t.Fatalf("GetPrompt recall_project: %v", err)
+	}
+	if len(pr.Messages) != 1 {
+		t.Fatalf("expected 1 prompt message, got %d", len(pr.Messages))
+	}
+	tc, ok := pr.Messages[0].Content.(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("expected TextContent, got %T", pr.Messages[0].Content)
+	}
+	check("the recall_project prompt", tc.Text)
+}
+
 type countFailsStore struct{ *memory.Store }
 
 func (countFailsStore) CountMemories(context.Context, string) (int, error) {
