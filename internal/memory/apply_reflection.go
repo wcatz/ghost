@@ -161,9 +161,15 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 	var ensureFailure error
 	if len(globalMems) > 0 {
 		ensureFailure = ensureGlobalProjectTx(ctx, tx)
-		if ensureFailure == nil && len(projectMems) > 0 {
-			for i, m := range globalMems {
-				view.promotions = append(view.promotions, pendingPromotion{m: m, scope: globalScope[i]})
+		if len(projectMems) > 0 {
+			if ensureFailure == nil {
+				for i, m := range globalMems {
+					view.promotions = append(view.promotions, pendingPromotion{m: m, scope: globalScope[i]})
+				}
+			} else {
+				for i, m := range globalMems {
+					view.returnToProject = append(view.returnToProject, pendingPromotion{m: m, scope: globalScope[i]})
+				}
 			}
 		}
 	}
@@ -190,9 +196,10 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 	}
 
 	if len(globalMems) > 0 {
-		failed := view.failedPromotions
 		promoted = view.promoted
 		switch {
+		case ensureFailure != nil && len(projectMems) > 0:
+			keptMems = append(keptMems, view.returnedMemories...)
 		case ensureFailure != nil:
 			var recoveryErr error
 			keptMems, recoveryErr = s.upsertMemoriesTx(ctx, tx, projectID, globalMems)
@@ -209,20 +216,19 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 					return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, candidateErr
 				}
 				if promoteErr != nil {
-					failed = append(failed, failedPromotion{pendingPromotion: pendingPromotion{m: m, scope: globalScope[i]}, err: promoteErr})
+					back := m
+					back.Scope = globalScope[i]
+					if _, recoveryErr := s.upsertMemoriesTx(ctx, tx, projectID, []Memory{back}); recoveryErr != nil {
+						return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, fmt.Errorf("global promotion failed: %v; return candidate to project: %w", promoteErr, recoveryErr)
+					}
+					keptMems = append(keptMems, m)
+					appliedByCategory[m.Category]++
 					continue
 				}
 				promoted++
 			}
-		}
-		for _, f := range failed {
-			back := f.m
-			back.Scope = f.scope
-			if _, err := s.upsertMemoriesTx(ctx, tx, projectID, []Memory{back}); err != nil {
-				return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, fmt.Errorf("global promotion failed: %v; return candidate to project: %w", f.err, err)
-			}
-			keptMems = append(keptMems, f.m)
-			appliedByCategory[f.m.Category]++
+		default:
+			keptMems = append(keptMems, view.returnedMemories...)
 		}
 	}
 
@@ -282,7 +288,7 @@ func (s *Store) promoteReflectionCandidate(ctx context.Context, tx *sql.Tx, proj
 			return "", false, nil, err
 		}
 		var consumedIDs []string
-		for _, replaced := range m.ReplacesIDs {
+		for _, replaced := range claimedSourceIDs(m) {
 			if src.consumed[replaced] {
 				consumedIDs = append(consumedIDs, replaced)
 			}
@@ -316,7 +322,7 @@ func (s *Store) promoteReflectionCandidate(ctx context.Context, tx *sql.Tx, proj
 		if upsertErr == nil && absorbs {
 			stamped, upsertErr = absorbSourcesTx(ctx, tx, projectID, id, m, src.folded, src.keptLive, src.consumed)
 			if errors.Is(upsertErr, errDecisionRefsOverflow) {
-				links, countErr := foldedDecisionLinksTx(ctx, tx, projectID, id, m.ReplacesIDs)
+				links, countErr := foldedDecisionLinksTx(ctx, tx, projectID, id, claimedSourceIDs(m))
 				if countErr != nil {
 					upsertErr = countErr
 				} else {

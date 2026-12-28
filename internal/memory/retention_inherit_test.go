@@ -502,14 +502,8 @@ func TestAReusedRowInheritsTheLongestTierOfItsOtherSources(t *testing.T) {
 			} else if got.ExpiresAt != nil {
 				t.Errorf("reused row %s expires_at = %q on a %s row: only a session row is scheduled for expiry", a, *got.ExpiresAt, got.Retention)
 			}
-			if tc.tiers[1] == RetentionPersistent {
-				if got.UpdatedAt != before.UpdatedAt {
-					t.Errorf("updated_at moved from %q to %q: the keep-forever source is not consumed, so nothing wrote to the reused row",
-						before.UpdatedAt, got.UpdatedAt)
-				}
-			} else if got.UpdatedAt == before.UpdatedAt {
-				t.Errorf("updated_at stayed %q: the emission absorbed %s, so the reused row is a consolidation successor and the provenance stamp is a write",
-					got.UpdatedAt, b)
+			if got.UpdatedAt == before.UpdatedAt {
+				t.Errorf("updated_at stayed %q: the reused row changed, so the write must be recorded", got.UpdatedAt)
 			}
 		})
 	}
