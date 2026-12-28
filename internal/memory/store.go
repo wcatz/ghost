@@ -4649,9 +4649,10 @@ func reuseReflectionRowTx(ctx context.Context, tx *sql.Tx, projectID string, sto
 			UPDATE memories
 			SET category = ?, content = ?, importance = ?, tags = ?,
 			    scope = COALESCE(?, scope),
-			    updated_at = datetime('now')
+			    updated_at = datetime('now'),
+			    expires_at = CASE WHEN COALESCE(retention, 'project') = 'session' THEN ? ELSE NULL END
 			WHERE id = ?
-		`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), id); err != nil {
+		`, m.Category, m.Content, m.Importance, string(tags), scopeJSON(m.Scope), sessionExpiry(RetentionSession, time.Now()), id); err != nil {
 			return false, false, fmt.Errorf("update retained memory: %w", err)
 		}
 	default:

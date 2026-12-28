@@ -115,3 +115,54 @@ func TestReplaceNonManualVerbatimReuseRaisesRetentionRecordsHistory(t *testing.T
 		t.Fatalf("history phases = %v, want a reflect entry", phases)
 	}
 }
+
+func TestReplaceNonManualRefreshesSessionExpiryOnRetagReuse(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	id, err := s.Create(ctx, testProject, Memory{
+		Category: "gotcha", Content: "same content", Source: "reflection",
+		Importance: 0.5, Retention: RetentionSession, Tags: []string{"old"},
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	const stale = "2000-01-01 00:00:00"
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE memories SET created_at = ?, updated_at = ?, expires_at = ? WHERE id = ?`,
+		stale, stale, stale, id); err != nil {
+		t.Fatalf("backdate: %v", err)
+	}
+
+	if _, _, _, _, err := s.ReplaceNonManual(ctx, testProject, []Memory{{
+		Category: "gotcha", Content: "same content", Importance: 0.9,
+		Tags: []string{"new"}, RestatesID: id,
+	}}, "", nil); err != nil {
+		t.Fatalf("ReplaceNonManual: %v", err)
+	}
+
+	got := getOne(t, s, id)
+	if got.CreatedAt != stale {
+		t.Fatalf("created_at = %q, want preserved %q", got.CreatedAt, stale)
+	}
+	if got.UpdatedAt == stale {
+		t.Fatal("updated_at was not refreshed")
+	}
+	if got.Importance != 0.9 || len(got.Tags) != 1 || got.Tags[0] != "new" {
+		t.Fatalf("importance=%v tags=%v, want updated", got.Importance, got.Tags)
+	}
+	if got.ExpiresAt == nil {
+		t.Fatal("expires_at is nil, want refreshed session expiry")
+	}
+	if *got.ExpiresAt == stale {
+		t.Fatalf("expires_at = %q, want refreshed session expiry", *got.ExpiresAt)
+	}
+	expires, err := time.Parse("2006-01-02 15:04:05", *got.ExpiresAt)
+	if err != nil {
+		t.Fatalf("parse expires_at %q: %v", *got.ExpiresAt, err)
+	}
+	if expires.Before(time.Now().UTC().Add(23 * time.Hour)) {
+		t.Fatalf("expires_at = %q, want a fresh session expiry", *got.ExpiresAt)
+	}
+}
