@@ -227,3 +227,31 @@ func TestProjectContextAsOfCapDoesNotOvercutForOffPageSuperseder(t *testing.T) {
 		t.Fatalf("cut superseder was named in capped answer:\n%s", withLinks)
 	}
 }
+
+func TestProjectContextAsOfCapReportsCumulativeCutCount(t *testing.T) {
+	srv, session := newCapSession(t)
+	srv.searchMaxBytes = 1900
+	for i := 0; i < 5; i++ {
+		saveMemoryID(t, session, "test-project", fmt.Sprintf("project fact %02d %s", i, strings.Repeat("p", 180)), 0.9)
+	}
+	asOf := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "test-project",
+		"as_of":      asOf,
+		"limit":      100,
+	}))
+	rows := countMemoryLines(out)
+	if rows == 0 || rows >= 5 {
+		t.Fatalf("fixture did not force a cap cut (rows=%d len=%d):\n%s", rows, len(out), out)
+	}
+	if len(out) > 1900 {
+		t.Fatalf("answer over budget: len=%d", len(out))
+	}
+	want := fmt.Sprintf("%d rows were cut", 5-rows)
+	if 5-rows == 1 {
+		want = "1 row was cut"
+	}
+	if !strings.Contains(out, want) {
+		t.Fatalf("answer does not report cumulative cut count %q:\n%s", want, out)
+	}
+}

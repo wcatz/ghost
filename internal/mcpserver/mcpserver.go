@@ -1789,30 +1789,32 @@ func (s *Server) registerTools() {
 				}
 				cutRows := rendered[len(rendered)-cut:]
 				rendered = kept
+				totalCut := cut
 				for _, r := range cutRows {
 					decisions = append(decisions, assemble.Decision{
 						ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
 					})
 				}
 				text = joinResponseParts(buildParts(rendered)) + notice2
-				if budget > 0 && len(text) > budget {
-					parts = buildParts(rendered)
-					text, cut2, _, notice2 := capResponsePartsWithNotice(parts, budget, projectContextCutAdvice)
-					for cut2 > 0 {
-						cutRows = rendered[len(rendered)-cut2:]
-						rendered = rendered[:len(rendered)-cut2]
-						for _, r := range cutRows {
-							decisions = append(decisions, assemble.Decision{
-								ID: r.ID, ProjectID: r.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
-							})
+				for budget > 0 && len(text) > budget && len(rendered) > 0 {
+					more := rendered[len(rendered)-1]
+					rendered = rendered[:len(rendered)-1]
+					totalCut++
+					decisions = append(decisions, assemble.Decision{
+						ID: more.ID, ProjectID: more.ProjectID, Stage: assemble.StageResponseFit, Reason: assemble.ReasonBudgetDropped,
+					})
+					_, notice2 = cappedAsOf(rendered, totalCut)
+					if notice2 == "" {
+						pinned := false
+						for _, r := range rendered {
+							if r.Pinned {
+								pinned = true
+								break
+							}
 						}
-						text = joinResponseParts(buildParts(rendered)) + notice2
-						if budget <= 0 || len(text) <= budget {
-							break
-						}
-						parts = buildParts(rendered)
-						text, cut2, _, notice2 = capResponsePartsWithNotice(parts, budget, projectContextCutAdvice)
+						notice2 = responseCapNoticeFor(totalCut, budget, projectContextCutAdvice, pinned)
 					}
+					text = joinResponseParts(buildParts(rendered)) + notice2
 				}
 			}
 			recordID := args.ProjectID
