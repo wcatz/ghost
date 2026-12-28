@@ -377,6 +377,79 @@ func TestCandidatesAsOfReportsAPreV17MemoryAsUnrecorded(t *testing.T) {
 	}
 }
 
+// TestCandidatesAsOfKeepsALiveSupersedeEdgeWhenAnotherIsWithdrawn: history
+// records one event per edge, with related_id naming the source. With two live
+// superseders, withdrawing one edge records an unsupersede row for that edge
+// while the other edge is still live; reading only the newest claim row for the
+// target clears the marker and lets the target outrank the superseder that
+// still holds it down at the instant.
+func TestCandidatesAsOfKeepsALiveSupersedeEdgeWhenAnotherIsWithdrawn(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	at := asOfAt(t, "2030-01-01 00:00:00")
+
+	target, err := s.Create(ctx, testProject, Memory{
+		Category: "preference", Content: "checkpoint interval target", Source: "manual", Importance: 0.9,
+	})
+	if err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+	sourceA, err := s.Create(ctx, testProject, Memory{
+		Category: "preference", Content: "checkpoint interval sourceA", Source: "manual", Importance: 0.5,
+	})
+	if err != nil {
+		t.Fatalf("create sourceA: %v", err)
+	}
+	sourceB, err := s.Create(ctx, testProject, Memory{
+		Category: "preference", Content: "checkpoint interval sourceB", Source: "manual", Importance: 0.4,
+	})
+	if err != nil {
+		t.Fatalf("create sourceB: %v", err)
+	}
+	if err := s.CreateLink(ctx, sourceA, target, "supersedes", 1.0, "auto"); err != nil {
+		t.Fatalf("link sourceA: %v", err)
+	}
+	if err := s.CreateLink(ctx, sourceB, target, "supersedes", 1.0, "auto"); err != nil {
+		t.Fatalf("link sourceB: %v", err)
+	}
+	if _, err := s.InvalidateLink(ctx, sourceB, target, "supersedes"); err != nil {
+		t.Fatalf("invalidate sourceB: %v", err)
+	}
+
+	row := asOfContentByID(t, mustAsOf(t, s, "2030-01-01 00:00:00"))[target]
+	if row.SupersededBy != sourceA {
+		t.Errorf("SupersededBy at T = %q, want %s: the live edge from %s survives the withdrawal of %s's edge", row.SupersededBy, sourceA, sourceA, sourceB)
+	}
+
+	currentReq := CandidateRequest{
+		ProjectID: testProject, Mode: ProjectScoped,
+		Query: "checkpoint interval", Condition: CondFTSOnly,
+		Params: DefaultSearchParams(), Now: at,
+		Fetch: Fetch{FTSTopK: 20, VectorTopK: 20, Limit: 10},
+	}
+	current, err := s.Candidates(ctx, currentReq)
+	if err != nil {
+		t.Fatalf("Candidates current: %v", err)
+	}
+	asOf, err := s.Candidates(ctx, CandidateRequest{
+		ProjectID: testProject, Mode: ProjectScoped,
+		Query: "checkpoint interval", Condition: CondFTSOnly,
+		Params: DefaultSearchParams(), Now: at, AsOf: &at,
+		Fetch: Fetch{FTSTopK: 20, VectorTopK: 20, Limit: 10},
+	})
+	if err != nil {
+		t.Fatalf("Candidates as_of: %v", err)
+	}
+	gotCurrent := candidateIDs(t, current)
+	gotAsOf := candidateIDs(t, asOf)
+	if pos(gotAsOf, target) < pos(gotAsOf, sourceA) {
+		t.Errorf("as_of order = %v, want %s ahead of %s: the live supersede edge still demotes the target at T", gotAsOf, sourceA, target)
+	}
+	if !sameIDs(gotCurrent, gotAsOf) {
+		t.Errorf("current order = %v, as_of order = %v, want the live supersede edge to rank both the same way", gotCurrent, gotAsOf)
+	}
+}
+
 func pos(list []string, id string) int {
 	for i, got := range list {
 		if got == id {

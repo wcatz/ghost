@@ -107,21 +107,33 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 		    FROM memory_history h
 		    WHERE h.recorded_at <= ? AND `+historyScope+`
 		),
+		-- One event per edge, so the newest supersede/unsupersede row per
+		-- (memory, related_id) decides that edge; a live claim is then any edge
+		-- whose newest event is a supersede. Withdrawing one of two live
+		-- superseders must not clear the other edge.
 		claim AS (
-		    SELECT h.memory_id, h.phase, h.related_id,
-		           ROW_NUMBER() OVER (PARTITION BY h.memory_id
-		                               ORDER BY h.recorded_at DESC, h.rowid DESC) AS rn
+		    SELECT h.memory_id, h.phase, h.related_id, h.recorded_at,
+		           h.rowid AS history_rowid,
+		           ROW_NUMBER() OVER (PARTITION BY h.memory_id, h.related_id
+		                               ORDER BY h.recorded_at DESC, h.rowid DESC) AS edge_rn
 		    FROM memory_history h
 		    WHERE h.recorded_at <= ?
 		      AND h.phase IN ('`+phaseSupersede+`', '`+phaseUnsupersede+`')
 		      AND `+historyScope+`
 		),
+		live_claim AS (
+		    SELECT c.memory_id, c.related_id,
+		           ROW_NUMBER() OVER (PARTITION BY c.memory_id
+		                               ORDER BY c.recorded_at DESC, c.history_rowid DESC) AS rn
+		    FROM claim c
+		    WHERE c.edge_rn = 1 AND c.phase = '`+phaseSupersede+`'
+		),
 		versioned AS (
 		    SELECT v.memory_id, v.project_id, v.recorded_at, v.phase, v.content,
 		           v.category, v.importance, v.resolved_at, v.source,
-		           CASE WHEN c.phase = '`+phaseSupersede+`' THEN c.related_id END AS superseded_by
+		           c.related_id AS superseded_by
 		    FROM newest v
-		    LEFT JOIN claim c ON c.memory_id = v.memory_id AND c.rn = 1
+		    LEFT JOIN live_claim c ON c.memory_id = v.memory_id AND c.rn = 1
 		    WHERE v.rn = 1 AND v.phase <> '`+phaseDelete+`'
 		),
 		-- The unversioned rows: the in-scope memories that existed at T and have
