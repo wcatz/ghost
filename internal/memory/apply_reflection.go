@@ -215,34 +215,6 @@ func (s *Store) ApplyReflection(ctx context.Context, projectID string, projectMe
 				if candidateErr != nil {
 					return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, candidateErr
 				}
-				var overflow *promotionOverflowError
-				if errors.As(promoteErr, &overflow) {
-					for _, id := range claimedSourceIDs(m) {
-						if id == "" {
-							continue
-						}
-						var exists int
-						if err := tx.QueryRowContext(txCtx, `SELECT count(*) FROM memories WHERE id = ? AND project_id = ?`, id, projectID).Scan(&exists); err != nil {
-							return nil, 0, nil, EmissionDrops{}, EmissionDrops{}, 0, nil, false, fmt.Errorf("check kept source %s: %w", RefusalArg("memory_id", id), err)
-						}
-						if exists == 0 {
-							continue
-						}
-						already := false
-						for _, keptID := range preserved {
-							if keptID == id {
-								already = true
-								break
-							}
-						}
-						if !already {
-							preserved = append(preserved, id)
-							globalDropped.RefusalKept++
-						}
-					}
-					globalDropped.record(dropOverflow, overflow.links)
-					continue
-				}
 				if promoteErr != nil {
 					back := m
 					back.Scope = globalScope[i]
@@ -311,22 +283,19 @@ type promotionSources struct {
 func (s *Store) promoteReflectionCandidate(ctx context.Context, tx *sql.Tx, projectID string, m Memory, scope map[string]string, src *promotionSources) (id string, stamped bool, promoteErr, err error) {
 	var tier string
 	var consumedLinks int
-	if src == nil {
-		// No project replace ran: inherit from claimed sources, but do not mark
-		// any source consumed (the caller will not delete project rows here).
-		src = &promotionSources{folded: m, keptLive: map[string]bool{}, consumed: map[string]bool{}}
-	}
-	if tier, err = foldedRetention(ctx, tx, projectID, m, src.folded); err != nil {
-		return "", false, nil, err
-	}
-	var consumedIDs []string
-	for _, replaced := range claimedSourceIDs(m) {
-		if src.consumed[replaced] {
-			consumedIDs = append(consumedIDs, replaced)
+	if src != nil {
+		if tier, err = foldedRetention(ctx, tx, projectID, m, src.folded); err != nil {
+			return "", false, nil, err
 		}
-	}
-	if consumedLinks, _, err = decisionLinksOverflowTx(ctx, tx, projectID, consumedIDs); err != nil {
-		return "", false, nil, err
+		var consumedIDs []string
+		for _, replaced := range claimedSourceIDs(m) {
+			if src.consumed[replaced] {
+				consumedIDs = append(consumedIDs, replaced)
+			}
+		}
+		if consumedLinks, _, err = decisionLinksOverflowTx(ctx, tx, projectID, consumedIDs); err != nil {
+			return "", false, nil, err
+		}
 	}
 
 	const savepoint = "ghost_reflect_candidate"
