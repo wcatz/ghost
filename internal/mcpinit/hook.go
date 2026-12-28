@@ -787,7 +787,10 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 		FramingCeiling:         SessionHostLimit,
 		ReserveByProject:       sessionGlobalReserve(),
 		ReservePinnedByProject: sessionGlobalPinnedReserve(),
-	}, func(rows []assemble.Item) int { return len(render(rows, tally)) }, allCutFraming, cut, nil, false)
+	}, func(rows []assemble.Item) int {
+		assemble.KeepSupersedersOnPage(rows)
+		return len(render(rows, tally))
+	}, allCutFraming, cut, nil, false)
 	assemble.KeepSupersedersOnPage(items)
 	return render(items, tally)
 }

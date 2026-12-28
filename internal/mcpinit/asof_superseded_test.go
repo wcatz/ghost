@@ -133,10 +133,71 @@ func TestRenderSessionContextAtOmitsSupersederCutByByteCap(t *testing.T) {
 	if !strings.Contains(block, "] `budgetproj-00` (") {
 		t.Fatalf("old row was not kept in the block:\n%s", block)
 	}
-	if strings.Contains(block, "`budgetproj-01`") {
+	if strings.Contains(block, "] `budgetproj-01` (") {
 		t.Fatalf("superseder was not cut by the byte cap, so nothing was tested:\n%s", block)
 	}
 	if strings.Contains(block, "superseded_by=") || strings.Contains(block, "[superseded by a newer note]") {
 		t.Errorf("kept old row names a superseder that is not on the page:\n%s", block)
+	}
+}
+
+func countRenderedMemoryRows(block string) int {
+	n := 0
+	for _, line := range strings.Split(block, "\n") {
+		if strings.HasPrefix(line, "- [") && strings.Contains(line, "] `") {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRenderSessionContextAtFitIgnoresWithheldSuperseder(t *testing.T) {
+	ref := strings.Repeat("segment/", 60)
+	rows := make([]budgetRow, 0, 30)
+	for i := 0; i < 30; i++ {
+		rows = append(rows, budgetRow{content: fmt.Sprintf("project row %02d", i), sourceRef: ref})
+	}
+	globals := []budgetRow{{content: "global superseder"}}
+	dir := budgetStore(t, "budgetproj", rows, globals)
+	at := time.Now().UTC().Add(time.Hour)
+
+	db, err := memory.OpenDB(dbPathOf(t))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	expired := "2000-01-01 00:00:00"
+	if _, err := db.Exec(`UPDATE memories SET valid_until = ? WHERE id = ?`, expired, "_global-00"); err != nil {
+		t.Fatalf("expire global superseder: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	noLinks := RenderSessionContextAt(dir, &at)
+	if noLinks == "" {
+		t.Fatal("historical block is empty without links")
+	}
+	noLinksCount := countRenderedMemoryRows(noLinks)
+	if noLinksCount == 0 {
+		t.Fatalf("no memory rows rendered without links:\n%s", noLinks)
+	}
+	if noLinksCount >= len(rows) {
+		t.Fatalf("fixture did not force a byte-cap cut (rows=%d):\n%s", noLinksCount, noLinks)
+	}
+
+	for i := 0; i < 30; i++ {
+		addSupersedesLink(t, "_global-00", fmt.Sprintf("budgetproj-%02d", i))
+	}
+
+	withLinks := RenderSessionContextAt(dir, &at)
+	if withLinks == "" {
+		t.Fatal("historical block is empty with links")
+	}
+	withLinksCount := countRenderedMemoryRows(withLinks)
+	if withLinksCount != noLinksCount {
+		t.Fatalf("withheld superseder changed rendered row count: noLinks=%d withLinks=%d\nnoLinks:\n%s\nwithLinks:\n%s", noLinksCount, withLinksCount, noLinks, withLinks)
+	}
+	if strings.Contains(withLinks, "superseded_by=`_global-00`") || strings.Contains(withLinks, "[superseded by a newer note]") {
+		t.Fatalf("withheld superseder was named in the block:\n%s", withLinks)
 	}
 }
