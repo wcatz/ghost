@@ -21,7 +21,7 @@ session start, scope env=production (4 blocks)
   budget use             0.946 (87/92)   rows rendered / row caps
   budget cut             0.630 (148/235)   admissible rows left out
   duplicate rate         0.046 (4/87)   rendered beside the row they restate or replace
-  block size             mean 4264 B / 1066 tok, max 4393 B / 1099 tok
+  block size             mean 4269 B / 1068 tok, max 4402 B / 1101 tok
   header honesty         PASS   (8 count lines agree with the rows rendered)
 
 ghost_project_context (limit 20) (4 blocks)
