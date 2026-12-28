@@ -104,7 +104,7 @@ func carryEvidenceTx(ctx context.Context, tx *sql.Tx, toMemoryID string, fromIDs
 		return nil
 	}
 	placeholders := make([]string, 0, len(fromIDs))
-	args := make([]any, 0, len(fromIDs)+1)
+	args := make([]any, 0, len(fromIDs)+2)
 	for _, id := range fromIDs {
 		if id == "" || id == toMemoryID {
 			continue // an id the caller did not give, and the row's own
@@ -116,13 +116,20 @@ func carryEvidenceTx(ctx context.Context, tx *sql.Tx, toMemoryID string, fromIDs
 		return nil
 	}
 	args = append([]any{toMemoryID}, args...)
+	// Skip a source whose evidence was already carried onto this memory so a
+	// rerun of the same promotion does not duplicate rows.
+	args = append(args, toMemoryID)
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO memory_provenance
 			(memory_id, kind, agent, session_id, source_ref, confidence, observed_at, verified_at, carried_from)
 		SELECT ?, kind, agent, session_id, source_ref, confidence, observed_at, verified_at, memory_id
-		FROM memory_provenance WHERE memory_id IN (`+strings.Join(placeholders, ",")+`)
-		ORDER BY memory_id, rowid`,
+		FROM memory_provenance p WHERE p.memory_id IN (`+strings.Join(placeholders, ",")+`)
+		  AND NOT EXISTS (
+			SELECT 1 FROM memory_provenance existing
+			WHERE existing.memory_id = ? AND existing.carried_from = p.memory_id
+		  )
+		ORDER BY p.memory_id, p.rowid`,
 		args...,
 	); err != nil {
 		return fmt.Errorf("carry evidence onto %s: %w", RefusalArg("memory_id", toMemoryID), err)

@@ -283,19 +283,22 @@ type promotionSources struct {
 func (s *Store) promoteReflectionCandidate(ctx context.Context, tx *sql.Tx, projectID string, m Memory, scope map[string]string, src *promotionSources) (id string, stamped bool, promoteErr, err error) {
 	var tier string
 	var consumedLinks int
-	if src != nil {
-		if tier, err = foldedRetention(ctx, tx, projectID, m, src.folded); err != nil {
-			return "", false, nil, err
+	if src == nil {
+		// No project replace ran: inherit from claimed sources, but do not mark
+		// any source consumed (the caller will not delete project rows here).
+		src = &promotionSources{folded: m, keptLive: map[string]bool{}, consumed: map[string]bool{}}
+	}
+	if tier, err = foldedRetention(ctx, tx, projectID, m, src.folded); err != nil {
+		return "", false, nil, err
+	}
+	var consumedIDs []string
+	for _, replaced := range claimedSourceIDs(m) {
+		if src.consumed[replaced] {
+			consumedIDs = append(consumedIDs, replaced)
 		}
-		var consumedIDs []string
-		for _, replaced := range m.ReplacesIDs {
-			if src.consumed[replaced] {
-				consumedIDs = append(consumedIDs, replaced)
-			}
-		}
-		if consumedLinks, _, err = decisionLinksOverflowTx(ctx, tx, projectID, consumedIDs); err != nil {
-			return "", false, nil, err
-		}
+	}
+	if consumedLinks, _, err = decisionLinksOverflowTx(ctx, tx, projectID, consumedIDs); err != nil {
+		return "", false, nil, err
 	}
 
 	const savepoint = "ghost_reflect_candidate"
@@ -322,7 +325,7 @@ func (s *Store) promoteReflectionCandidate(ctx context.Context, tx *sql.Tx, proj
 		if upsertErr == nil && absorbs {
 			stamped, upsertErr = absorbSourcesTx(ctx, tx, projectID, id, m, src.folded, src.keptLive, src.consumed)
 			if errors.Is(upsertErr, errDecisionRefsOverflow) {
-				links, countErr := foldedDecisionLinksTx(ctx, tx, projectID, id, m.ReplacesIDs)
+				links, countErr := foldedDecisionLinksTx(ctx, tx, projectID, id, claimedSourceIDs(m))
 				if countErr != nil {
 					upsertErr = countErr
 				} else {
