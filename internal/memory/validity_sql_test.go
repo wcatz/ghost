@@ -328,6 +328,52 @@ func TestPassiveValidityCensusCappedUnionKeepsProjectUncertain(t *testing.T) {
 	}
 }
 
+func TestPassiveValidityCensusCappedUnionAllInvalidProjectUncertain(t *testing.T) {
+	db, err := OpenDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('A','/A','A')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('_global','_global','global')`); err != nil {
+		t.Fatal(err)
+	}
+	// A has only expired rows; insert them first so they fall inside the capped sample.
+	expired := 50
+	if _, err := db.Exec(`
+		WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
+		INSERT INTO memories (id, project_id, category, content, source, importance, valid_until, expires_at)
+		SELECT 'a' || i, 'A', 'fact', 'expired', 'manual', 0.5, '2020-01-01 00:00:00', '2020-01-01 00:00:00' FROM seq`, expired); err != nil {
+		t.Fatal(err)
+	}
+	n := PassiveEligibleCountCap + 100
+	if _, err := db.Exec(`
+		WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
+		INSERT INTO memories (id, project_id, category, content, source, importance)
+		SELECT 'g' || i, '_global', 'fact', 'global row', 'manual', 0.5 FROM seq`, n); err != nil {
+		t.Fatal(err)
+	}
+	st := NewStore(db, nil)
+	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	pol := SlicePolicy{Bucket: "A", IncludeGlobal: true, Order: OrderDecay, OverFetch: 20}
+	req := CandidateRequest{ProjectID: "A", Mode: ProjectScoped, Now: now, Condition: CondHybrid, Passive: []SlicePolicy{pol}}
+	set, err := st.Candidates(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set.ValidityCensusCapped {
+		t.Fatalf("expected capped census: capped=%v", set.ValidityCensusCapped)
+	}
+	if set.ValidityExcludedByBucket["A"] == 0 {
+		t.Fatalf("expected A validity exclusions in census, got %v", set.ValidityExcludedByBucket)
+	}
+	if set.EligibleRowsNotFetchedByProject["A"] == 0 {
+		t.Fatalf("expected uncertainty for all-invalid capped project, got EligibleRowsNotFetchedByProject=%v", set.EligibleRowsNotFetchedByProject)
+	}
+}
+
 // TestPassiveValidityCensusOfAFilledBucketStopsAtTheCap: the census a caller asks
 // for beside returned rows reads at most PassiveEligibleCountCap of them, so it
 // reports when it stopped there, including when it met no row outside its window.

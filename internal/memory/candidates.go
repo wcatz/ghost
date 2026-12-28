@@ -124,9 +124,9 @@ type CandidateSet struct {
 	Widened          bool
 	Unrecorded       int
 	ValidityExcluded int
-	// ValidityExcludedByBucket is ValidityExcluded per passive bucket, so a
-	// caller splitting a multi-bucket result can key each bucket's empty reason
-	// to the rows its own fetch withheld.
+	// ValidityExcludedByBucket is ValidityExcluded per row project, so a
+	// caller splitting a multi-bucket result can key each project's empty reason
+	// to the rows that project withheld.
 	ValidityExcludedByBucket map[string]int
 	// ScopeExcluded counts the fused candidates scope narrowing withheld when
 	// the eligible pool it produced was empty, so a scope-emptied search reports
@@ -146,11 +146,11 @@ type CandidateSet struct {
 	// can hold a slot. A caller deriving how many eligible rows lie past the
 	// window must count them as inside it, or it counts them twice.
 	WindowExtra map[string]int
-	// EligibleRowsNotFetchedByProject is, per project, a lower-bound count of
-	// eligible rows the passive set did not fetch (set only when the bucket
-	// fetched no rows). It distinguishes "no_memories" from "no_candidates" when
-	// rows exist outside the union window or the census was capped. Computed by
-	// passiveValidityCensusByProject and consumed by BucketResult.
+	// EligibleRowsNotFetchedByProject is set per project with no fetched row.
+	// The value is the number of eligible rows seen by the census, or a
+	// placeholder 1 (meaning "unknown, do not claim no_memories") when the
+	// census was capped. candidatesPassive derives it from census counts;
+	// BucketResult consumes it.
 	EligibleRowsNotFetchedByProject map[string]int
 
 	// buys, and with it false these fields are never touched, so the plain
