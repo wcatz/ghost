@@ -480,7 +480,7 @@ func TestAResolvedRowIsNotAPermanentlyEmptyProject(t *testing.T) {
 		}())
 	}
 
-	res, err := srv.projectContextResourceMemories(ctx, "vproj", projectContextMemoriesCap)
+	res, err := srv.projectContextResourceMemories(ctx, "vproj", projectContextMemoriesCap, srv.searchResponseCap())
 	if err != nil {
 		t.Fatalf("projectContextResourceMemories vproj: %v", err)
 	}
@@ -540,7 +540,7 @@ func TestAResolvedOwnRowIsNotBlamedForAnExpiredGlobalsRow(t *testing.T) {
 		}
 	}
 
-	res, err := srv.projectContextResourceMemories(ctx, "vproj", projectContextMemoriesCap)
+	res, err := srv.projectContextResourceMemories(ctx, "vproj", projectContextMemoriesCap, srv.searchResponseCap())
 	if err != nil {
 		t.Fatalf("projectContextResourceMemories vproj: %v", err)
 	}

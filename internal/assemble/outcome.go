@@ -861,9 +861,14 @@ func (p *pipeline) fitBytes(base Result, shown map[string]bool) (Result, error) 
 		p.dropped[lowest.ID] = reasonBudgetDropped
 		p.droppedBy[stageResponseFit]++
 		p.trace.decide(lowest.ID, lowest.ProjectID, stageResponseFit, reasonBudgetDropped, lowest.Score)
-		if p.passive && lowest.Pinned {
-			// A byte-cap cut ends the pin's slot guarantee like a row-cap cut.
-			p.trace.addPinnedCut(lowest.ProjectID, 1)
+		if lowest.Pinned {
+			if n := len(p.trace.Decisions); n > 0 {
+				p.trace.Decisions[n-1].Pinned = true
+			}
+			if p.passive {
+				// A byte-cap cut ends the pin's slot guarantee like a row-cap cut.
+				p.trace.addPinnedCut(lowest.ProjectID, 1)
+			}
 		}
 		dropped = append(dropped, lowest.ID)
 	}
@@ -906,7 +911,7 @@ func (p *pipeline) fitBytes(base Result, shown map[string]bool) (Result, error) 
 	// note, and the block without caps drops the row only in its own fit.
 	settle()
 
-	kept, outcome := FitItems(p.items, p.req.Budget, measure, p.allCutFraming, cut, giveWay, p.req.Budget.Measure == nil)
+	kept, outcome := FitItems(p.items, p.req.Budget, measure, p.allCutFraming, cut, giveWay, p.req.Budget.Measure == nil || p.req.Budget.KeepLastRow)
 	p.items = kept
 
 	switch outcome {

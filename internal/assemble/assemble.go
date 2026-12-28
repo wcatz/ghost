@@ -85,6 +85,7 @@ type Budget struct {
 	Measure                func(items []Item, trace *Trace) int
 	FramingCeiling         int
 	KeepPinned             bool
+	KeepLastRow            bool
 	ReserveByProject       map[string]int
 	ReservePinnedByProject map[string]int
 }

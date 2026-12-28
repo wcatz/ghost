@@ -32,20 +32,84 @@ type responsePart struct {
 }
 
 func capResponseParts(parts []responsePart, budget int, advice string) (string, int) {
-	text, cut, _ := capResponsePartsTracked(parts, budget, advice)
+	text, cut, _ := capResponsePartsTracked(parts, budget, advice, 0, 0)
 	return text, cut
 }
 
-func capResponsePartsTracked(parts []responsePart, budget int, advice string) (string, int, []bool) {
-	text, cut, cutSet, _ := capResponsePartsWithNotice(parts, budget, advice)
+// fitNotice returns the first candidate that fits in room bytes, or "" when
+// none fits whole. It never returns a partial notice fragment.
+func fitNotice(room int, candidates ...string) string {
+	if room <= 0 {
+		return ""
+	}
+	for _, c := range candidates {
+		if c != "" && len(c) <= room {
+			return c
+		}
+	}
+	return ""
+}
+
+func cutNoticeVerb(cut int) string {
+	if cut == 1 {
+		return "row was"
+	}
+	return "rows were"
+}
+
+func pinnedCutVerb(pinned int) string {
+	if pinned == 1 {
+		return "was"
+	}
+	return "were"
+}
+
+func compactCutNotice(cut, pinnedCut, budget int, withBudget bool, cutNotes string) string {
+	var b strings.Builder
+	if withBudget {
+		fmt.Fprintf(&b, "\n(%d %s cut to stay within the %d-byte response budget.)\n", cut, cutNoticeVerb(cut), budget)
+	} else {
+		fmt.Fprintf(&b, "\n(%d %s cut.)\n", cut, cutNoticeVerb(cut))
+	}
+	if pinnedCut > 0 {
+		fmt.Fprintf(&b, "(%d of the cut rows %s pinned.)\n", pinnedCut, pinnedCutVerb(pinnedCut))
+	}
+	b.WriteString(cutNotes)
+	return b.String()
+}
+
+func compactKeptRowNotice(cut, pinnedCut, budget int, withBudget bool, cutNotes string) string {
+	var b strings.Builder
+	if withBudget {
+		fmt.Fprintf(&b, "\n(%d %s cut; the first row is kept within the %d-byte response budget.)\n", cut, cutNoticeVerb(cut), budget)
+	} else {
+		fmt.Fprintf(&b, "\n(%d %s cut; the first row is kept.)\n", cut, cutNoticeVerb(cut))
+	}
+	if pinnedCut > 0 {
+		fmt.Fprintf(&b, "(%d of the cut rows %s pinned.)\n", pinnedCut, pinnedCutVerb(pinnedCut))
+	}
+	b.WriteString(cutNotes)
+	return b.String()
+}
+
+func noticeCandidates(full string, compact func(withBudget bool, cutNotes string) string, cut, budget int, cutNotes string) []string {
+	return []string{
+		full,
+		compact(true, cutNotes),
+		compact(true, ""),
+		compact(false, cutNotes),
+		compact(false, ""),
+		fmt.Sprintf("\n(%d cut)\n", cut),
+		fmt.Sprintf("%d cut", cut),
+	}
+}
+
+func capResponsePartsTracked(parts []responsePart, budget int, advice string, extraCut, extraPinnedCut int) (string, int, []bool) {
+	text, cut, cutSet, _ := capResponsePartsTrackedWithNotice(parts, budget, advice, extraCut, extraPinnedCut, 0)
 	return text, cut, cutSet
 }
 
-// capResponsePartsWithNotice is capResponsePartsTracked that also returns the
-// cut notice it appended, so a caller that re-renders the kept rows shorter
-// (dropping markers that pointed at cut rows) can keep the original notice
-// naming the number of rows cut.
-func capResponsePartsWithNotice(parts []responsePart, budget int, advice string) (string, int, []bool, string) {
+func capResponsePartsTrackedWithNotice(parts []responsePart, budget int, advice string, extraCut, extraPinnedCut, reserve int) (string, int, []bool, string) {
 	total := 0
 	framing := 0
 	var unpinned, pinned []int
@@ -60,11 +124,15 @@ func capResponsePartsWithNotice(parts []responsePart, budget int, advice string)
 			framing += len(p.text)
 		}
 	}
-	if budget <= 0 || total <= budget {
+	if budget <= 0 {
 		return joinResponseParts(parts), 0, nil, ""
 	}
-	if framing >= budget {
-		return joinResponseParts(parts), 0, nil, ""
+	limit := budget - reserve
+	if reserve <= 0 || limit <= 0 {
+		limit = budget - reserve
+		if limit <= 0 {
+			limit = 1
+		}
 	}
 	order := make([]int, 0, len(parts))
 	for i := len(unpinned) - 1; i >= 0; i-- {
@@ -73,13 +141,10 @@ func capResponsePartsWithNotice(parts []responsePart, budget int, advice string)
 	for i := len(pinned) - 1; i >= 0; i-- {
 		order = append(order, pinned[i])
 	}
-	if len(order) == 0 {
-		return joinResponseParts(parts), 0, nil, ""
-	}
 	cutSet := make([]bool, len(parts))
 	pinnedCut := 0
 	cutNotes := ""
-	rowsCut := false
+	rowsCut := extraCut > 0
 	limitAdvice := ""
 	mark := func(at int) {
 		cutSet[at] = true
@@ -97,20 +162,58 @@ func capResponsePartsWithNotice(parts []responsePart, budget int, advice string)
 	}
 	cutNotice := func(n int) string {
 		adv := advice
-		if !rowsCut {
+		if !rowsCut && n+extraCut > 0 {
 			adv = limitAdvice
 		}
-		notice := responseCapNoticeFor(n, budget, adv, len(pinned) > 0)
+		totalN := n + extraCut
+		if totalN == 0 {
+			return ""
+		}
+		notice := responseCapNoticeFor(totalN, budget, adv, len(pinned) > 0)
 		if adv == "" {
 			notice = strings.TrimSuffix(notice, " )\n") + ")\n"
 		}
-		return notice + responseCapPinnedNotice(pinnedCut, budget) + cutNotes
+		return notice + responseCapPinnedNotice(pinnedCut+extraPinnedCut, budget) + cutNotes
+	}
+	boundedCutNotice := func(n int) string {
+		totalN := n + extraCut
+		pinnedN := pinnedCut + extraPinnedCut
+		full := cutNotice(n)
+		cands := noticeCandidates(full, func(withBudget bool, notes string) string {
+			return compactCutNotice(totalN, pinnedN, budget, withBudget, notes)
+		}, totalN, budget, cutNotes)
+		return fitNotice(limit-total, cands...)
+	}
+	// Fits fully and no assembler cuts to disclose.
+	if total <= limit && extraCut == 0 {
+		return joinResponseParts(parts), 0, nil, ""
+	}
+	// Fits fully but assembler cut rows: include the full notice. If it does
+	// not fit, fall through to cut cuttable parts so the full notice fits
+	// rather than degrading to a fragment.
+	if total <= limit && extraCut > 0 {
+		notice := cutNotice(0)
+		if total+len(notice) <= limit {
+			return joinResponseParts(parts) + notice, 0, nil, notice
+		}
+	}
+	if framing >= limit {
+		return joinResponseParts(parts), 0, nil, ""
+	}
+	if len(order) == 0 {
+		notice := cutNotice(0)
+		if extraCut > 0 && total+len(notice) > limit {
+			if bounded := boundedCutNotice(0); bounded != "" {
+				return joinResponseParts(parts) + bounded, 0, nil, bounded
+			}
+		}
+		return joinResponseParts(parts) + notice, 0, nil, notice
 	}
 	for cut := 1; cut < len(order); cut++ {
 		mark(order[cut-1])
 		notice := cutNotice(cut)
 		kept := trimmedParts(parts, cutSet)
-		if textsLen(kept)+len(notice) <= budget {
+		if textsLen(kept)+len(notice) <= limit {
 			return strings.Join(kept, "") + notice, cut, cutSet, notice
 		}
 	}
@@ -119,12 +222,59 @@ func capResponsePartsWithNotice(parts []responsePart, budget int, advice string)
 	if parts[at].dropSole {
 		mark(at)
 		n := cut + 1
+		kept := strings.Join(trimmedParts(parts, cutSet), "")
 		notice := cutNotice(n)
-		return strings.Join(trimmedParts(parts, cutSet), "") + notice, n, cutSet, notice
+		if len(kept) <= limit && len(kept)+len(notice) > limit {
+			totalN := n + extraCut
+			pinnedN := pinnedCut + extraPinnedCut
+			cands := noticeCandidates(notice, func(withBudget bool, notes string) string {
+				return compactCutNotice(totalN, pinnedN, budget, withBudget, notes)
+			}, totalN, budget, cutNotes)
+			if bounded := fitNotice(limit-len(kept), cands...); bounded != "" {
+				return kept + bounded, n, cutSet, bounded
+			}
+			// Framing leaves no room for a meaningful notice; omit it rather
+			// than emitting a fragment or exceeding the budget.
+			return kept, n, cutSet, ""
+		}
+		return kept + notice, n, cutSet, notice
 	}
+	kept := strings.Join(trimmedParts(parts, cutSet), "")
 	rowAlone := len(parts[at].text) > budget
-	notice := responseCapNoticeFirstKept(cut, budget, len(pinned) > 0, rowAlone) + responseCapPinnedNotice(pinnedCut, budget) + cutNotes
-	return strings.Join(trimmedParts(parts, cutSet), "") + notice, cut, cutSet, notice
+	notice := responseCapNoticeFirstKept(cut+extraCut, budget, len(pinned) > 0, rowAlone) + responseCapPinnedNotice(pinnedCut+extraPinnedCut, budget) + cutNotes
+	if len(kept) <= limit && len(kept)+len(notice) > limit {
+		totalN := cut + extraCut
+		pinnedN := pinnedCut + extraPinnedCut
+		cands := noticeCandidates(notice, func(withBudget bool, notes string) string {
+			return compactKeptRowNotice(totalN, pinnedN, budget, withBudget, notes)
+		}, totalN, budget, cutNotes)
+		if bounded := fitNotice(limit-len(kept), cands...); bounded != "" {
+			return kept + bounded, cut, cutSet, bounded
+		}
+		if extraCut > 0 {
+			// Assembler cuts must stay disclosed inside the budget. When no
+			// compact notice fits beside the kept row, cut that row too so
+			// the framing can carry the notice. Shared callers without
+			// assembler cuts keep the row and append the first-kept notice.
+			mark(at)
+			n := cut + 1
+			afterCut := strings.Join(trimmedParts(parts, cutSet), "")
+			totalN = n + extraCut
+			pinnedN = pinnedCut + extraPinnedCut
+			afterNotice := cutNotice(n)
+			cands = noticeCandidates(afterNotice, func(withBudget bool, notes string) string {
+				return compactCutNotice(totalN, pinnedN, budget, withBudget, notes)
+			}, totalN, budget, cutNotes)
+			if bounded := fitNotice(limit-len(afterCut), cands...); bounded != "" {
+				return afterCut + bounded, n, cutSet, bounded
+			}
+			if len(afterCut) <= limit {
+				return afterCut, n, cutSet, ""
+			}
+			return afterCut + afterNotice, n, cutSet, afterNotice
+		}
+	}
+	return kept + notice, cut, cutSet, notice
 }
 
 // cutResponseItemIDs returns the memory rows removed by a render-level cap.
@@ -231,7 +381,6 @@ func responseCapPinnedNotice(pinnedCut, budget int) string {
 		"and the ones shown are the first of them. Call ghost_memories_list to see the rest.)\n",
 		pinnedCut, verb, budget)
 }
-
 func responseSection(priorLen int, heading string, rows []string, pinned []bool, notes string) []responsePart {
 	if len(rows) == 0 && notes == "" {
 		return nil
