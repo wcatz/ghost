@@ -69,6 +69,16 @@ func runLifecycle() int {
 		os.Exit(1)
 	}
 
+	// _global has no unattended fold (#1846): the stop hook refuses it after
+	// resolution, and a manual or scripted `ghost lifecycle` naming it must not
+	// be the way around that (#2379). Refused before the lock, the start stamp
+	// and any failure marker, so a refused run leaves no file behind.
+	if lifecycleOperandIsGlobal(projectName) {
+		lifecycleLogf(projectName, "error: lifecycle refuses %s: it has no unattended maintenance; run `ghost maintenance consolidate-global --apply` or `ghost reflect _global --apply` by hand",
+			memory.GlobalProjectID)
+		return 1
+	}
+
 	// The run's opening line, before anything else it writes and before the
 	// lock, so even a run the lock turns away has a start its refusal can be
 	// matched to. Every later line carries the same project and its own time
@@ -282,6 +292,30 @@ func runLifecycle() int {
 		return 1
 	}
 	return 0
+}
+
+// lifecycleOperandIsGlobal reports whether a `ghost lifecycle` operand names
+// _global: the literal id, or any operand the store resolves to it (its name,
+// for one). A store that cannot be read is not _global as far as this check
+// knows, and the run goes on to the lock, which resolves through the same
+// store and reports the failure itself.
+func lifecycleOperandIsGlobal(projectName string) bool {
+	if projectName == memory.GlobalProjectID {
+		return true
+	}
+	dataDir, err := config.DataDirPath()
+	if err != nil {
+		return false
+	}
+	db, err := memory.OpenReadDB(filepath.Join(dataDir, "ghost.db"))
+	if err != nil {
+		return false
+	}
+	defer db.Close() //nolint:errcheck
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	id, _, err := memory.NewStore(db, nil).ResolveProject(ctx, projectName)
+	return err == nil && id == memory.GlobalProjectID
 }
 
 // projectHasConsolidatableInput reports whether projectName still has at least
@@ -1680,6 +1714,22 @@ func runReflect() {
 			return
 		}
 	}
+	// Check the consolidation bound from the count, before backend selection
+	// and without loading row content. An over-bound run writes nothing and
+	// needs no model, so, as with the empty-input no-op above, an undetectable
+	// caller or an unavailable harness must not turn the lifecycle form's skip
+	// into a failure, or a manual run's bound refusal into a backend error
+	// (#2372). Materialising every row's full content only to discard it is the
+	// cost the bound exists to make cheap; rows are loaded only for a project
+	// within the bound.
+	if line, refuse := consolidationBound(projectName, consolidatableCount, skipUnchanged, apply); line != "" {
+		if refuse {
+			fmt.Fprint(os.Stderr, line)
+			os.Exit(1)
+		}
+		fmt.Print(line)
+		return
+	}
 
 	// An explicit --source always wins; otherwise the auto tier needs the
 	// calling harness so consolidation runs through the session's own
@@ -1804,19 +1854,6 @@ func runReflect() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: get timestamp: %v\n", err)
 		os.Exit(1)
-	}
-	// Check the consolidation bound from the count read before backend
-	// selection, without loading row content: an over-bound project is
-	// skipped (or refused) here, and materialising every row's full content
-	// only to discard it is the cost the bound exists to make cheap. Rows are
-	// loaded only for a project that is within the bound.
-	if line, refuse := consolidationBound(projectName, consolidatableCount, skipUnchanged, apply); line != "" {
-		if refuse {
-			fmt.Fprint(os.Stderr, line)
-			os.Exit(1)
-		}
-		fmt.Print(line)
-		return
 	}
 	// Load every memory, not a capped page: ReplaceNonManual replaces the whole
 	// non-manual/unpinned/unresolved/non-persistent set for the project, so the

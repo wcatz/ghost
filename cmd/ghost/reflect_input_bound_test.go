@@ -336,3 +336,89 @@ func TestConsolidationBoundWithholdsTokenShapedProjectOperand(t *testing.T) {
 		})
 	}
 }
+
+// TestOverBoundReflectSkipsOrRefusesBeforeBackendSelection runs reflect over
+// the bound with no CLI binary anywhere: an empty PATH and every configured
+// harness binary missing. The bound is decided from the count before backend
+// selection (#2372), so the lifecycle form is the clean skip (exit 0) and a
+// manual --require-llm run is the bound refusal (exit 1), and neither reports
+// the unavailable consolidator.
+func TestOverBoundReflectSkipsOrRefusesBeforeBackendSelection(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the ghost binary")
+	}
+	bin := buildGhostForBoundTest(t)
+	const project = "bounded"
+	home := t.TempDir()
+	seedConsolidatableRows(t, filepath.Join(home, "data", "ghost", "ghost.db"), project, 2001)
+
+	run := func(args ...string) (int, string, string) {
+		t.Helper()
+		cmd := exec.Command(bin, append([]string{"reflect", "--project", project}, args...)...)
+		cmd.Env = []string{
+			"HOME=" + home,
+			"XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
+			"XDG_DATA_HOME=" + filepath.Join(home, "data"),
+			"PATH=" + t.TempDir(),
+			"TMPDIR=" + t.TempDir(),
+			"GHOST_OLLAMA_URL=http://127.0.0.1:1",
+			"GHOST_CLI_CLAUDE_BINARY=" + filepath.Join(home, "no-such-claude"),
+			"GHOST_CLI_OPENCODE_BINARY=" + filepath.Join(home, "no-such-opencode"),
+			"GHOST_CLI_CODEX_BINARY=" + filepath.Join(home, "no-such-codex"),
+			"GHOST_CLI_GOOSE_BINARY=" + filepath.Join(home, "no-such-goose"),
+		}
+		if v, ok := os.LookupEnv("GHOST_DEV_FORBID_DATA_DIR"); ok {
+			cmd.Env = append(cmd.Env, "GHOST_DEV_FORBID_DATA_DIR="+v)
+		}
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		if err == nil {
+			return 0, stdout.String(), stderr.String()
+		}
+		if ee, ok := err.(*exec.ExitError); ok {
+			return ee.ExitCode(), stdout.String(), stderr.String()
+		}
+		t.Fatalf("reflect %v: %v", args, err)
+		return 0, "", ""
+	}
+
+	t.Run("lifecycle form skips", func(t *testing.T) {
+		code, stdout, stderr := run("--apply", "--skip-unchanged", "--require-llm", "--source", "claude-code")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		if !strings.Contains(stdout, "reflect: skipping") || !strings.Contains(stdout, "has 2001 consolidatable memories, above the 2000 limit") {
+			t.Errorf("stdout does not carry the over-bound skip:\n%s", stdout)
+		}
+		if strings.Contains(stdout+stderr, "is not available") {
+			t.Errorf("the run reported the unavailable consolidator:\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+	})
+
+	// No --source: the bound is decided before the caller is detected, so the
+	// outcome is the same whether detection finds a harness or none.
+	t.Run("lifecycle form without a source skips", func(t *testing.T) {
+		code, stdout, stderr := run("--apply", "--skip-unchanged", "--require-llm")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		if !strings.Contains(stdout, "reflect: skipping") {
+			t.Errorf("stdout does not carry the over-bound skip:\n%s", stdout)
+		}
+	})
+
+	t.Run("manual require-llm refuses on the bound", func(t *testing.T) {
+		code, stdout, stderr := run("--apply", "--require-llm", "--source", "claude-code")
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1; stdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "error: project bounded has 2001 consolidatable memories, above the 2000 limit") {
+			t.Errorf("stderr does not carry the over-bound refusal:\n%s", stderr)
+		}
+		if strings.Contains(stdout+stderr, "is not available") {
+			t.Errorf("the run reported the unavailable consolidator instead of the bound:\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+	})
+}
