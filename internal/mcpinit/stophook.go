@@ -22,6 +22,7 @@ import (
 	"github.com/wcatz/ghost/internal/config"
 	"github.com/wcatz/ghost/internal/hostevent"
 	"github.com/wcatz/ghost/internal/memory"
+	"github.com/wcatz/ghost/internal/reflection"
 )
 
 // RunHostEvent is the contract-v1 entrypoint for every host lifecycle event.
@@ -373,9 +374,11 @@ func recordReflectSkipMarker(cwd string, stderr io.Writer) {
 		return
 	}
 	// A project with nothing left for reflect to consolidate is a successful
-	// no-op, not a paused-maintenance failure: never leave a marker for it.
-	// A count error keeps the failure record rather than assuming zero.
-	if n, err := store.CountConsolidatableMemories(context.Background(), projectID); err == nil && n == 0 {
+	// no-op, and a project above the input bound is a clean skip; neither is a
+	// paused-maintenance failure, so never leave a marker for them. A count
+	// error keeps the failure record rather than assuming either skipped case.
+	if n, err := store.CountConsolidatableMemories(context.Background(), projectID); err == nil &&
+		(n == 0 || n > reflection.MaxConsolidationInput) {
 		return
 	}
 	if err := WriteLifecycleFailure(projectID, []string{"reflect"}, NoLLMBackendError); err != nil && stderr != nil {
