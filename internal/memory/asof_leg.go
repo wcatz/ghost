@@ -267,7 +267,13 @@ func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p S
 		}
 		windowRows = append(windowRows, h.row.Memory)
 	}
-	selected := decayRank(windowRows, scores, p, req.Fetch.Limit, at)
+	// The base is assigned from the historical composite, which already carries
+	// the decay at T. Sorting the window by base * decay again would apply the
+	// same factor twice and let a fresh lower-composite row overtake an older
+	// higher-composite one.
+	ranked := p
+	ranked.DecayEnabled = false
+	selected := decayRank(windowRows, scores, ranked, req.Fetch.Limit, at)
 	selected = asOfSupersedeDemote(selected, hits)
 
 	hitByID := make(map[string]asOfHit, len(hits))
@@ -333,6 +339,8 @@ func asOfScoredOrder(hits []asOfHit, scores map[string]float64) []asOfHit {
 // like hydrateTail's. One function keeps the two paths' order and bound in
 // agreement: backfill reaches past the window, so a second ordering would fetch
 // different rows, and an unbounded tail would hydrate the whole matching corpus.
+// The score is the base alone: the composite that assigned it already carries
+// the decay at T, so applying the factor again would reorder the tail twice.
 func asOfTail(ordered []asOfHit, window []Memory, limit int, scores map[string]float64) []Memory {
 	taken := make(map[string]bool, len(window))
 	for _, m := range window {
@@ -349,7 +357,7 @@ func asOfTail(ordered []asOfHit, window []Memory, limit int, scores map[string]f
 		}
 		if !taken[h.row.ID] {
 			taken[h.row.ID] = true
-			tail = append(tail, tailRow{m: h.row.Memory, score: scores[h.row.ID] * h.decay})
+			tail = append(tail, tailRow{m: h.row.Memory, score: scores[h.row.ID]})
 		}
 	}
 	sort.SliceStable(tail, func(i, j int) bool {
@@ -375,6 +383,8 @@ func asOfCandidate(m Memory, hitByID map[string]asOfHit, scores map[string]float
 		c.AgeDays = ageDays(m.CreatedAt, at)
 		c.Decay = DecayFactor(m.Category, m.Content, RetentionProject, m.Pinned, c.AgeDays)
 	}
-	c.Score = c.Base * c.Decay
+	// The historical base already ranks the composite at T, so the decay is not
+	// applied a second time to the score.
+	c.Score = c.Base
 	return c
 }

@@ -8,10 +8,9 @@ import (
 	"time"
 )
 
-// referenceAsOfRows is the historical leg's ranking as it stood before #2383,
-// with every decay recomputed where it is used: per comparison in the leg sort
-// and the tail sort, and per returned row in the candidate. Precomputing those
-// values once per row must not move a single row or change a single float, so
+// referenceAsOfRows is the historical leg's ranking with every decay recomputed
+// where it is used rather than precomputed per row. It follows the composite
+// order through the window and the tail by base alone, applying decay once, so
 // the equivalence test below compares the store's answer to this one exactly.
 func referenceAsOfRows(t *testing.T, s *Store, req CandidateRequest) []Candidate {
 	t.Helper()
@@ -77,7 +76,9 @@ func referenceAsOfRows(t *testing.T, s *Store, req CandidateRequest) []Candidate
 		}
 		window = append(window, h.row.Memory)
 	}
-	selected := asOfSupersedeDemote(decayRank(window, scores, p, req.Fetch.Limit, at), hits)
+	ranked := p
+	ranked.DecayEnabled = false
+	selected := asOfSupersedeDemote(decayRank(window, scores, ranked, req.Fetch.Limit, at), hits)
 	taken := make(map[string]bool, len(selected))
 	for _, m := range selected {
 		taken[m.ID] = true
@@ -93,8 +94,7 @@ func referenceAsOfRows(t *testing.T, s *Store, req CandidateRequest) []Candidate
 		}
 	}
 	sort.SliceStable(tail, func(i, j int) bool {
-		si := scores[tail[i].ID] * DecayFactor(tail[i].Category, tail[i].Content, RetentionProject, tail[i].Pinned, ageDays(tail[i].CreatedAt, at))
-		sj := scores[tail[j].ID] * DecayFactor(tail[j].Category, tail[j].Content, RetentionProject, tail[j].Pinned, ageDays(tail[j].CreatedAt, at))
+		si, sj := scores[tail[i].ID], scores[tail[j].ID]
 		if si != sj {
 			return si > sj
 		}
@@ -105,7 +105,7 @@ func referenceAsOfRows(t *testing.T, s *Store, req CandidateRequest) []Candidate
 		c := Candidate{Memory: m, Base: scores[m.ID]}
 		c.AgeDays = ageDays(m.CreatedAt, at)
 		c.Decay = DecayFactor(m.Category, m.Content, RetentionProject, m.Pinned, c.AgeDays)
-		c.Score = c.Base * c.Decay
+		c.Score = c.Base
 		c.FTSRank, c.VectorRank, c.VectorScore = -1, -1, -1
 		for _, h := range hits {
 			if h.row.ID == m.ID {
