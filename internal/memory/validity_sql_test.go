@@ -305,10 +305,12 @@ func TestPassiveValidityCensusCappedUnionKeepsProjectUncertain(t *testing.T) {
 	if _, err := db.Exec(`
 		WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
 		INSERT INTO memories (id, project_id, category, content, source, importance)
-		SELECT 'g' || i, '_global', 'fact', 'global row', 'manual', 0.5 FROM seq`, n); err != nil {
+		SELECT 'g' || i, '_global', 'fact', 'global row', 'manual', 0.9 FROM seq`, n); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO memories (id, project_id, category, content, source, importance) VALUES ('p1','p','fact','project row','manual',0.5)`); err != nil {
+	// Lower importance than every global row keeps p1 deterministically outside
+	// the top-20 union window regardless of insert timestamps.
+	if _, err := db.Exec(`INSERT INTO memories (id, project_id, category, content, source, importance) VALUES ('p1','p','fact','project row','manual',0.1)`); err != nil {
 		t.Fatal(err)
 	}
 	st := NewStore(db, nil)
@@ -340,15 +342,16 @@ func TestPassiveValidityCensusCappedUnionAllInvalidProjectUncertain(t *testing.T
 	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('_global','_global','global')`); err != nil {
 		t.Fatal(err)
 	}
-	// A has only expired rows; insert them first so they fall inside the capped sample.
-	expired := 50
+	// A has only expired rows, and fills the cap on its own beside a handful of
+	// global rows, so any capped sample of PassiveEligibleCountCap rows must see A.
+	expired := PassiveEligibleCountCap
 	if _, err := db.Exec(`
 		WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
 		INSERT INTO memories (id, project_id, category, content, source, importance, valid_until, expires_at)
 		SELECT 'a' || i, 'A', 'fact', 'expired', 'manual', 0.5, '2020-01-01 00:00:00', '2020-01-01 00:00:00' FROM seq`, expired); err != nil {
 		t.Fatal(err)
 	}
-	n := PassiveEligibleCountCap + 100
+	n := 10
 	if _, err := db.Exec(`
 		WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
 		INSERT INTO memories (id, project_id, category, content, source, importance)

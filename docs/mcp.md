@@ -347,12 +347,14 @@ unknown-memory gap for the project and global rows, including when no project ma
 only an unversioned global row is in scope, rather than returning an empty block.
 
 A session start that assembles the block (startup, clear, `ghost context`, or a compact start
-with a handoff in a resolved project) records a `retrieval_record` row under source
-`session_start`, including when no project matches the directory and the block rendered only
-`_global` rows; that row carries `project_id=_global`, the bucket the request read, and the
-hook payload's `session_id` where one was given. A resume, a subagent start and a compact
-start that prints only the short notice record nothing, a historical `--as-of` read records
-nothing, and a failed or refused write is only logged.
+with a handoff in a resolved project) records `retrieval_record` rows under source
+`session_start`: TWO rows for a resolved project (the project bucket under the requesting
+project and the `_global` bucket under `_global`), and ONE `_global` row when no project
+matches the directory (or it resolves to `_global`) and the block rendered only `_global`
+rows. Each row carries the bucket it read as `project_id` and the hook payload's `session_id`
+where one was given. A resume, a subagent start and a compact start that prints only the
+short notice record nothing, a historical `--as-of` read records nothing, and a failed or
+refused write is only logged.
 
 The `source=` origin label is printed as a quoted token when it is not a plain
 identifier, not verbatim.
