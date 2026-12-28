@@ -4367,12 +4367,12 @@ func sourceRetentionTx(ctx context.Context, tx *sql.Tx, projectID string, ids []
 	return tier, found, nil
 }
 
-func raiseReusedRetentionTx(ctx context.Context, tx *sql.Tx, projectID, id string, m Memory) error {
+func raiseReusedRetentionTx(ctx context.Context, tx *sql.Tx, projectID, id string, m Memory) (bool, error) {
 	var current string
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COALESCE(retention, 'project') FROM memories WHERE id = ?`, id,
 	).Scan(&current); err != nil {
-		return fmt.Errorf("read the reused memory's retention: %w", err)
+		return false, fmt.Errorf("read the reused memory's retention: %w", err)
 	}
 	others := make([]string, 0, len(m.ReplacesIDs))
 	for _, replaced := range m.ReplacesIDs {
@@ -4382,20 +4382,20 @@ func raiseReusedRetentionTx(ctx context.Context, tx *sql.Tx, projectID, id strin
 	}
 	inherited, found, err := sourceRetentionTx(ctx, tx, projectID, others)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !found {
-		return nil
+		return false, nil
 	}
 	merged := mergeRetention(current, inherited)
 	if merged == current {
-		return nil
+		return false, nil
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE memories SET retention = ?, expires_at = NULL WHERE id = ?`, merged, id); err != nil {
-		return fmt.Errorf("raise the reused memory's retention: %w", err)
+		`UPDATE memories SET retention = ?, expires_at = NULL, updated_at = datetime('now') WHERE id = ?`, merged, id); err != nil {
+		return false, fmt.Errorf("raise the reused memory's retention: %w", err)
 	}
-	return nil
+	return true, nil
 }
 
 func fillReusedClaimsTx(ctx context.Context, tx *sql.Tx, projectID, id string, m Memory, keptLive map[string]bool) error {
@@ -4676,14 +4676,15 @@ func reuseReflectionRowTx(ctx context.Context, tx *sql.Tx, projectID string, sto
 			return false, false, fmt.Errorf("update reused memory: %w", err)
 		}
 	}
-	if err := raiseReusedRetentionTx(ctx, tx, projectID, id, folded); err != nil {
+	raised, err := raiseReusedRetentionTx(ctx, tx, projectID, id, folded)
+	if err != nil {
 		return false, false, err
 	}
 	stamped, err = absorbSourcesTx(ctx, tx, projectID, id, m, folded, keptLive, consumed)
 	if err != nil {
 		return false, false, err
 	}
-	if stamped && verbatim {
+	if verbatim && (stamped || raised) {
 		reflects = true
 	}
 	return stamped, reflects, nil
