@@ -2060,20 +2060,22 @@ func runReflect() {
 	// A DRY RUN reports it here: it writes nothing, so nothing can fail. It
 	// counts the proposals BEFORE the drop, because the drop of a token-shaped
 	// proposal happens inside applyReflection, which a dry run never calls, so
-	// its count can differ from the count the apply prints. An apply reports it
-	// after the write instead, in BOTH promotion states, because the count does
-	// move there: the write boundary drops a proposal whose content holds a
-	// token-shaped value, and a proposal that was never written is not a memory
-	// the project holds. Counting the caller's pre-drop lists said the corpus
-	// kept more than it did — a round whose every proposal was dropped wrote
-	// nothing and still announced a reduction, and a round that kept a third of
-	// the corpus after a partial drop reported the pre-drop count, which crossed
-	// the line the warning names. The promotion-on branch already reported after
-	// the write, from the post-drop sets, for the same reason and one more: a
-	// candidate that fails to become a _global row lands back in the project, so
-	// a pre-apply count of projectMems alone understates retention by the whole
-	// candidate set.
+	// its count can differ from the count the apply prints. The drop disposition
+	// itself is surfaced here so the preview does not hide that --apply will
+	// refuse the proposal. An apply reports it after the write instead, in BOTH
+	// promotion states, because the count does move there: the write boundary
+	// drops a proposal whose content holds a token-shaped value, and a proposal
+	// that was never written is not a memory the project holds. Counting the
+	// caller's pre-drop lists said the corpus kept more than it did — a round
+	// whose every proposal was dropped wrote nothing and still announced a
+	// reduction, and a round that kept a third of the corpus after a partial
+	// drop reported the pre-drop count, which crossed the line the warning
+	// names. The promotion-on branch already reported after the write, from the
+	// post-drop sets, for the same reason and one more: a candidate that fails
+	// to become a _global row lands back in the project, so a pre-apply count
+	// of projectMems alone understates retention by the whole candidate set.
 	if !apply {
+		dropCredentialProposals(projectMems, globalMems)
 		reportReductionWarning(os.Stderr, live, projectMems, globalMems, parsed.promoteGlobals, promotionOutcome{})
 		fmt.Println("Dry run complete. Re-run with --apply to save these results.")
 		return
