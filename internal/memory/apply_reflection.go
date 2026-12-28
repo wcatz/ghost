@@ -288,7 +288,7 @@ func (s *Store) promoteReflectionCandidate(ctx context.Context, tx *sql.Tx, proj
 			return "", false, nil, err
 		}
 		var consumedIDs []string
-		for _, replaced := range m.ReplacesIDs {
+		for _, replaced := range claimedSourceIDs(m) {
 			if src.consumed[replaced] {
 				consumedIDs = append(consumedIDs, replaced)
 			}
@@ -322,7 +322,7 @@ func (s *Store) promoteReflectionCandidate(ctx context.Context, tx *sql.Tx, proj
 		if upsertErr == nil && absorbs {
 			stamped, upsertErr = absorbSourcesTx(ctx, tx, projectID, id, m, src.folded, src.keptLive, src.consumed)
 			if errors.Is(upsertErr, errDecisionRefsOverflow) {
-				links, countErr := foldedDecisionLinksTx(ctx, tx, projectID, id, m.ReplacesIDs)
+				links, countErr := foldedDecisionLinksTx(ctx, tx, projectID, id, claimedSourceIDs(m))
 				if countErr != nil {
 					upsertErr = countErr
 				} else {

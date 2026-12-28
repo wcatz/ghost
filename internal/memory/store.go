@@ -4162,7 +4162,7 @@ func inheritedClaims(ctx context.Context, tx *sql.Tx, projectID string, m Memory
 	var completeWindow, firstHalfWindow Validity
 	var haveComplete, haveHalf bool
 	var decisionRefs []string
-	for _, id := range m.ReplacesIDs {
+	for _, id := range claimedSourceIDs(m) {
 		if id == "" {
 			continue
 		}
@@ -4227,7 +4227,7 @@ func inheritedClaims(ctx context.Context, tx *sql.Tx, projectID string, m Memory
 }
 
 func inheritedRetention(ctx context.Context, tx *sql.Tx, projectID string, m Memory) (string, error) {
-	merged, ok, err := sourceRetentionTx(ctx, tx, projectID, m.ReplacesIDs)
+	merged, ok, err := sourceRetentionTx(ctx, tx, projectID, claimedSourceIDs(m))
 	if err != nil {
 		return "", err
 	}
@@ -4238,7 +4238,7 @@ func inheritedRetention(ctx context.Context, tx *sql.Tx, projectID string, m Mem
 }
 
 func foldedRetention(ctx context.Context, tx *sql.Tx, projectID string, m, folded Memory) (string, error) {
-	if tier, ok, err := sourceRetentionTx(ctx, tx, projectID, folded.ReplacesIDs); err != nil || ok {
+	if tier, ok, err := sourceRetentionTx(ctx, tx, projectID, claimedSourceIDs(folded)); err != nil || ok {
 		return tier, err
 	}
 	return inheritedRetention(ctx, tx, projectID, m)
@@ -4374,8 +4374,8 @@ func raiseReusedRetentionTx(ctx context.Context, tx *sql.Tx, projectID, id strin
 	).Scan(&current); err != nil {
 		return false, fmt.Errorf("read the reused memory's retention: %w", err)
 	}
-	others := make([]string, 0, len(m.ReplacesIDs))
-	for _, replaced := range m.ReplacesIDs {
+	others := make([]string, 0, len(claimedSourceIDs(m)))
+	for _, replaced := range claimedSourceIDs(m) {
 		if replaced != id {
 			others = append(others, replaced)
 		}
@@ -4399,8 +4399,8 @@ func raiseReusedRetentionTx(ctx context.Context, tx *sql.Tx, projectID, id strin
 }
 
 func fillReusedClaimsTx(ctx context.Context, tx *sql.Tx, projectID, id string, m Memory, keptLive map[string]bool) error {
-	others := make([]string, 0, len(m.ReplacesIDs))
-	for _, replaced := range m.ReplacesIDs {
+	others := make([]string, 0, len(claimedSourceIDs(m)))
+	for _, replaced := range claimedSourceIDs(m) {
 		if replaced != "" && replaced != id {
 			others = append(others, replaced)
 		}
@@ -4523,7 +4523,7 @@ func absorbSourcesTx(ctx context.Context, tx *sql.Tx, projectID, id string, m, f
 	if err != nil {
 		return false, err
 	}
-	if err := carryEvidenceTx(ctx, tx, id, folded.ReplacesIDs); err != nil {
+	if err := carryEvidenceTx(ctx, tx, id, claimedSourceIDs(folded)); err != nil {
 		return false, err
 	}
 	if err := fillReusedClaimsTx(ctx, tx, projectID, id, m, keptLive); err != nil {
@@ -4555,7 +4555,7 @@ func sourcesNotKeptLive(ids []string, keptLive map[string]bool) []string {
 }
 
 func reuseAbsorbsConsumed(id string, m Memory, consumed map[string]bool) bool {
-	for _, replaced := range m.ReplacesIDs {
+	for _, replaced := range claimedSourceIDs(m) {
 		if replaced != "" && replaced != id && consumed[replaced] {
 			return true
 		}
@@ -5041,7 +5041,7 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			nullIfEmpty(claims.sourceRef), tier, sessionExpiry(tier, time.Now())).Scan(&newID); err != nil {
 			return "", fmt.Errorf("insert memory: %w", err)
 		}
-		if err := carryEvidenceTx(ctx, tx, newID, folded.ReplacesIDs); err != nil {
+		if err := carryEvidenceTx(ctx, tx, newID, claimedSourceIDs(folded)); err != nil {
 			return "", err
 		}
 		return newID, nil
@@ -5052,6 +5052,9 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		}
 		folded := m
 		folded.ReplacesIDs = sourcesNotKeptLive(m.ReplacesIDs, keptLive)
+		if folded.RestatesID != "" && keptLive[folded.RestatesID] {
+			folded.RestatesID = ""
+		}
 		appliedByCategory[m.Category]++
 		if keptAsIs[i] {
 			continue
@@ -5067,8 +5070,10 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 				reflected = append(reflected, id)
 			}
 			reused++
-			for _, replaced := range folded.ReplacesIDs {
-				successorOf[replaced] = id
+			for _, replaced := range claimedSourceIDs(folded) {
+				if replaced != "" && replaced != id {
+					successorOf[replaced] = id
+				}
 			}
 			continue
 		}
@@ -5078,8 +5083,10 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		}
 		inserted = append(inserted, newID)
 		fresh++
-		for _, replaced := range folded.ReplacesIDs {
-			successorOf[replaced] = newID
+		for _, replaced := range claimedSourceIDs(folded) {
+			if replaced != "" && replaced != newID {
+				successorOf[replaced] = newID
+			}
 		}
 	}
 
@@ -5289,6 +5296,9 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 				id := plan.stored.id
 				folded := written
 				folded.ReplacesIDs = sourcesNotKeptLive(written.ReplacesIDs, keptLive)
+				if folded.RestatesID != "" && keptLive[folded.RestatesID] {
+					folded.RestatesID = ""
+				}
 				reusedIDs = append(reusedIDs, id)
 				_, reflects, err := reuseReflectionRowTx(ctx, tx, projectID, plan.stored, written, folded, keptLive, consumed)
 				if err != nil {
@@ -5298,23 +5308,30 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 					reflected = append(reflected, id)
 				}
 				reused++
-				for _, replaced := range folded.ReplacesIDs {
-					if _, taken := successorOf[replaced]; !taken {
-						successorOf[replaced] = id
+				for _, replaced := range claimedSourceIDs(folded) {
+					if replaced != "" && replaced != id {
+						if _, taken := successorOf[replaced]; !taken {
+							successorOf[replaced] = id
+						}
 					}
 				}
 			} else {
 				folded := written
 				folded.ReplacesIDs = sourcesNotKeptLive(written.ReplacesIDs, keptLive)
+				if folded.RestatesID != "" && keptLive[folded.RestatesID] {
+					folded.RestatesID = ""
+				}
 				newID, err := insertSuccessor(written, folded, plan.scope)
 				if err != nil {
 					return err
 				}
 				inserted = append(inserted, newID)
 				fresh++
-				for _, replaced := range folded.ReplacesIDs {
-					if _, taken := successorOf[replaced]; !taken {
-						successorOf[replaced] = newID
+				for _, replaced := range claimedSourceIDs(folded) {
+					if replaced != "" && replaced != newID {
+						if _, taken := successorOf[replaced]; !taken {
+							successorOf[replaced] = newID
+						}
 					}
 				}
 			}
@@ -5328,6 +5345,9 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		for _, p := range view.promotions {
 			folded := p.m
 			folded.ReplacesIDs = sourcesNotKeptLive(p.m.ReplacesIDs, keptLive)
+			if folded.RestatesID != "" && keptLive[folded.RestatesID] {
+				folded.RestatesID = ""
+			}
 			id, stamped, promoteErr, err := s.promoteReflectionCandidate(ctx, tx, projectID, p.m, p.scope,
 				&promotionSources{folded: folded, keptLive: keptLive, consumed: consumed})
 			if err != nil {
@@ -5335,8 +5355,8 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			}
 			var overflow *promotionOverflowError
 			if errors.As(promoteErr, &overflow) {
-				named := make(map[string]bool, len(p.m.ReplacesIDs))
-				for _, replaced := range p.m.ReplacesIDs {
+				named := make(map[string]bool, len(claimedSourceIDs(p.m)))
+				for _, replaced := range claimedSourceIDs(p.m) {
 					named[replaced] = true
 				}
 				keep := make(map[string]bool)
@@ -5378,9 +5398,11 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			if stamped {
 				reflected = append(reflected, id)
 			}
-			for _, replaced := range folded.ReplacesIDs {
-				if _, taken := successorOf[replaced]; !taken {
-					successorOf[replaced] = id
+			for _, replaced := range claimedSourceIDs(folded) {
+				if replaced != "" && replaced != id {
+					if _, taken := successorOf[replaced]; !taken {
+						successorOf[replaced] = id
+					}
 				}
 			}
 		}
