@@ -203,6 +203,50 @@ func TestCandidatesAsOfBoundsTheTailLikeTheCurrentPath(t *testing.T) {
 	}
 }
 
+// TestCandidatesAsOfAppliesDecayOnce: a historical read ranks by matched terms
+// then the decay composite at T, so decay enters the ranking once. The window
+// and the tail are ordered by the base assigned from that composite rather than
+// multiplied by the factor again, which used to let a lower-importance fresh
+// row overtake a higher-composite older one.
+func TestCandidatesAsOfAppliesDecayOnce(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	seeds := []struct {
+		content, created string
+		importance       float32
+	}{
+		{"zebra alpha overlays the archive", "2029-12-27 00:00:00", 1.0},
+		{"zebra bravo keeps the log fresh", "2030-01-01 00:00:00", 0.8},
+		{"zebra charlie ages on the long curve", "2029-06-15 00:00:00", 0.6},
+		{"zebra delta sits at the instant", "2030-01-01 00:00:00", 0.17},
+	}
+	ids := make([]string, len(seeds))
+	for i, sd := range seeds {
+		id, err := s.Create(ctx, testProject, Memory{
+			Category: "pattern", Content: sd.content, Source: "manual", Importance: sd.importance,
+		})
+		if err != nil {
+			t.Fatalf("Create %q: %v", sd.content, err)
+		}
+		ids[i] = id
+		if _, err := s.db.ExecContext(ctx, `UPDATE memories SET created_at = ? WHERE id = ?`, sd.created, id); err != nil {
+			t.Fatalf("stamp %q: %v", sd.content, err)
+		}
+		stampHistory(t, s, id, asOfStampFarFuture)
+	}
+
+	at := asOfAt(t, asOfStampFarFuture)
+	req := asOfRequest(testProject, "zebra", at)
+	req.Fetch.Limit = 2
+	set, err := s.Candidates(ctx, req)
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	if got := candidateIDs(t, set); !sameIDs(got, ids) {
+		t.Errorf("as_of order = %v, want %v: the window and the tail follow the composite order, not a second decay pass", got, ids)
+	}
+}
+
 // TestCandidatesAsOfDoesNotDependOnMemoryProvenance: schema v18 added
 // memory_provenance — the append-only EVIDENCE table, several rows per memory,
 // answering "who or what supports this memory". A historical read must neither
