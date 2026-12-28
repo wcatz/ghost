@@ -392,6 +392,10 @@ func ReportStaleIntegrations(w io.Writer) {
 		}
 	}
 
+	if hint := antigravityWiringHint(findGhostBinary()); hint != "" {
+		hints = append(hints, hint)
+	}
+
 	if len(hints) == 0 {
 		return
 	}

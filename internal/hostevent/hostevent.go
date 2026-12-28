@@ -38,6 +38,11 @@ const (
 	SourceCodex      Source = "codex"
 	SourceGoose      Source = "goose"
 	SourceOpencode   Source = "opencode"
+	// SourceAntigravity is Google Antigravity (the agy CLI and desktop app). Its
+	// hook payload is camelCase (see applyAntigravityAliases) and its hook stdout
+	// is parsed as protobuf JSON, so every reply is a JSON object (see
+	// mcpinit.RunHostEvent).
+	SourceAntigravity Source = "antigravity"
 )
 
 // Capability reports what output protocols a host honors.
@@ -56,6 +61,9 @@ var capabilityMatrix = map[Source]Capability{
 	SourceCodex:      {BlockStop: true, InjectContext: true},
 	SourceGoose:      {BlockStop: true, InjectContext: false},
 	SourceOpencode:   {BlockStop: false, InjectContext: false},
+	// Antigravity injects session-start context through injectSteps; it has no
+	// Claude-style block-stop reply.
+	SourceAntigravity: {BlockStop: false, InjectContext: true},
 }
 
 // CapabilityFor returns the capabilities for source.
@@ -80,6 +88,39 @@ type Payload struct {
 	CWD            string          `json:"cwd"`
 	StopHookActive bool            `json:"stop_hook_active"`
 	Raw            json.RawMessage `json:"-"`
+
+	// The fields below are filled from Antigravity's camelCase payload only
+	// (applyAntigravityAliases); every other source leaves them zero.
+
+	// WorkspacePaths is the workspace folders the Antigravity session has open.
+	WorkspacePaths []string `json:"-"`
+	// AgentCWD is the payload's own cwd, before CWD falls back to a workspace
+	// path: the agent's working directory, which is where Antigravity starts
+	// its walk for GEMINI.md, AGENTS.md and workspace rules. Empty when the
+	// payload sent none.
+	AgentCWD string `json:"-"`
+	// IsSubagent is true when the conversation has a root conversation other
+	// than itself.
+	IsSubagent bool `json:"-"`
+	// ContinuationActive is true while the agent is doing work a Stop hook
+	// asked for this turn (a Stop reply of decision "continue"); a new user
+	// message clears it.
+	ContinuationActive bool `json:"-"`
+	// LastUserInput is the user's latest message on a PreInvocation event.
+	LastUserInput string `json:"-"`
+}
+
+// TurnContinues reports whether a Stop belongs to a turn whose first Stop has
+// already fired: Antigravity sets continuationActive on the Stops that follow
+// a Stop hook's decision "continue", and the turn's first Stop, which had it
+// false, already ran the stop lifecycle. fullyIdle plays no part: it is false
+// whenever any background task (a dev server, a watcher) is still running,
+// and Antigravity has no SessionEnd hook, so waiting on it would leave a
+// session with a long-running task without a stop lifecycle for its whole
+// life. Repeated Stops are absorbed by the lifecycle spawn's own pid and
+// cooldown checks.
+func (p Payload) TurnContinues() bool {
+	return p.ContinuationActive
 }
 
 // HostSource returns the envelope source.
@@ -104,7 +145,7 @@ func NormalizeEvent(name string) Event {
 		return EventStop
 	case "sessionend":
 		return EventSessionEnd
-	case "messagesubmit", "userpromptsubmit":
+	case "messagesubmit", "userpromptsubmit", "preinvocation":
 		return EventMessageSubmit
 	case "edit", "posttooluse":
 		return EventEdit

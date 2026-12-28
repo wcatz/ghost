@@ -189,7 +189,7 @@ func checkPrereqs(w io.Writer, client string) (ghostBin, claudeBin string, err e
 		claudeBin = findBinary("claude")
 		if claudeBin == "" {
 			return "", "", fmt.Errorf("claude CLI not found in PATH — install Claude Code first\n" +
-				"  Or configure a different MCP client: ghost mcp init --client opencode|codex|goose|all")
+				"  Or configure a different MCP client: ghost mcp init --client opencode|codex|goose|antigravity|all")
 		}
 		_, _ = fmt.Fprintf(w, "  ✓ claude CLI at %s\n", claudeBin)
 	}

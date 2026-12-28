@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-var ErrUndetectableHarness = errors.New("cannot determine the calling harness (no --source and no claude/opencode/codex/goose ancestor detected); pass --source claude-code|opencode|codex|goose")
+var ErrUndetectableHarness = errors.New("cannot determine the calling harness (no --source and no claude/opencode/codex/goose/antigravity ancestor detected); pass --source claude-code|opencode|codex|goose|antigravity")
 
 func DetectSource() string {
 	if s := detectSourceFromEnv(os.Getenv); s != "" {
@@ -109,6 +109,10 @@ func sourceFromProcessName(name string) string {
 		return "codex"
 	case "goose":
 		return "goose"
+	case "agy", "antigravity", "agentapi":
+		// agy is the Antigravity CLI; agentapi is the process Antigravity's
+		// desktop app runs its agent (and so its MCP servers) under.
+		return "antigravity"
 	}
 	return ""
 }

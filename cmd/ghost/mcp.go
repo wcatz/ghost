@@ -24,7 +24,7 @@ import (
 const mcpUsage = `Usage: ghost mcp
 
 Starts the MCP server on stdio. MCP clients (Claude Code, opencode, codex,
-goose) spawn this themselves; it is not meant to be run by hand. Configure a
+goose, Antigravity) spawn this themselves; it is not meant to be run by hand. Configure a
 client with ghost mcp init.
 `
 
@@ -107,14 +107,14 @@ func parseMCPClient(args []string) (string, error) {
 		switch {
 		case args[i] == "--client":
 			if i+1 >= len(args) {
-				return "", fmt.Errorf("--client requires a value (claude, opencode, codex, goose, or all)")
+				return "", fmt.Errorf("--client requires a value (claude, opencode, codex, goose, antigravity, or all)")
 			}
 			client = args[i+1]
 			i++
 		case strings.HasPrefix(args[i], "--client="):
 			client = strings.TrimPrefix(args[i], "--client=")
 			if client == "" {
-				return "", fmt.Errorf("--client requires a value (claude, opencode, codex, goose, or all)")
+				return "", fmt.Errorf("--client requires a value (claude, opencode, codex, goose, antigravity, or all)")
 			}
 		default:
 			return "", fmt.Errorf("unknown argument %s", memory.RefusalArg("argument", args[i]))
@@ -137,6 +137,7 @@ func mcpInitTargets() []clientTarget {
 		{"opencode", "opencode", mcpinit.RunOpencode},
 		{"codex", "codex", mcpinit.RunCodex},
 		{"goose", "goose", mcpinit.RunGoose},
+		{"antigravity", "agy", mcpinit.RunAntigravity},
 	}
 }
 
@@ -174,7 +175,7 @@ func runAllClients(stdout, stderr io.Writer, dryRun bool, targets []clientTarget
 // handleHelp), so a help request never runs an installer — the bug #630
 // reported was exactly this command installing for every detected client
 // instead of printing help.
-const mcpInitUsage = `Usage: ghost mcp init [--client claude|opencode|codex|goose|all] [--dry-run]
+const mcpInitUsage = `Usage: ghost mcp init [--client claude|opencode|codex|goose|antigravity|all] [--dry-run]
 
 Configures supported MCP clients to use Ghost as their memory system.
 Without --client, every supported client found on PATH or in the home bin
@@ -214,7 +215,7 @@ func runMCPInit() {
 		switch len(detected) {
 		case 0:
 			fmt.Fprintf(os.Stderr, "error: no supported MCP client found\n"+
-				"  Install one of: Claude Code, opencode, codex, goose\n"+
+				"  Install one of: Claude Code, opencode, codex, goose, Antigravity\n"+
 				"  Or specify explicitly: ghost mcp init --client <name>\n")
 			os.Exit(1)
 		case 1:
@@ -290,7 +291,7 @@ func mcpInitTargetByName(name string) (clientTarget, bool) {
 
 // mcpStatusUsage is the help for `ghost mcp status`: stdout for -h/--help
 // (see handleHelp), so a help request never runs a status check.
-const mcpStatusUsage = `Usage: ghost mcp status [--client claude|opencode|codex|goose]
+const mcpStatusUsage = `Usage: ghost mcp status [--client claude|opencode|codex|goose|antigravity]
 
 Checks one client's Ghost integration: client registration, lifecycle wiring,
 the database, Ollama reachability, and embedding/link coverage where
@@ -359,10 +360,12 @@ func runMCPStatus() {
 		healthy, err = mcpinit.StatusCodex(os.Stdout)
 	case "goose":
 		healthy, err = mcpinit.StatusGoose(os.Stdout)
+	case "antigravity":
+		healthy, err = mcpinit.StatusAntigravity(os.Stdout)
 	case "claude":
 		healthy, err = mcpinit.Status(os.Stdout)
 	default:
-		fmt.Fprintf(os.Stderr, "error: unknown client %q (expected claude, opencode, codex, or goose)\n", client)
+		fmt.Fprintf(os.Stderr, "error: unknown client %q (expected claude, opencode, codex, goose, or antigravity)\n", client)
 		os.Exit(1)
 	}
 	if err != nil {
