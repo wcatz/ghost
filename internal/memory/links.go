@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -683,6 +684,8 @@ const pinnedContradictionTail = `
 const pinnedContradictionPreview = "200"
 
 // PinnedRowsWithContradictions reports pinned memories with live contradictions.
+// The scan reads a prefix of each text; the rows it returns carry the whole text,
+// because the caller's token guard cannot recognise a value cut short.
 func (s *Store) PinnedRowsWithContradictions(ctx context.Context, limit int) ([]PinnedContradictedRow, int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -722,5 +725,25 @@ func (s *Store) PinnedRowsWithContradictions(ctx context.Context, limit int) ([]
 			result = append(result, r)
 		}
 	}
-	return result, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, 0, err
+	}
+	for i := range result {
+		r := &result[i]
+		err := s.queryDB().QueryRowContext(ctx,
+			`SELECT m.content, o.content FROM memories m, memories o WHERE m.id = ? AND o.id = ?`,
+			r.ID, r.ContradictedBy).Scan(&r.Content, &r.ContradictedByContent)
+		if errors.Is(err, sql.ErrNoRows) {
+			// Deleted since the scan, outside a snapshot: the prefix is not whole.
+			r.Content, r.ContradictedByContent = "", ""
+			continue
+		}
+		if err != nil {
+			return nil, 0, fmt.Errorf("read pinned contradiction text: %w", err)
+		}
+	}
+	return result, total, nil
 }

@@ -279,6 +279,16 @@ func shortID(id string) string {
 	return assemble.ShortID(id)
 }
 
+// previewStored is assemble.PreviewLine for stored memory text in a report. The
+// token guard reads the whole text, not the cut: a value past the cut, or one the
+// cut would split, still withholds the preview (#2397).
+func previewStored(content string, max int) string {
+	if label, withheld := memory.WithheldLabel("memory text", content); withheld {
+		return label
+	}
+	return assemble.PreviewLine(content, max)
+}
+
 func healthProjectLabel(name string) string {
 	if placeholder, withheld := memory.TokenGuardPlaceholder("project", name); withheld {
 		return placeholder
@@ -1048,7 +1058,7 @@ func (s *Server) withdrawSupersedesLink(ctx context.Context, projectID, sourceID
 		if rel == "" {
 			rel = "supersedes"
 		}
-		fmt.Fprintf(&sb, "  %s  %s -> %s  [%s, source %s]  %s\n", marker, shortID(l.SourceID), shortID(l.TargetID), rel, l.LinkSource, assemble.PreviewLine(l.TargetText, 70))
+		fmt.Fprintf(&sb, "  %s  %s -> %s  [%s, source %s]  %s\n", marker, shortID(l.SourceID), shortID(l.TargetID), rel, l.LinkSource, previewStored(l.TargetText, 70))
 	}
 	if res.Withdrawn > 0 {
 		s.notifyMemoryRow(ctx, resolvedProjectID)
@@ -1144,7 +1154,7 @@ func (s *Server) markMemoriesResolved(ctx context.Context, req *mcp.CallToolRequ
 		case m.Declined:
 			marker = "not marked (no longer eligible: pinned, recategorized, or moved since this call read it)"
 		}
-		fmt.Fprintf(&sb, "  %s  %s  [%s]  %s\n", marker, shortID(m.ID), m.Category, assemble.PreviewLine(m.Content, 70))
+		fmt.Fprintf(&sb, "  %s  %s  [%s]  %s\n", marker, shortID(m.ID), m.Category, previewStored(m.Content, 70))
 	}
 	if res.AlreadyResolved > 0 || res.Pinned > 0 || res.ExemptCategory > 0 || res.PersistentTier > 0 || res.Declined > 0 {
 		fmt.Fprintf(&sb, "\nA memory that is already resolved, pinned, in a standing category or in the persistent tier is left as it is, and a\n"+
@@ -1201,7 +1211,7 @@ func markFailureRows(rows []resolve.MarkedMemory) string {
 	if len(live) > 0 {
 		fmt.Fprintf(&b, "\nNothing was marked: the stamp, its history row and its cache clear are one transaction, so this rolled all %d back. These are unchanged and still live:", len(live))
 		for _, m := range live {
-			fmt.Fprintf(&b, "\n  %s  [%s]  %s", shortID(m.ID), m.Category, assemble.PreviewLine(m.Content, 70))
+			fmt.Fprintf(&b, "\n  %s  [%s]  %s", shortID(m.ID), m.Category, previewStored(m.Content, 70))
 		}
 	}
 	if len(already) > 0 {
@@ -1211,7 +1221,7 @@ func markFailureRows(rows []resolve.MarkedMemory) string {
 			fmt.Fprintf(&b, "\nThe %d below were already resolved before this call: nothing was written for them and nothing was rolled back.", len(already))
 		}
 		for _, m := range already {
-			fmt.Fprintf(&b, "\n  already resolved  %s  [%s]  %s", shortID(m.ID), m.Category, assemble.PreviewLine(m.Content, 70))
+			fmt.Fprintf(&b, "\n  already resolved  %s  [%s]  %s", shortID(m.ID), m.Category, previewStored(m.Content, 70))
 		}
 	}
 	return b.String()
@@ -2341,7 +2351,7 @@ func (s *Server) registerTools() {
 				res.Superseded, res.Corrected, res.Confirmed)
 		}
 		for _, m := range confirmed {
-			fmt.Fprintf(&sb, "  %s  [%s]  %s\n", shortID(m.ID), m.Category, assemble.PreviewLine(m.Content, 70))
+			fmt.Fprintf(&sb, "  %s  [%s]  %s\n", shortID(m.ID), m.Category, previewStored(m.Content, 70))
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: sb.String()}}}, nil, nil
 	})
@@ -2768,8 +2778,8 @@ func (s *Server) registerTools() {
 			fmt.Fprintf(&sb, "\n**Pinned rows with open contradictions:** %d — unpin or update the pinned row\n", total)
 			for _, r := range pinned {
 				fmt.Fprintf(&sb, "- **%s** (%s): %s\n  contradicted by **%s**: %s\n",
-					memory.RefusalArg("memory_id", r.ID), healthProjectID(r.ProjectID), assemble.PreviewLine(r.Content, 80),
-					memory.RefusalArg("memory_id", r.ContradictedBy), assemble.PreviewLine(r.ContradictedByContent, 80))
+					memory.RefusalArg("memory_id", r.ID), healthProjectID(r.ProjectID), previewStored(r.Content, 80),
+					memory.RefusalArg("memory_id", r.ContradictedBy), previewStored(r.ContradictedByContent, 80))
 				if r.AlsoContradictedBy > 0 {
 					fmt.Fprintf(&sb, "  (+%d more contradicting rows)\n", r.AlsoContradictedBy)
 				}
