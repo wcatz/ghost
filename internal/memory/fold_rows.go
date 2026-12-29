@@ -210,6 +210,12 @@ func (s *Store) FoldRows(ctx context.Context, projectID string, clusters []FoldC
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(retention, 'project') FROM memories WHERE id = ?`, p.survivor.ID).Scan(&tierAfter); err != nil {
 			return FoldResult{Skipped: res.Skipped}, fmt.Errorf("read survivor retention: %w", err)
 		}
+		if tierAfter == RetentionSession {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE memories SET expires_at = ? WHERE id = ?`, sessionExpiry(tierAfter, time.Now()), p.survivor.ID); err != nil {
+				return FoldResult{Skipped: res.Skipped}, fmt.Errorf("refresh survivor session expiry: %w", err)
+			}
+		}
 		if err := appendHistoryForIDsTx(ctx, tx, p.ids, phaseDelete, Provenance{}); err != nil {
 			return FoldResult{Skipped: res.Skipped}, err
 		}

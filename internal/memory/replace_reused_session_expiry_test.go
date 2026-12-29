@@ -237,3 +237,78 @@ func TestReplaceNonManualVerbatimReuseAbsorbingConsumedRefreshesSessionExpiry(t 
 		t.Fatal("expected reflect history entry when verbatim reuse absorbs consumed source and refreshes expiry")
 	}
 }
+
+func TestReplaceNonManualVerbatimNoOpDoesNotRefreshSessionExpiry(t *testing.T) {
+	// A verbatim restatement that names a source row but absorbs nothing must not
+	// refresh expires_at (a standalone verbatim no-op keeps its expiry).
+	for _, tc := range []struct {
+		name   string
+		source Memory
+		pin    bool
+	}{
+		{
+			name: "manual source",
+			source: Memory{
+				Category: "fact", Content: "named source", Source: "manual",
+				Importance: 0.5, Retention: RetentionSession,
+			},
+		},
+		{
+			name: "pinned source",
+			source: Memory{
+				Category: "fact", Content: "named source", Source: "reflection",
+				Importance: 0.5, Retention: RetentionSession,
+			},
+			pin: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStore(t)
+			ctx := context.Background()
+
+			id, err := s.Create(ctx, testProject, Memory{
+				Category: "fact", Content: "same content", Source: "reflection",
+				Importance: 0.5, Retention: RetentionSession, Tags: []string{},
+			})
+			if err != nil {
+				t.Fatalf("create restated: %v", err)
+			}
+			sourceID, err := s.Create(ctx, testProject, tc.source)
+			if err != nil {
+				t.Fatalf("create source: %v", err)
+			}
+			if tc.pin {
+				if err := s.TogglePin(ctx, sourceID, true); err != nil {
+					t.Fatalf("pin source: %v", err)
+				}
+			}
+
+			const stale = "2000-01-01 00:00:00"
+			for _, rowID := range []string{id, sourceID} {
+				if _, err := s.db.ExecContext(ctx,
+					`UPDATE memories SET created_at = ?, updated_at = ?, expires_at = ? WHERE id = ?`,
+					stale, stale, stale, rowID); err != nil {
+					t.Fatalf("backdate %s: %v", rowID, err)
+				}
+			}
+
+			if _, _, _, _, err := s.ReplaceNonManual(ctx, testProject, []Memory{{
+				Category: "fact", Content: "same content", Importance: 0.5, Tags: []string{},
+				RestatesID: id, ReplacesIDs: []string{sourceID},
+			}}, "", nil); err != nil {
+				t.Fatalf("ReplaceNonManual: %v", err)
+			}
+
+			got := getOne(t, s, id)
+			if got.ExpiresAt == nil {
+				t.Fatal("expires_at is nil, want stale expiry preserved")
+			}
+			if *got.ExpiresAt != stale {
+				t.Fatalf("expires_at = %q, want unchanged %q", *got.ExpiresAt, stale)
+			}
+			if got.UpdatedAt != stale {
+				t.Fatalf("updated_at = %q, want unchanged %q", got.UpdatedAt, stale)
+			}
+		})
+	}
+}
