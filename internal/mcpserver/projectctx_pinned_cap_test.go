@@ -281,7 +281,7 @@ func TestProjectContextPinnedCutNoticeCountsAllPinnedByteFitCuts(t *testing.T) {
 	if shown > len(asm.Items) {
 		t.Fatalf("rendered shown=%d > assembler kept %d items\n%s", shown, len(asm.Items), out)
 	}
-	section := fmt.Sprintf("(%d pinned memories cut:", missing)
+	section := fmt.Sprintf("(%s cut to fit the block's limits", pinnedMemoryLabel(missing, ""))
 	if !strings.Contains(out, section) {
 		t.Fatalf("missing section pinned line %q\n%s", section, out)
 	}
@@ -411,7 +411,7 @@ func TestProjectContextPinnedSectionLineMatchesPostCapCount(t *testing.T) {
 	if missing <= 0 {
 		t.Fatalf("fixture did not cut rows")
 	}
-	section := fmt.Sprintf("(%d pinned memories cut:", missing)
+	section := fmt.Sprintf("(%s cut to fit the block's limits", pinnedMemoryLabel(missing, ""))
 	if !strings.Contains(out, section) {
 		t.Fatalf("section pinned line does not match post-cap count %d:\n%s", missing, out)
 	}

@@ -149,7 +149,7 @@ func TestProjectContextAsOfLimitCutReportsMixedPinnedCutTruthfully(t *testing.T)
 	if strings.Contains(out, pinnedID) {
 		t.Fatalf("the lower-ranked pinned row was shown despite limit 1:\n%s", out)
 	}
-	if !strings.Contains(out, "1 pinned memories cut by the limit") {
+	if !strings.Contains(out, "1 pinned memory cut by the limit") {
 		t.Fatalf("as_of answer does not report the pinned cut by the limit:\n%s", out)
 	}
 	if strings.Contains(out, "the pinned rows alone exceed the cap") ||

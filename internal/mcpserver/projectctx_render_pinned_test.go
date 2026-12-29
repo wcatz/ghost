@@ -57,7 +57,7 @@ func TestProjectResourceInsertedPinnedLineMatchesRenderCapCuts(t *testing.T) {
 	if missing == 0 {
 		t.Fatalf("fixture did not cut rows:\n%s", out)
 	}
-	section := fmt.Sprintf("(%d pinned memories cut:", missing)
+	section := fmt.Sprintf("(%s cut to fit the block's limits", pinnedMemoryLabel(missing, ""))
 	if !strings.Contains(out, section) {
 		t.Fatalf("section pinned line missing/mismatched (want %q):\n%s", section, out)
 	}
