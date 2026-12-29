@@ -243,12 +243,16 @@ func clipOpLine(s string) string {
 	return s
 }
 
-func refusalIDs(ids []string) string {
-	rendered := make([]string, 0, len(ids))
-	for _, id := range ids {
-		rendered = append(rendered, memory.RefusalArg("memory_id", id))
+func refusalArgs(field string, values []string) string {
+	rendered := make([]string, 0, len(values))
+	for _, v := range values {
+		rendered = append(rendered, memory.RefusalArg(field, v))
 	}
 	return strings.Join(rendered, ",")
+}
+
+func refusalIDs(ids []string) string {
+	return refusalArgs("memory_id", ids)
 }
 
 func executeOps(resp opResponse, input ReflectionInput, logger *slog.Logger) (ReflectionResult, error) {
@@ -351,7 +355,7 @@ func executeOps(resp opResponse, input ReflectionInput, logger *slog.Logger) (Re
 					kind = "merge"
 				}
 				logger.Warn("reflection "+kind+" introduced identifiers absent from its sources; keeping the sources instead",
-					"ids", refusalIDs(op.ids), "identifiers", strings.Join(unknown, ","),
+					"ids", refusalIDs(op.ids), "identifiers", refusalArgs("identifier", unknown),
 					"preview", previewContent(op.text))
 				for _, m := range sources {
 					result.Memories = append(result.Memories, verbatimMemory(m))

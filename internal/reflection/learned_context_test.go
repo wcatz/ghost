@@ -66,6 +66,54 @@ func TestLearnedContextWithAFabricatedSHAIsRefused(t *testing.T) {
 		"fdf4583", "the bastion pin landed")
 }
 
+// TestLearnedContextWithholdsTokenShapedProjectsAndIdentifiers: the learned
+// context guard logs the foreign projects or unknown identifiers that caused a
+// refusal, and that WARN lands in lifecycle.log on the detached path. Each
+// token-shaped value is withheld while an ordinary value beside it stays
+// readable.
+func TestLearnedContextWithholdsTokenShapedProjectsAndIdentifiers(t *testing.T) {
+	token := tokenShapedFixture()
+	t.Run("projects", func(t *testing.T) {
+		in := learnedInput()
+		in.OtherProjectNames = []string{"zebraproj", token}
+		result, log := learnedRun(t, in, "the ledger cache is shared with zebraproj and "+token)
+		if result.LearnedContext != learnedPrevious {
+			t.Fatalf("LearnedContext = %q, want the previous one kept", result.LearnedContext)
+		}
+		if !strings.Contains(log, "names a project absent from the input") {
+			t.Fatalf("the project refusal was not reported:\n%s", log)
+		}
+		if strings.Contains(log, token) {
+			t.Errorf("the learned-context WARN echoed the token-shaped project:\n%s", log)
+		}
+		if !strings.Contains(log, "withheld") {
+			t.Errorf("the learned-context WARN did not name the withheld project:\n%s", log)
+		}
+		if !strings.Contains(log, "zebraproj") {
+			t.Errorf("the learned-context WARN lost the ordinary project:\n%s", log)
+		}
+	})
+	t.Run("identifiers", func(t *testing.T) {
+		path := "/keys/" + token
+		result, log := learnedRun(t, learnedInput(), "the bundle lives under "+path+" and 2.BeXIAhbq.js")
+		if result.LearnedContext != learnedPrevious {
+			t.Fatalf("LearnedContext = %q, want the previous one kept", result.LearnedContext)
+		}
+		if !strings.Contains(log, "carries identifiers absent from the input") {
+			t.Fatalf("the identifier refusal was not reported:\n%s", log)
+		}
+		if strings.Contains(log, token) {
+			t.Errorf("the learned-context WARN echoed the token-shaped identifier:\n%s", log)
+		}
+		if !strings.Contains(log, "withheld") {
+			t.Errorf("the learned-context WARN did not name the withheld identifier:\n%s", log)
+		}
+		if !strings.Contains(log, "2.bexiahbq.js") {
+			t.Errorf("the learned-context WARN lost the ordinary identifier:\n%s", log)
+		}
+	})
+}
+
 // TestCleanLearnedContextIsStoredAsToday is the control: a paragraph whose
 // every specific is in the input passes through untouched, and nothing is
 // logged about it.

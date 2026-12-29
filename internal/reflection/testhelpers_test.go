@@ -1,5 +1,13 @@
 package reflection
 
+import "strings"
+
+// tokenShapedFixture is a synthetic GitHub PAT, assembled rather than written
+// out so a diff never carries the literal format.
+func tokenShapedFixture() string {
+	return "ghp_" + strings.Repeat("a1b2c3d4e5f6", 3) + "abcd"
+}
+
 func jaccard(a, b map[string]bool) float64 {
 	if len(a) == 0 && len(b) == 0 {
 		return 1.0

@@ -406,6 +406,43 @@ func TestGroundingRefusalWithholdsTokenShapedStoredIDs(t *testing.T) {
 	}
 }
 
+// TestGroundingRefusalWithholdsTokenShapedIdentifiers: the same grounding WARN
+// also names the unknown identifiers that refused the merge. A token-shaped
+// identifier path is withheld while an ordinary identifier beside it stays
+// readable.
+func TestGroundingRefusalWithholdsTokenShapedIdentifiers(t *testing.T) {
+	token := tokenShapedFixture()
+	in := ReflectionInput{
+		ProjectName: "ghost",
+		ExistingMemories: []memory.Memory{
+			opMem(opID1, "fact", "the mesh bundle is served first", 0.5),
+			opMem(opID2, "fact", "the bastion fronts production", 0.5),
+		},
+	}
+	ops := []string{"merge " + opID1 + "," + opID2 + " -> the bundle lives under /keys/" + token + " and 2.BeXIAhbq.js"}
+	var buf bytes.Buffer
+	result, err := executeOps(opResponse{Ops: &ops}, in, slog.New(slog.NewTextHandler(&buf, nil)))
+	if err != nil {
+		t.Fatalf("executeOps: %v", err)
+	}
+	if len(result.Refusals) != 1 {
+		t.Fatalf("Refusals = %+v, want the merge refused", result.Refusals)
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, "introduced identifiers absent from its sources") {
+		t.Fatalf("the grounding refusal was not logged:\n%s", logged)
+	}
+	if strings.Contains(logged, token) {
+		t.Errorf("the grounding WARN echoed the token-shaped identifier:\n%s", logged)
+	}
+	if !strings.Contains(logged, "withheld") {
+		t.Errorf("the grounding WARN did not name the withheld identifier:\n%s", logged)
+	}
+	if !strings.Contains(logged, "2.bexiahbq.js") {
+		t.Errorf("the grounding WARN lost the ordinary identifier:\n%s", logged)
+	}
+}
+
 // TestOpTierFallsBackWhenEverythingIsDropped: a run that keeps nothing
 // on a corpus big enough to expect a consolidation is the truncation case the
 // quality gate exists for, and it must reach the deterministic tier rather than

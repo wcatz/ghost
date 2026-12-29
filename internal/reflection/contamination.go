@@ -30,7 +30,7 @@ func dropForeignProjectMemories(result *ReflectionResult, input ReflectionInput,
 			continue
 		}
 		logger.Warn("reflection dropped a memory naming a project absent from the input",
-			"category", m.Category, "projects", strings.Join(hit, ","),
+			"category", m.Category, "projects", refusalArgs("project", hit),
 			"preview", previewContent(m.Content))
 	}
 	result.Memories = kept
