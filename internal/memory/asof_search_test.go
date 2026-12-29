@@ -720,3 +720,53 @@ func TestCandidatesAsOfCategoryFilterKeepsOverallRank(t *testing.T) {
 	}
 	t.Fatalf("gotcha %s not found in rows", gotchaID)
 }
+
+func TestCandidatesAsOfSearchCarriesSupersededBy(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	oldID, _, _, err := s.UpsertWithProvenance(ctx, testProject, "fact", "old deploy note zebra", "mcp", 0.8, nil, Provenance{})
+	if err != nil {
+		t.Fatalf("save old: %v", err)
+	}
+	newID, _, _, err := s.UpsertWithProvenance(ctx, testProject, "fact", "new deploy note zebra", "mcp", 0.7, nil, Provenance{})
+	if err != nil {
+		t.Fatalf("save new: %v", err)
+	}
+	if err := s.CreateLink(ctx, newID, oldID, "supersedes", 1, "manual"); err != nil {
+		t.Fatalf("CreateLink: %v", err)
+	}
+	for _, id := range []string{oldID, newID} {
+		entries, err := s.MemoryHistory(ctx, id, 0)
+		if err != nil {
+			t.Fatalf("MemoryHistory(%s): %v", id, err)
+		}
+		stamps := make([]string, len(entries))
+		for i := range stamps {
+			stamps[i] = asOfStampSave
+		}
+		stampHistory(t, s, id, stamps...)
+	}
+
+	set := asOfSearch(t, s, testProject, "zebra", asOfStampFarFuture)
+	if len(set.Rows) < 2 {
+		t.Fatalf("rows = %d, want 2: %v", len(set.Rows), candidateIDs(t, set))
+	}
+	byID := map[string]Candidate{}
+	for _, r := range set.Rows {
+		byID[r.ID] = r
+	}
+	old, ok := byID[oldID]
+	if !ok {
+		t.Fatalf("old row missing: %v", candidateIDs(t, set))
+	}
+	newRow, ok := byID[newID]
+	if !ok {
+		t.Fatalf("new row missing: %v", candidateIDs(t, set))
+	}
+	if len(old.SupersededBy) != 1 || old.SupersededBy[0] != newID {
+		t.Fatalf("old SupersededBy = %v, want [%s]", old.SupersededBy, newID)
+	}
+	if len(newRow.SupersededBy) != 0 {
+		t.Fatalf("new SupersededBy = %v, want empty", newRow.SupersededBy)
+	}
+}

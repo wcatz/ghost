@@ -386,6 +386,9 @@ func asOfCandidate(m Memory, hitByID map[string]asOfHit, scores map[string]float
 	c.FTSRank, c.VectorRank, c.VectorScore = -1, -1, -1
 	if h, ok := hitByID[m.ID]; ok {
 		c.AgeDays, c.Decay, c.FTSRank = h.ageDays, h.decay, h.rank
+		if h.row.SupersededBy != "" {
+			c.SupersededBy = []string{h.row.SupersededBy}
+		}
 	} else {
 		c.AgeDays = ageDays(m.CreatedAt, at)
 		c.Decay = DecayFactor(m.Category, m.Content, RetentionProject, m.Pinned, c.AgeDays)
