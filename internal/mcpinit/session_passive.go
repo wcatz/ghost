@@ -95,6 +95,16 @@ func sessionProjectFloor(cfgFloor int) int {
 	return min(max(cfgFloor, sessionRuleReserve), sessionMemoriesCap)
 }
 
+// sessionGlobalFloor applies the same behavior_floor switch to the _global
+// slice, whose fixed rule reserve is globalsRuleReserve rather than the project
+// slice's share.
+func sessionGlobalFloor(cfgFloor int) int {
+	if cfgFloor <= 0 {
+		return 0
+	}
+	return globalsRuleReserve
+}
+
 // sessionCategoryCaps keeps injection.category_caps for every category except
 // the standing-rule ones. The reserve exists so rules are not crowded out, and
 // the default cap of 4 on gotcha would cut it; the kept caps bound how many rows
@@ -132,11 +142,12 @@ func sessionPassiveBudget(cfg *config.Config, projectID string) assemble.Budget 
 			DemotionThreshold: cfg.Linking.DemotionThreshold,
 		})
 	}
+	globalFloor := sessionGlobalFloor(inj.BehaviorFloor)
 	slices = append(slices, assemble.Slice{
 		Bucket: memory.GlobalProjectID, MaxItems: globalsCap,
 		OverFetch: memory.SessionGlobalOverFetch,
-		Order:     memory.OrderPinnedImportanceUpdated, TwoPass: true,
-		BehaviorFloor: globalsRuleReserve, BehaviorCategories: sessionRuleBehaviorCategories(),
+		Order:     memory.OrderPinnedImportanceUpdated, TwoPass: globalFloor > 0,
+		BehaviorFloor: globalFloor, BehaviorCategories: sessionRuleBehaviorCategories(),
 		DemotionThreshold: globalsDemotionThreshold,
 		DropDemotedLosers: true,
 	})

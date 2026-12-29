@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/wcatz/ghost/internal/config"
 	"github.com/wcatz/ghost/internal/memory"
 )
 
@@ -116,5 +118,90 @@ func TestDocumentedRuleReserveMatchesCode(t *testing.T) {
 		sessionRuleReserve, sessionMemoriesCap, globalsRuleReserve, globalsCap)
 	if !strings.Contains(string(doc), want) {
 		t.Fatalf("docs/mcp.md must say %q", want)
+	}
+}
+
+// TestSessionStartGlobalSliceHonoursBehaviorFloorZero pins rank-only selection
+// in the _global bucket when injection.behavior_floor is 0: low-importance
+// rule rows must not displace higher-importance facts under a fixed reserve.
+// The facts span three non-rule categories so the diversity share does not
+// mask the floor by itself capping one category at half the bucket.
+func TestSessionStartGlobalSliceHonoursBehaviorFloorZero(t *testing.T) {
+	xdgHome := t.TempDir()
+	ghostDir := filepath.Join(xdgHome, "ghost")
+	if err := os.MkdirAll(ghostDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(ghostDir, "ghost.db")
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projDir := filepath.Join(t.TempDir(), "p1")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := filepath.EvalSymlinks(projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO projects (id, path, name) VALUES ('_global', '_global', 'global')`)
+	exec(`INSERT INTO projects (id, path, name) VALUES ('p1', ?, 'p1')`, canonical)
+	stamp := "2026-12-29 12:00:00"
+	ruleCats := []string{"gotcha", "convention", "preference"}
+	seq := 0
+	insert := func(project, prefix, label string, n int, importance float64, category string) {
+		t.Helper()
+		for i := 0; i < n; i++ {
+			id := fmt.Sprintf("%s%02d", prefix, i)
+			text := fmt.Sprintf("%s %02d %s %s", label, i, fixtureWords[seq%len(fixtureWords)], fixtureWords[(seq*5+1)%len(fixtureWords)])
+			cat := category
+			if cat == "rule" {
+				cat = ruleCats[i%len(ruleCats)]
+			}
+			seq++
+			exec(`INSERT INTO memories (id, project_id, category, content, source, importance, created_at, updated_at)
+				VALUES (?, ?, ?, ?, 'manual', ?, ?, ?)`,
+				id, project, cat, text, importance, stamp, stamp)
+		}
+	}
+	factCats := []string{"fact", "architecture", "decision"}
+	insertFact := func(n int) {
+		t.Helper()
+		for i := 0; i < n; i++ {
+			id := fmt.Sprintf("GFACT%02d", i)
+			text := fmt.Sprintf("global fact %02d %s %s", i, fixtureWords[seq%len(fixtureWords)], fixtureWords[(seq*5+1)%len(fixtureWords)])
+			seq++
+			exec(`INSERT INTO memories (id, project_id, category, content, source, importance, created_at, updated_at)
+				VALUES (?, '_global', ?, ?, 'manual', 0.95, ?, ?)`,
+				id, factCats[i%len(factCats)], text, stamp, stamp)
+		}
+	}
+	insertFact(12)
+	insert("_global", "GRULE", "global rule", 8, 0.10, "rule")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_DATA_HOME", xdgHome)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	cfg := &config.Config{Injection: config.DefaultInjectionConfig()}
+	cfg.Injection.BehaviorFloor = 0
+	block := SessionBlockAt(dbPath, projDir, cfg, time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
+
+	if !strings.Contains(block, "8 shown of 20 total") {
+		t.Errorf("global section should show the 8 highest-ranked facts of 20, got:\n%s", block)
+	}
+	if got := strings.Count(block, "`GFACT"); got != 8 {
+		t.Errorf("global facts shown = %d, want 8:\n%s", got, block)
+	}
+	if got := strings.Count(block, "`GRULE"); got != 0 {
+		t.Errorf("low-importance global rules shown = %d, want 0 under behavior_floor: 0:\n%s", got, block)
 	}
 }
