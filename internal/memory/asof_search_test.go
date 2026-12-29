@@ -721,6 +721,78 @@ func TestCandidatesAsOfCategoryFilterKeepsOverallRank(t *testing.T) {
 	t.Fatalf("gotcha %s not found in rows", gotchaID)
 }
 
+func TestCandidatesAsOfAppliesScopeBeforeWindowing(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	for i := range 10 {
+		if _, err := s.Create(ctx, testProject, Memory{
+			Category: "fact", Content: fmt.Sprintf("deploy runbook step %d", i), Source: "mcp", Importance: 0.9,
+			Scope: map[string]string{"environment": "staging"},
+		}); err != nil {
+			t.Fatalf("save staging %d: %v", i, err)
+		}
+	}
+	prodID, err := s.Create(ctx, testProject, Memory{
+		Category: "fact", Content: "deploy runbook production", Source: "mcp", Importance: 0.1,
+		Scope: map[string]string{"environment": "production"},
+	})
+	if err != nil {
+		t.Fatalf("save production: %v", err)
+	}
+	at := asOfAt(t, asOfStampFarFuture)
+	set, err := s.Candidates(ctx, CandidateRequest{
+		ProjectID: testProject,
+		Mode:      ProjectScoped,
+		Query:     "deploy",
+		Scope:     map[string]string{"environment": "production"},
+		Condition: CondFTSOnly,
+		Params:    DefaultSearchParams(),
+		Now:       at,
+		AsOf:      &at,
+		Fetch:     Fetch{FTSTopK: 20, VectorTopK: 20, Limit: 1},
+	})
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	if !containsID(set, prodID) {
+		t.Fatalf("scope-filtered as_of search returned %v, want %s: an out-of-scope row filled the window before the scope filter ran", candidateIDs(t, set), prodID)
+	}
+}
+
+func TestCandidatesAsOfScopeExcludedReportsAllOutOfScope(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	for i := range 3 {
+		if _, err := s.Create(ctx, testProject, Memory{
+			Category: "fact", Content: fmt.Sprintf("deploy runbook step %d", i), Source: "mcp", Importance: 0.9,
+			Scope: map[string]string{"environment": "staging"},
+		}); err != nil {
+			t.Fatalf("save staging %d: %v", i, err)
+		}
+	}
+	at := asOfAt(t, asOfStampFarFuture)
+	set, err := s.Candidates(ctx, CandidateRequest{
+		ProjectID: testProject,
+		Mode:      ProjectScoped,
+		Query:     "deploy",
+		Scope:     map[string]string{"environment": "production"},
+		Condition: CondFTSOnly,
+		Params:    DefaultSearchParams(),
+		Now:       at,
+		AsOf:      &at,
+		Fetch:     Fetch{FTSTopK: 20, VectorTopK: 20, Limit: 1},
+	})
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	if len(set.Rows) != 0 {
+		t.Fatalf("rows = %v, want none: every matching row is out of scope", candidateIDs(t, set))
+	}
+	if set.ScopeExcluded == 0 {
+		t.Fatalf("ScopeExcluded = 0, want out-of-scope historical matches counted so the outcome reports all_out_of_scope")
+	}
+}
+
 func TestCandidatesAsOfSearchCarriesSupersededBy(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
