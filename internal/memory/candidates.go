@@ -137,8 +137,10 @@ type CandidateSet struct {
 	ValidityCensusCapped bool
 	// PinnedBeyond is, per project, how many eligible pinned rows the LIMIT kept
 	// out: only set when the whole window is pinned. It lets the assembler report
-	// how many pins a cap cut that it never saw. The window is the over-fetch,
-	// not the selected set (which adds pinned rows' replacements, fetched past it).
+	// how many pins a cap cut that it never saw. The count subtracts pinned rows
+	// the selected set carries, including a pinned replacement of a window pin
+	// fetched past the over-fetch window, so such a row is not counted both here
+	// and again when a cap cuts it.
 	PinnedBeyond map[string]int
 	// WindowExtra is, per passive bucket, how many rows the set carries beyond the
 	// bucket's over-fetch: the rows that refilled slots freed by a near-duplicate

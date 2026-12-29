@@ -208,7 +208,7 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 			}
 			set.ValidityCensusCapped = set.ValidityCensusCapped || capped
 		}
-		beyond, err := s.passivePinnedBeyond(ctx, req, pol, cols, window)
+		beyond, err := s.passivePinnedBeyond(ctx, req, pol, cols, window, fetched, losers)
 		if err != nil {
 			return nil, err
 		}
@@ -802,22 +802,35 @@ func (s *Store) passiveProjectHasRows(ctx context.Context, req CandidateRequest,
 	return true, nil
 }
 
-func (s *Store) passivePinnedBeyond(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, window []Memory) (map[string]int, error) {
+func (s *Store) passivePinnedBeyond(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, window []Memory, fetched []Candidate, losers []DroppedLoser) (map[string]int, error) {
 	if len(window) < pol.OverFetch {
 		return nil, nil
 	}
-	read := map[string]int{}
 	for _, m := range window {
 		if !m.Pinned {
 			return nil, nil
 		}
-		read[m.ProjectID]++
+	}
+	var carried []any
+	for i := range fetched {
+		if fetched[i].Pinned {
+			carried = append(carried, fetched[i].ID)
+		}
+	}
+	for i := range losers {
+		if losers[i].Pinned {
+			carried = append(carried, losers[i].ID)
+		}
 	}
 	where, args := passivePopulationSQL(pol, req, cols)
 	if cols.HasValidity {
 		stamp := req.Now.UTC().Format(stampLayoutForSQL)
 		where += " AND " + validityMatchesSQL()
 		args = append(args, stamp, stamp)
+	}
+	if len(carried) > 0 {
+		where += " AND id NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(carried)), ",") + ")"
+		args = append(args, carried...)
 	}
 	rows, err := s.queryDB().QueryContext(ctx, "SELECT project_id, COUNT(*) FROM memories WHERE "+where+" AND pinned = 1 GROUP BY project_id", args...)
 	if err != nil {
@@ -831,8 +844,8 @@ func (s *Store) passivePinnedBeyond(ctx context.Context, req CandidateRequest, p
 		if err := rows.Scan(&project, &n); err != nil {
 			return nil, fmt.Errorf("candidates: passive pinned count for bucket %q: %w", pol.Bucket, err)
 		}
-		if n > read[project] {
-			beyond[project] = n - read[project]
+		if n > 0 {
+			beyond[project] = n
 		}
 	}
 	if err := rows.Err(); err != nil {
