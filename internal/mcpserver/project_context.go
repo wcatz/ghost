@@ -35,16 +35,40 @@ func projectContextOwnBudget(projectID string, limit int) assemble.Budget {
 }
 
 func projectContextSliceBudget(projectID string, limit int, includeGlobal bool) assemble.Budget {
+	if !includeGlobal || projectID == "" || projectID == memory.GlobalProjectID {
+		b := assemble.Budget{
+			KeepPinned:  true,
+			KeepLastRow: true,
+			Slices: []assemble.Slice{{
+				Bucket:    projectID,
+				MaxItems:  limit,
+				OverFetch: limit * 2,
+				Order:     memory.OrderDecay,
+			}},
+		}
+		if projectID == memory.GlobalProjectID {
+			b.ReservePinnedByProject = map[string]int{memory.GlobalProjectID: memory.PinnedGlobalCap}
+		} else if projectID != "" {
+			b.ReservePinnedByProject = map[string]int{projectID: memory.PinnedProjectCap}
+		}
+		return b
+	}
+
 	return assemble.Budget{
 		KeepPinned:  true,
 		KeepLastRow: true,
+		MaxItems:    limit,
 		Slices: []assemble.Slice{{
 			Bucket:        projectID,
-			IncludeGlobal: includeGlobal,
+			IncludeGlobal: true,
 			MaxItems:      limit,
 			OverFetch:     limit * 2,
 			Order:         memory.OrderDecay,
 		}},
+		ReservePinnedByProject: map[string]int{
+			projectID:              memory.PinnedProjectCap,
+			memory.GlobalProjectID: memory.PinnedGlobalCap,
+		},
 	}
 }
 

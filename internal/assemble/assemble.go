@@ -292,19 +292,20 @@ func passivePolicies(req Request) []memory.SlicePolicy {
 			over = s.MaxItems
 		}
 		out = append(out, memory.SlicePolicy{
-			Bucket:                s.Bucket,
-			Order:                 s.Order,
-			TwoPass:               s.TwoPass,
-			BehaviorFloor:         s.BehaviorFloor,
-			BehaviorCategories:    s.BehaviorCategories,
-			CategoryWeights:       s.CategoryWeights,
-			CategoryCaps:          s.CategoryCaps,
-			OverFetch:             over,
-			ItemCap:               s.MaxItems,
-			DemotionThreshold:     s.DemotionThreshold,
-			DemoteOnlyWhenOverCap: s.DemoteOnlyWhenOverCap,
-			DropDemotedLosers:     s.DropDemotedLosers,
-			IncludeGlobal:         s.IncludeGlobal,
+			Bucket:                 s.Bucket,
+			Order:                  s.Order,
+			TwoPass:                s.TwoPass,
+			BehaviorFloor:          s.BehaviorFloor,
+			BehaviorCategories:     s.BehaviorCategories,
+			CategoryWeights:        s.CategoryWeights,
+			CategoryCaps:           s.CategoryCaps,
+			OverFetch:              over,
+			ItemCap:                s.MaxItems,
+			DemotionThreshold:      s.DemotionThreshold,
+			DemoteOnlyWhenOverCap:  s.DemoteOnlyWhenOverCap,
+			DropDemotedLosers:      s.DropDemotedLosers,
+			IncludeGlobal:          s.IncludeGlobal,
+			ReservePinnedByProject: req.Budget.ReservePinnedByProject,
 		})
 	}
 	return out

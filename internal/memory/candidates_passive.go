@@ -621,6 +621,10 @@ func (s *Store) passiveWindow(ctx context.Context, req CandidateRequest, pol Sli
 	if err != nil {
 		return nil, err
 	}
+	pinned, err = s.reservePinnedKeys(ctx, req, pol, cols, pinned)
+	if err != nil {
+		return nil, err
+	}
 	window := pinned
 	if len(window) < pol.OverFetch {
 		window, err = s.scanPassiveKeys(ctx, req, pol, cols, false, window)
@@ -629,6 +633,76 @@ func (s *Store) passiveWindow(ctx context.Context, req CandidateRequest, pol Sli
 		}
 	}
 	return s.hydratePassiveWindow(ctx, window, cols)
+}
+
+// reservePinnedKeys makes a union window carry the guaranteed pinned rows of
+// each project its reserve names, ranked under the policy's order alongside the
+// over-fetch window. Pinned globals are admitted before project pins, each
+// bucket is capped at the policy's item cap, and a project's rows use the window
+// capacity the global reserve left over.
+func (s *Store) reservePinnedKeys(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, main []passiveRankKey) ([]passiveRankKey, error) {
+	if !pol.IncludeGlobal || pol.Bucket == GlobalProjectID || len(pol.ReservePinnedByProject) == 0 {
+		return main, nil
+	}
+	projects := []string{GlobalProjectID, pol.Bucket}
+	var guaranteed []passiveRankKey
+	seen := make(map[string]bool, pol.OverFetch)
+	for _, proj := range projects {
+		limit := pol.ReservePinnedByProject[proj]
+		if limit <= 0 {
+			continue
+		}
+		maxN := pol.OverFetch
+		if pol.ItemCap > 0 && pol.ItemCap < maxN {
+			maxN = pol.ItemCap
+		}
+		if remaining := pol.OverFetch - len(guaranteed); remaining < maxN {
+			maxN = remaining
+		}
+		if limit > maxN {
+			limit = maxN
+		}
+		if limit <= 0 {
+			continue
+		}
+		one := pol
+		one.Bucket = proj
+		one.IncludeGlobal = false
+		one.OverFetch = limit
+		keys, err := s.scanPassiveKeys(ctx, req, one, cols, true, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range keys {
+			if seen[k.id] {
+				continue
+			}
+			seen[k.id] = true
+			guaranteed = append(guaranteed, k)
+		}
+	}
+	if len(guaranteed) == 0 {
+		return main, nil
+	}
+	out := make([]passiveRankKey, 0, pol.OverFetch)
+	seen = make(map[string]bool, pol.OverFetch)
+	add := func(k passiveRankKey) {
+		if len(out) >= pol.OverFetch || seen[k.id] {
+			return
+		}
+		seen[k.id] = true
+		out = append(out, k)
+	}
+	for _, k := range guaranteed {
+		add(k)
+	}
+	for _, k := range main {
+		add(k)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return passiveRankKeyLess(out[i], out[j], pol.Order)
+	})
+	return out, nil
 }
 
 func (s *Store) scanPassiveKeys(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, pinned bool, window []passiveRankKey) ([]passiveRankKey, error) {

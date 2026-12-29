@@ -91,7 +91,11 @@ type SlicePolicy struct {
 	OverFetch          int
 	DemotionThreshold  float64
 	IncludeGlobal      bool
-	ItemCap            int
+	// ReservePinnedByProject names, per project in the policy's population, how
+	// many pinned rows the union window must carry even when lower-ranked than
+	// the rows the over-fetch alone would keep.
+	ReservePinnedByProject map[string]int
+	ItemCap                int
 	// DemoteOnlyWhenOverCap is deprecated and ignored: a passive set under
 	// ItemCap can still be cut by a response byte cap after selection, so the
 	// near-duplicate demotion runs on every selected set.

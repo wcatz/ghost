@@ -942,11 +942,14 @@ func runBudget(p *pipeline) {
 // stage, which in rows entered.
 func (p *pipeline) boundTotal(in int, rows []memory.Candidate, items []Item, dropped []string) {
 	if p.req.Budget.MaxItems > 0 && len(rows) > p.req.Budget.MaxItems {
-		p.droppedByBound[boundTotalItems] += len(rows) - p.req.Budget.MaxItems
-		keepRow := make([]bool, len(rows))
-		for i := range p.req.Budget.MaxItems {
-			keepRow[i] = true
+		keepRow := p.totalBoundKeep(rows)
+		droppedN := 0
+		for _, k := range keepRow {
+			if !k {
+				droppedN++
+			}
 		}
+		p.droppedByBound[boundTotalItems] += droppedN
 		rows, items, dropped = trim(rows, items, keepRow, dropped, p, "budget")
 	}
 
@@ -956,6 +959,210 @@ func (p *pipeline) boundTotal(in int, rows []memory.Candidate, items []Item, dro
 		notes = append(notes, p.windowDisclosure)
 	}
 	p.trace.record(stageBudget, in, len(rows), dropped, notes...)
+}
+
+func (p *pipeline) totalBoundKeep(rows []memory.Candidate) []bool {
+	limit := p.req.Budget.MaxItems
+	keep := make([]bool, len(rows))
+	if limit <= 0 || len(rows) <= limit {
+		for i := range keep {
+			keep[i] = true
+		}
+		return keep
+	}
+	all := p.req.Budget.ReserveByProject
+	pinned := p.req.Budget.ReservePinnedByProject
+	if len(all) == 0 && len(pinned) == 0 {
+		for i := range limit {
+			keep[i] = true
+		}
+		return keep
+	}
+	tiers := p.totalReserveTiers(rows)
+	index := make(map[string]int, len(rows))
+	for i, c := range rows {
+		if _, ok := index[c.ID]; !ok {
+			index[c.ID] = i
+		}
+	}
+	markers := make([]bool, len(rows))
+	for i, c := range rows {
+		if c.SupersederReserved {
+			markers[i] = true
+		}
+		if !c.Pinned || memory.RetentionExempt(c.Memory) {
+			continue
+		}
+		for _, id := range c.SupersededBy {
+			if j, ok := index[id]; ok && j != i {
+				markers[j] = true
+			}
+		}
+	}
+	kept := 0
+	used := map[string]int{}
+	resetUsed := func(allRows bool) {
+		used = map[string]int{}
+		for i, c := range rows {
+			if !keep[i] || (!allRows && !c.Pinned) {
+				continue
+			}
+			used[c.ProjectID]++
+		}
+	}
+	selectTier := func(tier int) {
+		for i, c := range rows {
+			if kept == limit {
+				return
+			}
+			if tiers[i] != tier || keep[i] {
+				continue
+			}
+			if !markers[i] {
+				capN := pinned[c.ProjectID]
+				if tier == 2 {
+					capN = all[c.ProjectID]
+				}
+				if capN <= 0 || used[c.ProjectID] >= capN {
+					continue
+				}
+				used[c.ProjectID]++
+			}
+			keep[i] = true
+			kept++
+		}
+	}
+	// Pinned reserves fill before the all-row floor: the pin slot guarantee
+	// outranks the floor in this total item bound, unlike fit.go's reserveTiers
+	// byte-fit order where the floor is protected ahead of project pins.
+	for tier := 0; tier <= 2 && kept < limit; tier++ {
+		switch tier {
+		case 1:
+			resetUsed(false)
+		case 2:
+			resetUsed(true)
+		}
+		selectTier(tier)
+	}
+	for i := range rows {
+		if kept == limit {
+			break
+		}
+		if keep[i] {
+			continue
+		}
+		if markers[i] || len(rows[i].SupersededBy) == 0 {
+			keep[i] = true
+			kept++
+			continue
+		}
+		// A superseded row may not take the last slot ahead of its marker.
+		marked := false
+		for _, id := range rows[i].SupersededBy {
+			if j, ok := index[id]; ok && keep[j] {
+				marked = true
+				break
+			}
+		}
+		if marked {
+			keep[i] = true
+			kept++
+		}
+	}
+	// Drop any kept row whose present marker was not kept, then fill again.
+	banned := map[int]bool{}
+	for {
+		dropped := false
+		for i, c := range rows {
+			if !keep[i] || len(c.SupersededBy) == 0 {
+				continue
+			}
+			present, marked := false, false
+			for _, id := range c.SupersededBy {
+				if j, ok := index[id]; ok && j != i {
+					present = true
+					if keep[j] {
+						marked = true
+					}
+				}
+			}
+			if present && !marked {
+				keep[i] = false
+				banned[i] = true
+				kept--
+				dropped = true
+			}
+		}
+		if !dropped {
+			break
+		}
+		for i := range rows {
+			if kept == limit {
+				break
+			}
+			if keep[i] || banned[i] {
+				continue
+			}
+			keep[i] = true
+			kept++
+		}
+	}
+	return keep
+}
+
+// totalReserveTiers ranks rows into the reserve tiers of the total item bound:
+// preferred pinned rows first (using preferredReserve), then the remaining
+// pinned reserves, then the all-row floor, then no reserve. Every pinned
+// reserve outranks the all-row floor here so a pin can never lose its slot to
+// an unpinned floor row; this deliberately differs from fit.go's reserveTiers
+// byte-fit order, which protects the floor ahead of non-preferred pinned rows.
+// A superseder of a reserved pinned row takes its target's tier so keeping the
+// target keeps the marker. Unlike fit.go's count-at-most-cap test, each tier
+// fills its reserve row by row up to the cap.
+func (p *pipeline) totalReserveTiers(rows []memory.Candidate) []int {
+	all := p.req.Budget.ReserveByProject
+	pinned := p.req.Budget.ReservePinnedByProject
+	tiers := make([]int, len(rows))
+	for i := range tiers {
+		tiers[i] = 3
+	}
+	if len(all) == 0 && len(pinned) == 0 {
+		return tiers
+	}
+	preferred := preferredReserve(pinned, all)
+	for i, c := range rows {
+		proj := c.ProjectID
+		switch {
+		case c.Pinned && preferred[proj] > 0:
+			tiers[i] = 0
+		case c.Pinned && pinned[proj] > 0:
+			tiers[i] = 1
+		case all[proj] > 0:
+			tiers[i] = 2
+		}
+	}
+	index := make(map[string]int, len(rows))
+	for i, c := range rows {
+		if _, ok := index[c.ID]; !ok {
+			index[c.ID] = i
+		}
+	}
+	for i, c := range rows {
+		if !c.Pinned || memory.RetentionExempt(c.Memory) {
+			continue
+		}
+		for _, id := range c.SupersededBy {
+			if j, ok := index[id]; ok && j != i && tiers[j] > tiers[i] {
+				tiers[j] = tiers[i]
+			}
+		}
+	}
+	for i, c := range rows {
+		if c.SupersederReserved && tiers[i] > 2 {
+			tiers[i] = 2
+		}
+	}
+	return tiers
 }
 
 // sliceBudget picks the rows each slice carries and counts the rows it cuts for
@@ -1063,8 +1270,15 @@ func (p *pipeline) withoutCaps(rows []memory.Candidate, items []Item) *pipeline 
 // carriedIDs is the ids of the walk's rows that the total item bound keeps too.
 func (p *pipeline) carriedIDs(rows []memory.Candidate, keepRow []bool) map[string]bool {
 	out := map[string]bool{}
+	kept := make([]memory.Candidate, 0, len(rows))
 	for i, c := range rows {
-		if keepRow[i] && (p.req.Budget.MaxItems <= 0 || len(out) < p.req.Budget.MaxItems) {
+		if i < len(keepRow) && keepRow[i] {
+			kept = append(kept, c)
+		}
+	}
+	keep := p.totalBoundKeep(kept)
+	for j, c := range kept {
+		if keep[j] {
 			out[c.ID] = true
 		}
 	}
@@ -1132,6 +1346,12 @@ func (p *pipeline) sliceWalk(rows []memory.Candidate, items []Item, held, banned
 	}
 	count := map[string]int{}
 	bytes := map[string]int{}
+	reservedAllCount := map[string]int{}
+	reservedPinnedCount := map[string]int{}
+	// A reserve only lets a row past a slice cap where a separate total item
+	// bound exists to fit the reserved rows into; otherwise the slice cap is the
+	// whole item bound and the byte fit applies the reserve.
+	reserves := p.req.Budget.MaxItems > 0
 	keepRow = make([]bool, len(rows))
 	for i, it := range items {
 		bucket := p.capBucket(i)
@@ -1144,8 +1364,13 @@ func (p *pipeline) sliceWalk(rows []memory.Candidate, items []Item, held, banned
 		key := bucketCategory{bucket, rows[i].Category}
 		capped = capped && caps
 		exempt := capExempt(rows[i]) || held[rows[i].ID]
+		proj := rows[i].ProjectID
+		needAll := reserves && p.req.Budget.ReserveByProject[proj] > 0 && reservedAllCount[proj] < p.req.Budget.ReserveByProject[proj]
+		needPinned := reserves && rows[i].Pinned && p.req.Budget.ReservePinnedByProject[proj] > 0 && reservedPinnedCount[proj] < p.req.Budget.ReservePinnedByProject[proj]
+		needMarker := reserves && rows[i].SupersederReserved
+		isReserved := needAll || needPinned || needMarker
 		overCategory := capped && !exempt && categoryCounts[key] >= capN
-		overItems := banned[rows[i].ID] || (s.MaxItems > 0 && count[bucket] >= s.MaxItems)
+		overItems := banned[rows[i].ID] || (s.MaxItems > 0 && count[bucket] >= s.MaxItems && !isReserved)
 		overBytes := s.MaxBytes > 0 && bytes[bucket]+it.Bytes > s.MaxBytes
 		if overItems || overBytes || overCategory {
 			if overBytes {
@@ -1160,6 +1385,12 @@ func (p *pipeline) sliceWalk(rows []memory.Candidate, items []Item, held, banned
 		bytes[bucket] += it.Bytes
 		if capped && !exempt {
 			categoryCounts[key]++
+		}
+		if needAll {
+			reservedAllCount[proj]++
+		}
+		if needPinned {
+			reservedPinnedCount[proj]++
 		}
 	}
 	return keepRow, overItemRows, overByteRows
