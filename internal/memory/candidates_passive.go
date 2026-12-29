@@ -796,8 +796,9 @@ func passiveRankKeyLess(a, b passiveRankKey, order string) bool {
 
 // passiveRankKey is one row's rank facts, read before hydration. Importance is
 // the column's double so the tie is the engine's, and the dated flag comes from
-// SQL so category-aware decay matches. The flag's GLOB scans fact content, a
-// cost the row read count does not see; sharing one rule is worth it.
+// SQL so category-aware decay matches. The flag's GLOB scans fact content only
+// (the CASE keeps SQLite from reading any other row's content), a cost the row
+// read count does not see; sharing one rule is worth it.
 type passiveRankKey struct {
 	id         string
 	pinned     bool
@@ -875,7 +876,7 @@ func passiveKeyScanSQL(pol SlicePolicy, req CandidateRequest, cols passiveColumn
 			args = append(args, stamp, stamp)
 		}
 		return fmt.Sprintf(`
-		SELECT id, importance, pinned, category, (category = 'fact' AND content GLOB '*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*') AS dated, created_at, updated_at, %s
+		SELECT id, importance, pinned, category, (CASE WHEN category = 'fact' THEN content GLOB '*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*' ELSE 0 END) AS dated, created_at, updated_at, %s
 		FROM memories
 		WHERE %s`, retention, where), args
 	}
