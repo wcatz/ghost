@@ -52,6 +52,19 @@ func retrievalRecordNamingMemory() string {
 
 var retrievalRecordRowsCap = 5000
 
+const (
+	retrievalMinRowIDQuery   = `SELECT min(rowid) FROM retrieval_record`
+	retrievalMaxRowIDQuery   = `SELECT max(rowid) FROM retrieval_record`
+	retrievalRowCountQuery   = `SELECT count(*) FROM retrieval_record`
+	retrievalAuditEvictQuery = `DELETE FROM retrieval_audit
+		WHERE record_rowid > 0 AND record_rowid IN (
+			SELECT rowid FROM retrieval_record ORDER BY rowid ASC LIMIT ?
+		)`
+	retrievalEvictOldestQuery = `DELETE FROM retrieval_record WHERE rowid IN (
+		SELECT rowid FROM retrieval_record ORDER BY rowid ASC LIMIT ?
+	)`
+)
+
 var errRetrievalNoProject = errors.New("record retrieval: a project id is required")
 
 func lockRecordWrite(ctx context.Context, mu *sync.RWMutex) error {
@@ -108,25 +121,23 @@ func (s *Store) RecordRetrieval(ctx context.Context, rec RetrievalRecord) error 
 	}
 
 	if rowid > int64(retrievalRecordRowsCap) {
-		var cutoff sql.NullInt64
-		err := tx.QueryRowContext(ctx,
-			`SELECT rowid FROM retrieval_record ORDER BY rowid DESC LIMIT 1 OFFSET ?`,
-			retrievalRecordRowsCap,
-		).Scan(&cutoff)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		within, err := rowidSpanWithinCapTx(ctx, tx, retrievalMinRowIDQuery, retrievalMaxRowIDQuery, int64(retrievalRecordRowsCap))
+		if err != nil {
 			return fmt.Errorf("record retrieval: probe table size: %w", err)
 		}
-		if cutoff.Valid {
-			if _, err := tx.ExecContext(ctx,
-				`DELETE FROM retrieval_audit WHERE record_rowid > 0 AND record_rowid <= ?`,
-				cutoff.Int64,
-			); err != nil {
-				return fmt.Errorf("record retrieval: take the verdicts of the evicted calls: %w", err)
+		if !within {
+			var total int64
+			if err := tx.QueryRowContext(ctx, retrievalRowCountQuery).Scan(&total); err != nil {
+				return fmt.Errorf("record retrieval: count rows: %w", err)
 			}
-			if _, err := tx.ExecContext(ctx,
-				`DELETE FROM retrieval_record WHERE rowid <= ?`, cutoff.Int64,
-			); err != nil {
-				return fmt.Errorf("record retrieval: cap table size: %w", err)
+			excess := total - int64(retrievalRecordRowsCap)
+			if excess > 0 {
+				if _, err := tx.ExecContext(ctx, retrievalAuditEvictQuery, excess); err != nil {
+					return fmt.Errorf("record retrieval: take the verdicts of the evicted calls: %w", err)
+				}
+				if _, err := tx.ExecContext(ctx, retrievalEvictOldestQuery, excess); err != nil {
+					return fmt.Errorf("record retrieval: cap table size: %w", err)
+				}
 			}
 		}
 	}

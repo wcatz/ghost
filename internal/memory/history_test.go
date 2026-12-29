@@ -194,6 +194,29 @@ func TestHistoryStoreCapDoesNotEvictBelowTheCapAcrossRowidGaps(t *testing.T) {
 	}
 }
 
+func TestRowidSpanCheckDoesNotScanHistoryOrRetrievalRecord(t *testing.T) {
+	s := testStore(t)
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{"history min", historyMinRowIDQuery},
+		{"history max", historyMaxRowIDQuery},
+		{"retrieval min", retrievalMinRowIDQuery},
+		{"retrieval max", retrievalMaxRowIDQuery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := strings.Join(ftsPlanLines(t, s, tc.query, nil), " | ")
+			if strings.Contains(plan, "SCAN") {
+				t.Errorf("constant-time rowid bound check scans the table: %s", plan)
+			}
+			if !strings.Contains(plan, "SEARCH") {
+				t.Errorf("constant-time rowid bound check has no seek in its plan: %s", plan)
+			}
+		})
+	}
+}
+
 // TestDeleteWithPurgeHistoryLeavesNothing: the redaction path. The history
 // deliberately outlives the row, so a plain delete KEEPS the text a memory held
 // — which is the whole point of the table and also how a credential that was
