@@ -538,3 +538,163 @@ func TestPruneReportRendersTheProjectScope(t *testing.T) {
 		}
 	})
 }
+
+// TestPruneReportRendersStoredStamps: each prune row prints stored ExpiresAt,
+// ActivityAt and GraceFrom stamps. Every stored stamp renders through the token
+// guard and assemble.Label so a token-shaped value is withheld behind the guard
+// placeholder and a stored newline, control or FORMAT character cannot break or
+// forge a report line.
+func TestPruneReportRendersStoredStamps(t *testing.T) {
+	const ordinaryStamp = "2020-01-01 00:00:00"
+	baseCandidate := func(id string) memory.PruneCandidate {
+		return memory.PruneCandidate{
+			ID:         id,
+			ProjectID:  "pruneproj",
+			Category:   "fact",
+			Content:    "ordinary text",
+			Retention:  memory.RetentionSession,
+			ExpiresAt:  ordinaryStamp,
+			ActivityAt: ordinaryStamp,
+			GraceFrom:  ordinaryStamp,
+		}
+	}
+
+	fields := []struct {
+		name   string
+		prefix string
+		set    func(*memory.PruneCandidate, string)
+	}{
+		{
+			name:   "ExpiresAt",
+			prefix: "expired ",
+			set: func(c *memory.PruneCandidate, v string) {
+				c.ExpiresAt = v
+			},
+		},
+		{
+			name:   "ActivityAt",
+			prefix: "last touched ",
+			set: func(c *memory.PruneCandidate, v string) {
+				c.ActivityAt = v
+			},
+		},
+		{
+			name:   "GraceFrom",
+			prefix: "grace from ",
+			set: func(c *memory.PruneCandidate, v string) {
+				c.GraceFrom = v
+			},
+		},
+	}
+
+	for _, f := range fields {
+		t.Run(f.name+"/a hostile newline stamp is a label", func(t *testing.T) {
+			stamp := "1970-01-01\n" + forgedMemoryLine
+			c := baseCandidate("badnewline")
+			f.set(&c, stamp)
+
+			var out bytes.Buffer
+			if err := printPrune(&out, pruneView{
+				Grace:      168 * time.Hour,
+				Scope:      "pruneproj",
+				Candidates: []memory.PruneCandidate{c},
+			}); err != nil {
+				t.Fatalf("printPrune: %v", err)
+			}
+			s := out.String()
+			if want := f.prefix + assemble.Label(stamp); !strings.Contains(s, want) {
+				t.Errorf("prune row does not render %s through assemble.Label, want %q:\n%s", f.name, want, s)
+			}
+			assertNoForgedLineOutsideADataBlock(t, "ghost prune "+f.name, s)
+			assertNotAtLineStart(t, "ghost prune "+f.name, s, stamp)
+		})
+
+		t.Run(f.name+"/a format character is escaped", func(t *testing.T) {
+			stamp := "1970-01-01\u202eFORGED-LINE"
+			c := baseCandidate("badformat")
+			f.set(&c, stamp)
+
+			var out bytes.Buffer
+			if err := printPrune(&out, pruneView{
+				Grace:      168 * time.Hour,
+				Scope:      "pruneproj",
+				Candidates: []memory.PruneCandidate{c},
+			}); err != nil {
+				t.Fatalf("printPrune: %v", err)
+			}
+			s := out.String()
+			if strings.Contains(s, stamp) {
+				t.Errorf("prune row printed a raw FORMAT character in %s:\n%s", f.name, s)
+			}
+			if want := f.prefix + assemble.Label(stamp); !strings.Contains(s, want) {
+				t.Errorf("prune row does not render %s through assemble.Label, want %q:\n%s", f.name, want, s)
+			}
+		})
+
+		t.Run(f.name+"/a token-shaped stamp is withheld", func(t *testing.T) {
+			tok := "ghp_" + strings.Repeat("a1B2c3D4e5F6", 3) + "AbCd"
+			stamp := "1970-01-01 " + tok
+			placeholder, withheld := memory.TokenGuardPlaceholder("stamp", stamp)
+			if !withheld {
+				t.Fatal("fixture: the stamp is not token-shaped to the guard")
+			}
+			c := baseCandidate("badstamp")
+			f.set(&c, stamp)
+
+			var out bytes.Buffer
+			if err := printPrune(&out, pruneView{
+				Grace:      168 * time.Hour,
+				Scope:      "pruneproj",
+				Candidates: []memory.PruneCandidate{c},
+			}); err != nil {
+				t.Fatalf("printPrune: %v", err)
+			}
+			s := out.String()
+			if strings.Contains(s, tok) || strings.Contains(s, tok[:8]) || strings.Contains(s, tok[len("ghp_"):len("ghp_")+8]) {
+				t.Errorf("prune row printed the token-shaped %s:\n%s", f.name, s)
+			}
+			if !strings.Contains(s, f.prefix+placeholder) {
+				t.Errorf("prune row does not carry the guard placeholder %q for %s:\n%s", placeholder, f.name, s)
+			}
+		})
+	}
+
+	t.Run("spared rows render stored stamps through the same path", func(t *testing.T) {
+		tok := "ghp_" + strings.Repeat("a1B2c3D4e5F6", 3) + "AbCd"
+		tokenStamp := "1970-01-01 " + tok
+		placeholder, withheld := memory.TokenGuardPlaceholder("stamp", tokenStamp)
+		if !withheld {
+			t.Fatal("fixture: the stamp is not token-shaped to the guard")
+		}
+		newlineStamp := "1970-01-01\n" + forgedMemoryLine
+
+		c := baseCandidate("sparedrow")
+		c.ExpiresAt = tokenStamp
+		c.ActivityAt = newlineStamp
+		c.GraceFrom = newlineStamp
+
+		var out bytes.Buffer
+		if err := printPrune(&out, pruneView{
+			Applied:    true,
+			Grace:      168 * time.Hour,
+			Scope:      "pruneproj",
+			Candidates: []memory.PruneCandidate{c},
+		}); err != nil {
+			t.Fatalf("printPrune: %v", err)
+		}
+		s := out.String()
+		if strings.Contains(s, tok) || strings.Contains(s, tok[:8]) {
+			t.Errorf("spared prune row printed the token-shaped stamp:\n%s", s)
+		}
+		if !strings.Contains(s, "expired "+placeholder) {
+			t.Errorf("spared prune row does not carry the guard placeholder %q:\n%s", placeholder, s)
+		}
+		if want := "last touched " + assemble.Label(newlineStamp); !strings.Contains(s, want) {
+			t.Errorf("spared prune row does not render ActivityAt through assemble.Label, want %q:\n%s", want, s)
+		}
+		if want := "grace from " + assemble.Label(newlineStamp); !strings.Contains(s, want) {
+			t.Errorf("spared prune row does not render GraceFrom through assemble.Label, want %q:\n%s", want, s)
+		}
+		assertNoForgedLineOutsideADataBlock(t, "ghost prune spared row", s)
+	})
+}
