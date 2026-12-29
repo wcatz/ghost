@@ -308,9 +308,11 @@ func reserveCoveredPinnedReplacements(selected []Candidate, covered []Memory, li
 		return selected
 	}
 	targets := make([]string, 0, len(covered))
+	targetSet := make(map[string]bool, len(covered))
 	for _, m := range covered {
 		if m.Pinned && !RetentionExempt(m) {
 			targets = append(targets, m.ID)
+			targetSet[m.ID] = true
 		}
 	}
 	if len(targets) == 0 {
@@ -321,7 +323,14 @@ func reserveCoveredPinnedReplacements(selected []Candidate, covered []Memory, li
 		ids = append(ids, c.ID)
 	}
 	ids = append(ids, targets...)
-	repl := passiveReplacements(links.supersededBy(ids, nil))
+	named := links.supersededBy(ids, nil)
+	filtered := make(map[string][]string, len(named))
+	for target, sources := range named {
+		if targetSet[target] {
+			filtered[target] = sources
+		}
+	}
+	repl := passiveReplacements(filtered)
 	if len(repl) == 0 {
 		return selected
 	}
@@ -356,7 +365,7 @@ func (s *Store) passiveBucket(ctx context.Context, req CandidateRequest, pol Sli
 		return nil, nil, nil, err
 	}
 	selected = reserveCoveredPinnedReplacements(selected, coveredRows, links)
-	if !passiveWindowNeedsRefill(len(rawWindow), selected, losers, coveredWindow, pol, req.Now) {
+	if !passiveWindowNeedsRefill(len(rawWindow), selected, losers, coveredRows, pol, req.Now) {
 		return append(selected, coveredCandidates(coveredRows, pol.Bucket, req.Now)...), losers, rawWindow, nil
 	}
 	return s.refillPassiveWindow(ctx, req, pol, cols, losers, all, coveredRows)
@@ -397,10 +406,6 @@ func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, p
 	wide, wideCovered := partitionCovered(wideRaw, req.Covered)
 	rawSuperseders := s.passiveReplacementsFor(ctx, req, pol, cols, wideRaw, nil)
 	superseders, coveredSuperseders := partitionCovered(rawSuperseders, req.Covered)
-	supersederCovered := make(map[string]bool, len(coveredSuperseders))
-	for _, m := range coveredSuperseders {
-		supersederCovered[m.ID] = true
-	}
 
 	prior := passiveDropped{lostTo: map[string][]string{}, order: make(map[string]int, len(wide))}
 	known := make(map[string]Memory, len(wideRaw)+len(rawSuperseders)+len(initial)+len(coveredRows))
@@ -460,7 +465,7 @@ func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, p
 				window = append(window, m)
 			}
 		}
-		coveredNow := mergeCoveredRows(coveredRows, wideCovered, wideRawIndex, window, pol.OverFetch, superseders, supersederCovered, links)
+		coveredNow := mergeCoveredRows(coveredRows, wideCovered, wideRawIndex, window, pol.OverFetch, coveredSuperseders, links)
 		rows := append(make([]Memory, 0, pol.OverFetch), window...)
 		inWindow := make(map[string]bool, len(window))
 		var pinned []string
@@ -483,9 +488,6 @@ func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, p
 				}
 			}
 			for _, m := range superseders {
-				if supersederCovered[m.ID] {
-					continue
-				}
 				if _, gone := prior.lostTo[m.ID]; !gone && !inWindow[m.ID] && replaces[m.ID] {
 					rows = append(rows, m)
 				}
@@ -513,7 +515,7 @@ func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, p
 // first window carried, the wide-read rows the scan passed while filling the
 // window (or every wide-read one when it could not fill), and covered
 // replacements of pinned rows in the final window.
-func mergeCoveredRows(initial, wideCovered []Memory, wideRawIndex map[string]int, window []Memory, overFetch int, superseders []Memory, supersederCovered map[string]bool, links passiveLinks) []Memory {
+func mergeCoveredRows(initial, wideCovered []Memory, wideRawIndex map[string]int, window []Memory, overFetch int, coveredSuperseders []Memory, links passiveLinks) []Memory {
 	out := make([]Memory, 0, len(initial)+len(wideCovered))
 	seen := make(map[string]bool, len(initial)+len(wideCovered))
 	add := func(m Memory) {
@@ -535,7 +537,7 @@ func mergeCoveredRows(initial, wideCovered []Memory, wideRawIndex map[string]int
 			add(m)
 		}
 	}
-	if len(supersederCovered) > 0 && len(window) > 0 {
+	if len(coveredSuperseders) > 0 && len(window) > 0 {
 		var pinned []string
 		for _, m := range window {
 			if m.Pinned {
@@ -554,8 +556,8 @@ func mergeCoveredRows(initial, wideCovered []Memory, wideRawIndex map[string]int
 					replaces[l.From] = true
 				}
 			}
-			for _, m := range superseders {
-				if supersederCovered[m.ID] && replaces[m.ID] {
+			for _, m := range coveredSuperseders {
+				if replaces[m.ID] {
 					add(m)
 				}
 			}
