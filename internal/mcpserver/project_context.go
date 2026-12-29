@@ -101,10 +101,10 @@ func projectContextNoticeReserve(cut, pinned, budget int, items []assemble.Item,
 	return len(notice)
 }
 
-func projectContextMemoryMeasure(projectID string, budget int) func([]assemble.Item, *assemble.Trace) int {
+func projectContextMemoryMeasure(projectID string, ownLimit, globalLimit, budget int) func([]assemble.Item, *assemble.Trace) int {
 	return func(items []assemble.Item, trace *assemble.Trace) int {
 		ownM, globalsM := projectContextSplit(items)
-		ownLineM, foldedOwnM, globalLineM := projectContextPinnedLines(assemble.Result{Trace: trace}, projectID, ownM, globalsM)
+		ownLineM, foldedOwnM, globalLineM := projectContextPinnedLines(assemble.Result{Trace: trace}, projectID, ownM, globalsM, ownLimit, globalLimit)
 		var p []responsePart
 		p = append(p, responseItemSection(responsePartsLen(p), memorySectionHeading, ownM, ownLineM)...)
 		p = append(p, responseItemSection(responsePartsLen(p), globalSectionHeading, globalsM, foldedOwnM+globalLineM)...)
@@ -120,8 +120,12 @@ func (s *Server) projectContextResourceMemories(ctx context.Context, projectID s
 	} else {
 		b = projectContextResourceBudget(projectID, limit)
 	}
+	globalLimit := projectContextGlobalsCap
+	if projectID == memory.GlobalProjectID {
+		globalLimit = limit
+	}
 	b.MaxBytes = projectContextFitCap(maxBytes)
-	b.Measure = projectContextMemoryMeasure(projectID, b.MaxBytes)
+	b.Measure = projectContextMemoryMeasure(projectID, limit, globalLimit, b.MaxBytes)
 	return assembleProjectContextTo(ctx, s, assemble.Request{ProjectID: projectID, Budget: b})
 }
 
@@ -283,22 +287,87 @@ func itemLines(items []assemble.Item) []string {
 	return lines
 }
 
+func pinnedMemoryLabel(n int, whose string) string {
+	memories := "memories"
+	if n == 1 {
+		memories = "memory"
+	}
+	return fmt.Sprintf("%d pinned %s%s", n, whose, memories)
+}
+
 func projectContextPinnedLine(n int, whose string, shown int) string {
 	if n <= 0 {
 		return ""
 	}
+	label := pinnedMemoryLabel(n, whose)
 	if shown == 0 {
-		return fmt.Sprintf("(%d pinned %smemories cut: the pinned rows alone exceed the cap, and none of them is shown in this block. Call ghost_memories_list to see the rest.)\n", n, whose)
+		return fmt.Sprintf("(%s cut: the pinned rows alone exceed the cap, and none of them is shown in this block. Call ghost_memories_list to see the rest.)\n", label)
 	}
-	return fmt.Sprintf("(%d pinned %smemories cut: the pinned rows alone exceed the cap, and the ones shown are the "+
-		"best-ranked of them. Call ghost_memories_list to see the rest.)\n", n, whose)
+	return fmt.Sprintf("(%s cut: the pinned rows alone exceed the cap, and the ones shown are the "+
+		"best-ranked of them. Call ghost_memories_list to see the rest.)\n", label)
+}
+
+// pinnedByteCut reports whether the response byte fit cut any row of the
+// bucket, which means the section cannot blame a pinned cut on the cap alone.
+func pinnedByteCut(trace *assemble.Trace, bucket string) bool {
+	if trace == nil {
+		return false
+	}
+	for _, d := range trace.Decisions {
+		if d.ProjectID == bucket && d.Stage == assemble.StageResponseFit && d.Reason == assemble.ReasonBudgetDropped {
+			return true
+		}
+	}
+	return false
+}
+
+// projectContextPinnedCutLine reports pinned rows a section cut. The
+// present-tense pinned-cap sentence claims pinned rows alone exceed the cap and
+// that the shown rows are pinned, so it is used only when no byte cut touched
+// the bucket, the bucket holds more pinned rows than the limit, and every shown
+// row of its section is pinned. A byte cut gets neutral size wording, and a
+// limit cut states only that the limit cut pinned rows.
+func projectContextPinnedCutLine(cut int, whose string, shown, shownPinned, totalPinned, limit int, byteCut bool) string {
+	if cut <= 0 {
+		return ""
+	}
+	if !byteCut && totalPinned > limit && (shown == 0 || shownPinned == shown) {
+		return projectContextPinnedLine(cut, whose, shown)
+	}
+	label := pinnedMemoryLabel(cut, whose)
+	if byteCut {
+		if shown == 0 {
+			return fmt.Sprintf("(%s cut to fit the block's limits, and none of them is shown in this block. Call ghost_memories_list to see the rest.)\n", label)
+		}
+		return fmt.Sprintf("(%s cut to fit the block's limits. Call ghost_memories_list to see the rest.)\n", label)
+	}
+	if shown == 0 {
+		return fmt.Sprintf("(%s cut by the limit, and none of them is in this block. Call ghost_memories_list to see them.)\n", label)
+	}
+	return fmt.Sprintf("(%s cut by the limit. Call ghost_memories_list to see the rest.)\n", label)
+}
+
+func projectContextPinnedFoldedLine(n int) string {
+	return fmt.Sprintf("(%s cut: none of them is in the block above. Call ghost_memories_list to see them.)\n",
+		pinnedMemoryLabel(n, ""))
 }
 
 func projectContextGlobalNoneLine(n int) string {
-	return fmt.Sprintf("(%d pinned global memories cut: none of them is in the block above. Call ghost_memories_list to see them.)\n", n)
+	return fmt.Sprintf("(%s cut: none of them is in the block above. Call ghost_memories_list to see them.)\n",
+		pinnedMemoryLabel(n, "global "))
 }
 
-func projectContextPinnedLines(res assemble.Result, projectID string, own, globals []assemble.Item) (ownLine, foldedOwn, globalLine string) {
+func countItemPins(items []assemble.Item) int {
+	n := 0
+	for _, it := range items {
+		if it.Pinned {
+			n++
+		}
+	}
+	return n
+}
+
+func projectContextPinnedLines(res assemble.Result, projectID string, own, globals []assemble.Item, ownLimit, globalLimit int) (ownLine, foldedOwn, globalLine string) {
 	if res.Trace == nil {
 		return "", "", ""
 	}
@@ -306,33 +375,28 @@ func projectContextPinnedLines(res assemble.Result, projectID string, own, globa
 	if projectID == memory.GlobalProjectID {
 		ownCut = 0
 	}
-	ownLine = projectContextPinnedLine(ownCut, "", len(own))
-	globalLine = projectContextPinnedLine(res.Trace.PinnedCut[memory.GlobalProjectID], "global ", len(globals))
+	globalCut := res.Trace.PinnedCut[memory.GlobalProjectID]
+	ownShown := countItemPins(own)
+	globalShown := countItemPins(globals)
+	ownLine = projectContextPinnedCutLine(ownCut, "", len(own), ownShown, ownShown+ownCut, ownLimit,
+		pinnedByteCut(res.Trace, projectID))
+	globalLine = projectContextPinnedCutLine(globalCut, "global ", len(globals), globalShown, globalShown+globalCut, globalLimit,
+		pinnedByteCut(res.Trace, memory.GlobalProjectID))
 	if len(own) == 0 {
 		foldedOwn, ownLine = "", ""
 		if ownCut > 0 {
-			foldedOwn = fmt.Sprintf("(%d pinned memories cut: none of them is in the block above. Call ghost_memories_list to see them.)\n", ownCut)
+			foldedOwn = projectContextPinnedFoldedLine(ownCut)
 		}
 	}
 	return ownLine, foldedOwn, globalLine
 }
 
-// asOfPinnedCutLine reports pinned rows the historical limit cut. The
-// present-tense pinned-cap sentence claims pinned rows alone exceed the cap and
-// that the shown rows are pinned, so it is used only when the bucket holds more
-// pinned rows than the limit and every shown row of its section is pinned.
-// Otherwise the notice states only that the limit cut pinned rows.
+// asOfPinnedCutLine reports pinned rows the historical limit cut through the
+// shared truthful pinned-cut sentence, which uses the present-tense pinned-cap
+// claim only when the bucket holds more pinned rows than the limit and every
+// shown row of its section is pinned.
 func asOfPinnedCutLine(cut int, whose string, shown, shownPinned, totalPinned, limit int) string {
-	if cut <= 0 {
-		return ""
-	}
-	if totalPinned > limit && (shown == 0 || shownPinned == shown) {
-		return projectContextPinnedLine(cut, whose, shown)
-	}
-	if shown == 0 {
-		return fmt.Sprintf("(%d pinned %smemories cut by the limit, and none of them is in this block. Call ghost_memories_list to see them.)\n", cut, whose)
-	}
-	return fmt.Sprintf("(%d pinned %smemories cut by the limit. Call ghost_memories_list to see the rest.)\n", cut, whose)
+	return projectContextPinnedCutLine(cut, whose, shown, shownPinned, totalPinned, limit, false)
 }
 
 func asOfPinnedCutLines(projectID string, pinnedCut, totalPinned map[string]int, own, globals []memory.AsOfRow, limit int) (ownLine, foldedOwn, globalLine string) {
@@ -454,7 +518,10 @@ func (s *Server) projectContextGlobalRows(ctx context.Context, limit, maxBytes i
 	if globals.Trace != nil {
 		cut = globals.Trace.PinnedCut[memory.GlobalProjectID]
 	}
-	return globals.Items, projectContextPinnedLine(cut, "global ", len(globals.Items)), globals, nil
+	shownPins := countItemPins(globals.Items)
+	line = projectContextPinnedCutLine(cut, "global ", len(globals.Items), shownPins, shownPins+cut, limit,
+		pinnedByteCut(globals.Trace, memory.GlobalProjectID))
+	return globals.Items, line, globals, nil
 }
 
 func projectContextEmptyNote(res assemble.Result) string {
@@ -515,7 +582,7 @@ func (s *Server) projectContextParts(ctx context.Context, projectID string, limi
 		budget.MaxBytes = projectContextFitCap(s.searchResponseCap())
 		budget.Measure = func(items []assemble.Item, trace *assemble.Trace) int {
 			own, globals := projectContextSplit(items)
-			ownLine, foldedOwn, globalLine := projectContextPinnedLines(assemble.Result{Trace: trace}, projectID, own, globals)
+			ownLine, foldedOwn, globalLine := projectContextPinnedLines(assemble.Result{Trace: trace}, projectID, own, globals, limit, limit)
 			if len(globals) == 0 && globalLine != "" {
 				cut := 0
 				if trace != nil && trace.PinnedCut != nil {
@@ -551,7 +618,7 @@ func (s *Server) projectContextParts(ctx context.Context, projectID string, limi
 			return nil, memories, summaryAt, err
 		}
 		own, globals := projectContextSplit(memories.Items)
-		ownLine, foldedOwn, globalLine := projectContextPinnedLines(memories, projectID, own, globals)
+		ownLine, foldedOwn, globalLine := projectContextPinnedLines(memories, projectID, own, globals, limit, limit)
 		if len(globals) == 0 && globalLine != "" {
 			ownLine += projectContextGlobalNoneLine(memories.Trace.PinnedCut[memory.GlobalProjectID])
 			globalLine = ""
@@ -634,8 +701,7 @@ func insertSectionNote(text, heading, note string) string {
 	}
 	for j < len(lines) {
 		line := strings.TrimSuffix(lines[j], "\n")
-		if strings.HasPrefix(line, "- [") ||
-			(strings.HasPrefix(line, "(") && (strings.Contains(line, " pinned memories cut:") || strings.Contains(line, " pinned global memories cut:"))) {
+		if strings.HasPrefix(line, "- [") || isPinnedCutNoteLine(line) {
 			j++
 			continue
 		}
@@ -648,10 +714,20 @@ func insertSectionNote(text, heading, note string) string {
 	return strings.Join(out, "")
 }
 
+func isPinnedCutNoteLine(line string) bool {
+	if !strings.HasPrefix(line, "(") {
+		return false
+	}
+	return strings.Contains(line, " pinned memory cut") ||
+		strings.Contains(line, " pinned memories cut") ||
+		strings.Contains(line, " pinned global memory cut") ||
+		strings.Contains(line, " pinned global memories cut")
+}
+
 // reconcileProjectContextPinnedLines rewrites section pinned-cut lines to
 // reflect post-cap cuts. The lines are baked from the assembler trace; when a
 // render-level cap removes rows, the rendered lines must match the final count.
-func reconcileProjectContextPinnedLines(text, projectID string, before assemble.Result, cutIDs map[string]bool) string {
+func reconcileProjectContextPinnedLines(text, projectID string, before assemble.Result, cutIDs map[string]bool, ownLimit, globalLimit int) string {
 	if before.Trace == nil || len(cutIDs) == 0 {
 		return text
 	}
@@ -669,8 +745,8 @@ func reconcileProjectContextPinnedLines(text, projectID string, before assemble.
 	after := narrowProjectContextResult(cp, cutIDs)
 	beforeOwn, beforeGlobals := projectContextSplit(before.Items)
 	afterOwn, afterGlobals := projectContextSplit(after.Items)
-	oldOwn, oldFolded, oldGlobal := projectContextPinnedLines(before, projectID, beforeOwn, beforeGlobals)
-	newOwn, newFolded, newGlobal := projectContextPinnedLines(after, projectID, afterOwn, afterGlobals)
+	oldOwn, oldFolded, oldGlobal := projectContextPinnedLines(before, projectID, beforeOwn, beforeGlobals, ownLimit, globalLimit)
+	newOwn, newFolded, newGlobal := projectContextPinnedLines(after, projectID, afterOwn, afterGlobals, ownLimit, globalLimit)
 	text = replaceOnce(text, oldOwn, newOwn)
 	text = replaceOnce(text, oldFolded, newFolded)
 	text = replaceOnce(text, oldGlobal, newGlobal)
@@ -713,9 +789,9 @@ func responsePartsFramingLen(parts []responsePart) int {
 	return n
 }
 
-func (s *Server) capProjectContextParts(ctx context.Context, projectID string, memories assemble.Result, parts []responsePart, budget int) (string, int, map[string]bool) {
+func (s *Server) capProjectContextParts(ctx context.Context, projectID string, memories assemble.Result, parts []responsePart, budget, ownLimit, globalLimit int) (string, int, map[string]bool) {
 	asmCut, asmPinnedCut := assemblerBudgetCuts(memories.Trace)
-	capOnce := func(reserve int) (string, int, map[string]bool, bool, bool) {
+	capOnce := func(reserve int) (string, int, map[string]bool, bool, int, bool) {
 		work := append([]responsePart(nil), parts...)
 		capWork := func(w []responsePart) (string, int, []bool, bool) {
 			if reserve > 0 && budget-reserve <= responsePartsFramingLen(w) {
@@ -726,45 +802,50 @@ func (s *Server) capProjectContextParts(ctx context.Context, projectID string, m
 		}
 		raw, cut, cutSet, ok := capWork(work)
 		if !ok {
-			return "", 0, nil, false, false
+			return "", 0, nil, false, 0, false
 		}
 		cutIDs := cutResponseItemIDs(work, cutSet)
+		finish := func(raw string, cutIDs map[string]bool) (string, int, map[string]bool, bool, int, bool) {
+			text := reconcileProjectContextPinnedLines(raw, projectID, memories, cutIDs, ownLimit, globalLimit)
+			return text, cut, cutIDs, text != raw, len(text) - len(raw), true
+		}
 		probe := memories
 		probe.Trace = nil
 		post := s.projectContextOwnRowsNote(ctx, projectID, narrowProjectContextResult(probe, cutIDs))
 		if post == "" {
-			text := reconcileProjectContextPinnedLines(raw, projectID, memories, cutIDs)
-			return text, cut, cutIDs, text != raw, true
+			return finish(raw, cutIDs)
 		}
 		if pre := s.projectContextOwnRowsNote(ctx, projectID, memories); pre != "" {
-			text := reconcileProjectContextPinnedLines(raw, projectID, memories, cutIDs)
-			return text, cut, cutIDs, text != raw, true
+			return finish(raw, cutIDs)
 		}
 		work = append(work, responsePart{text: "\n\n" + post})
 		raw, cut, cutSet, ok = capWork(work)
 		if !ok {
-			return "", 0, nil, false, false
+			return "", 0, nil, false, 0, false
 		}
 		cutIDs = cutResponseItemIDs(work, cutSet)
-		text := reconcileProjectContextPinnedLines(raw, projectID, memories, cutIDs)
-		return text, cut, cutIDs, text != raw, true
+		return finish(raw, cutIDs)
 	}
-	firstText, firstCut, firstCutIDs, changed, ok := capOnce(0)
+	firstText, firstCut, firstCutIDs, changed, added, ok := capOnce(0)
 	if !ok || !changed || len(firstText) <= budget {
 		return firstText, firstCut, firstCutIDs
 	}
 	text, cut, cutIDs := firstText, firstCut, firstCutIDs
 	reserve := 0
 	for i := 0; i < 8 && changed && len(text) > budget; i++ {
-		reserve += len(text) - budget
+		step := len(text) - budget
+		if added > step {
+			step = added
+		}
+		reserve += step
 		if reserve >= budget {
 			return firstText, firstCut, firstCutIDs
 		}
-		nextText, nextCut, nextCutIDs, nextChanged, nextOK := capOnce(reserve)
+		nextText, nextCut, nextCutIDs, nextChanged, nextAdded, nextOK := capOnce(reserve)
 		if !nextOK {
 			return firstText, firstCut, firstCutIDs
 		}
-		text, cut, cutIDs, changed = nextText, nextCut, nextCutIDs, nextChanged
+		text, cut, cutIDs, changed, added = nextText, nextCut, nextCutIDs, nextChanged, nextAdded
 	}
 	if len(text) > budget {
 		return firstText, firstCut, firstCutIDs
@@ -826,7 +907,7 @@ func (s *Server) projectContextBlock(ctx context.Context, projectID, asked strin
 		return text + s.skippedImportNote(refused, failed, notRegular), nil
 	}
 	parts = s.projectContextNotes(ctx, projectID, parts, memories, refused, failed, notRegular)
-	text, cut, cutIDs := s.capProjectContextParts(ctx, projectID, memories, parts, s.searchResponseCap())
+	text, cut, cutIDs := s.capProjectContextParts(ctx, projectID, memories, parts, s.searchResponseCap(), limit, limit)
 	// A large summary is cut before any row, so a count of one means it alone
 	// was cut. Whether limit 1 would bring it back is measured on that answer:
 	// its one row and the lines that only appear there.
@@ -838,7 +919,7 @@ func (s *Server) projectContextBlock(ctx context.Context, projectID, asked strin
 		}
 		lower = s.projectContextNotes(ctx, projectID, lower, lowerMemories, refused, failed, notRegular)
 		parts[summaryAt].lowerFloor = responsePartsLen(lower) - len(lower[lowerAt].text)
-		text, _, cutIDs = s.capProjectContextParts(ctx, projectID, memories, parts, s.searchResponseCap())
+		text, _, cutIDs = s.capProjectContextParts(ctx, projectID, memories, parts, s.searchResponseCap(), limit, limit)
 	}
 	return text, nil
 }

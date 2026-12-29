@@ -199,7 +199,7 @@ func TestUnregisteredProjectAndGlobalResourcePinnedLineStayInCap(t *testing.T) {
 	if len(toolOut) > searchResponseMaxBytes {
 		t.Fatalf("unregistered project answer is %d bytes, over cap", len(toolOut))
 	}
-	if !strings.Contains(toolOut, "pinned global memories cut") {
+	if !strings.Contains(toolOut, "1 pinned global memory cut to fit the block's limits") {
 		t.Fatalf("unregistered project answer lost pinned line:\n%s", toolOut)
 	}
 	res, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: "ghost://memories/global"})

@@ -16,8 +16,8 @@ func TestReconcileProjectContextPinnedLinesUpdatesPostCapCount(t *testing.T) {
 		Trace: &assemble.Trace{PinnedCut: map[string]int{"vproj": 2}},
 	}
 	text := "(2 pinned memories cut: the pinned rows alone exceed the cap, and the ones shown are the best-ranked of them. Call ghost_memories_list to see the rest.)\n"
-	got := reconcileProjectContextPinnedLines(text, "vproj", before, map[string]bool{"a": true})
-	want := "(3 pinned memories cut: the pinned rows alone exceed the cap, and the ones shown are the best-ranked of them. Call ghost_memories_list to see the rest.)\n"
+	got := reconcileProjectContextPinnedLines(text, "vproj", before, map[string]bool{"a": true}, 3, 3)
+	want := "(3 pinned memories cut to fit the block's limits. Call ghost_memories_list to see the rest.)\n"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}
@@ -32,8 +32,8 @@ func TestReconcileInsertsPinnedLineWhenRenderCapCutsPinnedRow(t *testing.T) {
 		Trace: &assemble.Trace{},
 	}
 	text := "## Memories\n\n- row a\n- row b\n"
-	got := reconcileProjectContextPinnedLines(text, "vproj", before, map[string]bool{"a": true})
-	if !strings.Contains(got, "(1 pinned memories cut: the pinned rows alone exceed the cap") {
+	got := reconcileProjectContextPinnedLines(text, "vproj", before, map[string]bool{"a": true}, 20, 20)
+	if !strings.Contains(got, "(1 pinned memory cut to fit the block's limits") {
 		t.Fatalf("missing inserted pinned-cut line:\n%s", got)
 	}
 }
@@ -46,8 +46,8 @@ func TestReconcileReplacesOwnPinnedLineWithFoldedLine(t *testing.T) {
 		},
 		Trace: &assemble.Trace{PinnedCut: map[string]int{"vproj": 1}},
 	}
-	text := "## Memories\n\n- row a\n(1 pinned memories cut: the pinned rows alone exceed the cap, and the ones shown are the best-ranked of them. Call ghost_memories_list to see the rest.)\n\n## Global (applies to all projects)\n\n- row g\n"
-	got := reconcileProjectContextPinnedLines(text, "vproj", before, map[string]bool{"a": true})
+	text := "## Memories\n\n- row a\n(1 pinned memory cut to fit the block's limits. Call ghost_memories_list to see the rest.)\n\n## Global (applies to all projects)\n\n- row g\n"
+	got := reconcileProjectContextPinnedLines(text, "vproj", before, map[string]bool{"a": true}, 20, 20)
 	if strings.Contains(got, "the ones shown are the best-ranked of them") {
 		t.Fatalf("old own pinned line survived:\n%s", got)
 	}
