@@ -177,8 +177,8 @@ func attachMarkState(ctx context.Context, store MarkStore, projectID string, row
 	for i := range rows {
 		m, ok := byID[rows[i].ID]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("the id ref %q named a memory that is not there to mark — it was deleted between resolving the ref and loading it; re-run to see what %s holds now",
-				rows[i].Ref, projectID))
+			problems = append(problems, fmt.Sprintf("the id ref %s named a memory that is not there to mark — it was deleted between resolving the ref and loading it; re-run to see what %s holds now",
+				memory.RefusalArg("id", rows[i].Ref), memory.RefusalArg("project_id", projectID)))
 			continue
 		}
 		if m.ProjectID != projectID {

@@ -325,3 +325,36 @@ func TestMarkRefusesAMemoryInAnotherProject(t *testing.T) {
 		})
 	}
 }
+
+type missingRowMarkStore struct{}
+
+func (missingRowMarkStore) MemoryIDsByIDPrefix(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (missingRowMarkStore) GetByIDs(context.Context, []string) ([]memory.Memory, error) {
+	return nil, nil
+}
+
+func (missingRowMarkStore) MarkResolved(context.Context, string, []string, memory.Provenance) ([]string, error) {
+	return nil, nil
+}
+
+func TestMarkMissingRowRefusalWithholdsTokenShapedIdAndProject(t *testing.T) {
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	rows := []MarkedMemory{{ID: tokenID, Ref: tokenID}}
+	err := attachMarkState(context.Background(), missingRowMarkStore{}, tokenID, rows)
+	if err == nil {
+		t.Fatal("attachMarkState accepted a row that was not returned by GetByIDs")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenID) || strings.Contains(msg, tokenID[:8]) {
+		t.Fatalf("missing-row refusal leaked a token-shaped id or prefix: %s", msg)
+	}
+	if !strings.Contains(msg, memory.RefusalArg("id", tokenID)) {
+		t.Fatalf("missing-row refusal does not guard the id ref: %s", msg)
+	}
+	if !strings.Contains(msg, memory.RefusalArg("project_id", tokenID)) {
+		t.Fatalf("missing-row refusal does not guard the project name: %s", msg)
+	}
+}
