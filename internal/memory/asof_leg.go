@@ -299,7 +299,6 @@ func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p S
 	ranked := p
 	ranked.DecayEnabled = false
 	selected := decayRank(windowRows, scores, ranked, req.Fetch.Limit, at)
-	selected = asOfSupersedeDemote(selected, hits)
 
 	hitByID := make(map[string]asOfHit, len(hits))
 	for _, h := range hits {
@@ -309,8 +308,12 @@ func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p S
 	}
 	tail := asOfTail(ordered, selected, req.Fetch.Limit, scores)
 
-	rows := make([]Candidate, 0, len(selected)+len(tail))
-	for _, m := range append(selected, tail...) {
+	// Demote over the whole answer, window plus tail: a live superseder carried
+	// in as tail is co-present even when it ranked past the window, so its target
+	// cannot stay above it on the page.
+	combined := asOfSupersedeDemote(append(selected, tail...), hits)
+	rows := make([]Candidate, 0, len(combined))
+	for _, m := range combined {
 		rows = append(rows, asOfCandidate(m, hitByID, scores, at))
 	}
 	set.Rows = rows

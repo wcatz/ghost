@@ -78,7 +78,7 @@ func referenceAsOfRows(t *testing.T, s *Store, req CandidateRequest) []Candidate
 	}
 	ranked := p
 	ranked.DecayEnabled = false
-	selected := asOfSupersedeDemote(decayRank(window, scores, ranked, req.Fetch.Limit, at), hits)
+	selected := decayRank(window, scores, ranked, req.Fetch.Limit, at)
 	taken := make(map[string]bool, len(selected))
 	for _, m := range selected {
 		taken[m.ID] = true
@@ -101,7 +101,7 @@ func referenceAsOfRows(t *testing.T, s *Store, req CandidateRequest) []Candidate
 		return tail[i].ID < tail[j].ID
 	})
 	var out []Candidate
-	for _, m := range append(selected, tail...) {
+	for _, m := range asOfSupersedeDemote(append(selected, tail...), hits) {
 		c := Candidate{Memory: m, Base: scores[m.ID]}
 		c.AgeDays = ageDays(m.CreatedAt, at)
 		c.Decay = DecayFactor(m.Category, m.Content, RetentionProject, m.Pinned, c.AgeDays)
