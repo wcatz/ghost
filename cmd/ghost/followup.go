@@ -88,9 +88,7 @@ func supersedeReassessFollowup(projectName string, ids []string, path string) st
 		b.WriteString(viaFileText)
 	}
 	if len(unnameable) > 0 {
-		fmt.Fprintf(&b, "  (%d id(s) hold a newline, which no --only or --only-file form can carry. No surface can\n"+
-			"   name them, so these stay resolved until the row is rewritten — delete and re-save the memory,\n"+
-			"   or re-import it under an id without a newline)\n", len(unnameable))
+		fmt.Fprintf(&b, "  (%s)\n", followup.UnnameableExplanation(unnameable))
 		b.WriteString(unnameableText)
 	}
 	return b.String()
@@ -108,17 +106,22 @@ func writeReassessTargets(projectName string, ids []string, writtenBy string) (s
 	}
 	head, viaFileOnly, unnameable := resolveFollowupCommand(projectName, ids)
 	if len(unnameable) == len(ids) {
-		return "", fmt.Errorf("no id in this set is nameable through --only-file: all %d hold a newline", len(ids))
+		return "", fmt.Errorf("no id in this set can be written to the id file: %s", followup.UnnameableExplanation(ids))
 	}
 	var b strings.Builder
 	switch {
 	case head != "":
 		fmt.Fprintf(&b, "# %s\n", head)
 	default:
-		fmt.Fprintf(&b, "# No --only command can name some of these ids: %d hold a comma, which --only\n"+
-			"# splits on, and %d hold a newline, which no form can carry. The ids this file CAN name\n"+
-			"# are below; run `ghost resolve <project> --reassess --only-file <this file> --apply`.\n",
-			len(viaFileOnly), len(unnameable))
+		newlineCount, tokenCount := followup.UnnameableCounts(unnameable)
+		header := fmt.Sprintf("# No --only command can name some of these ids: %d hold a comma, which --only\n# splits on", len(viaFileOnly))
+		if newlineCount > 0 {
+			header += fmt.Sprintf(", and %d hold a newline, which no form can carry", newlineCount)
+		}
+		if tokenCount > 0 {
+			header += fmt.Sprintf(", and %d are token-shaped and withheld from this file by the token guard", tokenCount)
+		}
+		fmt.Fprintf(&b, "%s. The ids this file CAN name are below;\n# run `ghost resolve <project> --reassess --only-file <this file> --apply`.\n", header)
 	}
 	if len(viaFileOnly) > 0 {
 		fmt.Fprintf(&b, "# (%d id(s) below hold a comma and are not in that command; --only cannot carry them,\n"+
@@ -130,11 +133,21 @@ func writeReassessTargets(projectName string, ids []string, writtenBy string) (s
 		if containsLineBreak(id) {
 			continue
 		}
+		if _, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+			continue
+		}
 		b.WriteString(id + "\n")
 	}
 	if len(unnameable) > 0 {
-		fmt.Fprintf(&b, "# (%d id(s) hold a newline, which no surface can carry, and are NOT below;\n"+
-			"#  they are named in the command's own output and must be cleared by rewriting the row)\n", len(unnameable))
+		newlineCount, tokenCount := followup.UnnameableCounts(unnameable)
+		if newlineCount > 0 {
+			fmt.Fprintf(&b, "# (%d id(s) hold a newline, which no surface can carry, and are NOT below;\n"+
+				"#  they are named in the command's own output and must be cleared by rewriting the row)\n", newlineCount)
+		}
+		if tokenCount > 0 {
+			fmt.Fprintf(&b, "# (%d id(s) are token-shaped and withheld from this file by the token guard, and are NOT below;\n"+
+				"#  if you already know the full id, supply it directly to --only or --only-file to run the repair)\n", tokenCount)
+		}
 	}
 	body := b.String()
 

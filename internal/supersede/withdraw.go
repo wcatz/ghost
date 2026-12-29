@@ -224,7 +224,7 @@ func resolvePair(ctx context.Context, store WithdrawStore, projectID string, pai
 		}
 	}
 	return link, fmt.Errorf("no live %s link %s → %s in project %s%s",
-		relationLabel(pair.Relation), short(sourceID), short(targetID), projectID, intoSuffix(into))
+		relationLabel(pair.Relation), short(sourceID), short(targetID), memory.RefusalArg("project_id", projectID), intoSuffix(into))
 }
 
 func relationLabel(relation string) string {

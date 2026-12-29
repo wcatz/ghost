@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/wcatz/ghost/internal/memory"
 )
 
 // fakeStore answers one prefix query from a fixed id set, which is all Resolve
@@ -498,6 +500,94 @@ func TestAMissNeverEchoesATokenOrAnUnboundedRef(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestShortWithholdsTokenShapedStoredID(t *testing.T) {
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	got := Short(tokenID)
+	if strings.Contains(got, tokenID) || strings.Contains(got, tokenID[:8]) {
+		t.Fatalf("Short leaked token-shaped id or prefix: %s", got)
+	}
+	placeholder, withheld := memory.TokenGuardPlaceholder("id", tokenID)
+	if !withheld {
+		t.Fatal("test token not recognized by guard")
+	}
+	if got != placeholder {
+		t.Fatalf("Short = %q, want guarded placeholder %q", got, placeholder)
+	}
+}
+
+func TestAmbiguousRefusalWithholdsTokenShapedStoredID(t *testing.T) {
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	other := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F7"
+	ids := []string{other, tokenID}
+	_, err := ResolveIn(ids, "memory_id", "ghp_a1B2")
+	if err == nil {
+		t.Fatal("ResolveIn accepted an ambiguous prefix")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenID) || strings.Contains(msg, other) {
+		t.Fatalf("ambiguous refusal printed a token-shaped stored id: %s", msg)
+	}
+	placeholder, withheld := memory.TokenGuardPlaceholder("id", tokenID)
+	if !withheld {
+		t.Fatal("test token not recognized by guard")
+	}
+	if !strings.Contains(msg, placeholder) {
+		t.Fatalf("ambiguous refusal missing token guard placeholder: %s", msg)
+	}
+}
+
+func TestAmbiguousRefusalWithholdsTokenShapedRefOperand(t *testing.T) {
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	ids := []string{tokenID + "a", tokenID + "b"}
+	_, err := ResolveIn(ids, "memory_id", tokenID)
+	if err == nil {
+		t.Fatal("ResolveIn accepted an ambiguous token-shaped ref")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenID) || strings.Contains(msg, tokenID[:8]) {
+		t.Fatalf("ambiguous refusal leaked the token-shaped ref operand: %s", msg)
+	}
+	want := memory.RefusalArg("memory_id", tokenID)
+	if !strings.Contains(msg, want) {
+		t.Fatalf("ambiguous refusal missing guarded ref operand: %s", msg)
+	}
+}
+
+func TestNoMatchRefusalWithholdsTokenShapedProjectScope(t *testing.T) {
+	tokenProject := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	_, err := Resolve(context.Background(), &fakeStore{}, tokenProject, "id", "abcdef12")
+	if err == nil {
+		t.Fatal("Resolve accepted a ref with no matches")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenProject) || strings.Contains(msg, tokenProject[:8]) {
+		t.Fatalf("no-match refusal leaked a token-shaped project scope: %s", msg)
+	}
+	if !strings.Contains(msg, memory.GuardedText("project_id", tokenProject)) {
+		t.Fatalf("no-match refusal missing guarded project scope: %s", msg)
+	}
+}
+
+func TestProjectScopeRefusalsAreQuotedAndBounded(t *testing.T) {
+	if _, err := Resolve(context.Background(), &fakeStore{}, "p", "id", "abcdef12"); err == nil {
+		t.Fatal("Resolve accepted a ref with no matches")
+	} else if !strings.Contains(err.Error(), `in project "p"`) {
+		t.Fatalf("no-match refusal did not quote the ordinary project scope: %s", err)
+	}
+	longProject := strings.Repeat("project-", 60)
+	if _, err := Resolve(context.Background(), &fakeStore{}, longProject, "id", "abcdef12"); err == nil {
+		t.Fatal("Resolve accepted a ref with no matches")
+	} else {
+		msg := err.Error()
+		if strings.Contains(msg, longProject) {
+			t.Fatalf("no-match refusal echoed an unbounded project scope: %s", msg)
+		}
+		if !strings.Contains(msg, memory.RefusalArg("project_id", longProject)) {
+			t.Fatalf("no-match refusal did not bound the project scope through RefusalArg: %s", msg)
 		}
 	}
 }

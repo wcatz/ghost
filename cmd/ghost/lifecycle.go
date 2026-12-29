@@ -3291,6 +3291,13 @@ func supersedeReassessReport(projectName string, res supersede.ReassessResult, a
 					fmt.Fprintf(&b, "      %s\n", cmd)
 					continue
 				}
+				_, sourceWithheld := memory.TokenGuardPlaceholder("id", e.SourceID)
+				_, targetWithheld := memory.TokenGuardPlaceholder("id", e.TargetID)
+				if sourceWithheld || targetWithheld {
+					fmt.Fprintf(&b, "      %s -> %s  [not nameable here: a token-shaped id is withheld from this report, so no --withdraw command and no tool call built from this report can carry it; the edge can still be withdrawn by supplying its full ids directly to the repair surface]\n",
+						shortID(e.SourceID), shortID(e.TargetID))
+					continue
+				}
 				// The CLI cannot name this id: parseSupersedeArgs refuses a
 				// --withdraw operand that looks like a flag, and quoting does not
 				// change that. Printing the command anyway would print one that
@@ -3323,7 +3330,7 @@ func supersedeReassessReport(projectName string, res supersede.ReassessResult, a
 					"       argument parser, so no --withdraw command can carry it. Withdraw it with the MCP tool\n"+
 					"       ghost_link_withdraw, which parses no flags: project_id %s, source_id %s, target_id %s]\n",
 					shortID(e.SourceID), shortID(e.TargetID), lifecycleProjectLabel(projectName),
-					assemble.Token(e.SourceID), assemble.Token(e.TargetID))
+					fullID(e.SourceID), fullID(e.TargetID))
 			}
 		}
 	}
@@ -4439,6 +4446,12 @@ func toWithdrawPairs(pairs []supersedePair, relation string) []supersede.Withdra
 // the same way, because the premise of the feature is that the printed id is the
 // one you can hand back.
 //
+// The token guard reads the WHOLE id before the cut: an older store, a restored
+// snapshot or a hand edit can hold a token-shaped memory id, and its first eight
+// characters are a prefix of that value rather than a safe selector. Such an id
+// is withheld behind the guard placeholder, as the resolve and supersede report
+// lines do for token-shaped stored ids.
+//
 // It CUTS FIRST AND QUOTES SECOND, and both halves are load-bearing in that
 // order. Quoting first would answer a different question — assemble.ShortID does
 // exactly that, returning an id Token had to quote in FULL rather than truncated —
@@ -4458,8 +4471,21 @@ func shortID(id string) string {
 	if id == "" {
 		return ""
 	}
+	if placeholder, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+		return placeholder
+	}
 	if utf8.RuneCountInString(id) > 8 {
 		id = string([]rune(id)[:8])
+	}
+	return assemble.Token(id)
+}
+
+// fullID is the report form of a memory id printed whole, as an operand rather
+// than a reference: the guard placeholder when the whole id is token-shaped,
+// otherwise assemble.Token.
+func fullID(id string) string {
+	if placeholder, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+		return placeholder
 	}
 	return assemble.Token(id)
 }
@@ -5030,8 +5056,7 @@ func resolveMarkReport(projectName string, res resolve.MarkResult, apply bool) s
 				b.WriteString(viaFileText)
 			}
 			if len(unnameable) > 0 {
-				fmt.Fprintf(&b, "  (%d id(s) hold a newline, which no --only or --only-file form can carry, so they stay\n"+
-					"   resolved until the row is rewritten — delete and re-save the memory)\n", len(unnameable))
+				fmt.Fprintf(&b, "  (%s)\n", followup.UnnameableExplanation(unnameable))
 				b.WriteString(unnameableText)
 			}
 		}
@@ -5116,7 +5141,7 @@ func reassessMissLines(res resolve.ReassessResult) string {
 	}
 	var b strings.Builder
 	for _, m := range res.Misses {
-		fmt.Fprintf(&b, "  %s  not judged: %s\n", m.Spec, m.Reason)
+		fmt.Fprintf(&b, "  %s  not judged: %s\n", memory.GuardedToken("id", m.Spec), m.Reason)
 	}
 	return b.String()
 }
@@ -5150,11 +5175,12 @@ func reassessHeldLines(held []resolve.HeldMemory) string {
 			// count with a silently shorter list under it.
 			reason = "held by an unnamed assertion"
 		}
-		// The id goes through assemble.Token rather than printing whole, which is
-		// what this line did: a well-formed id is Token's bare case and prints
-		// byte-identical, so the operand is still pasteable, and an id holding a
-		// newline is quoted instead of starting a line of its own.
-		fmt.Fprintf(&b, "  %s  [%s]  %s  %s\n", assemble.Token(h.Memory.ID), h.Memory.Category, reason,
+		// The id goes through fullID rather than printing whole, which is what
+		// this line did: a well-formed id is Token's bare case and prints
+		// byte-identical, so the operand is still pasteable, an id holding a
+		// newline is quoted instead of starting a line of its own, and a
+		// token-shaped id is withheld behind the guard placeholder.
+		fmt.Fprintf(&b, "  %s  [%s]  %s  %s\n", fullID(h.Memory.ID), h.Memory.Category, reason,
 			displayStored(h.Memory.Content, h.Memory.Category, 70))
 	}
 	return b.String()
@@ -5323,11 +5349,8 @@ func runResolveStaleReport(parsed resolveArgs) {
 // short form, and the guard's placeholder for a token-shaped one. The guard reads
 // the whole id first, because a prefix cut from a token no longer matches it.
 func staleReportID(id string, whole bool) string {
-	if placeholder, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
-		return placeholder
-	}
 	if whole {
-		return assemble.Token(id)
+		return fullID(id)
 	}
 	return shortID(id)
 }

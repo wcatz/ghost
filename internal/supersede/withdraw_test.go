@@ -428,7 +428,7 @@ func TestWithdrawLeavesAnotherProjectsEdgeAlone(t *testing.T) {
 	if err == nil {
 		t.Fatal("Withdraw reached an edge owned by another project")
 	}
-	if !strings.Contains(err.Error(), "no memory in project p") {
+	if !strings.Contains(err.Error(), `no memory in project "p"`) {
 		t.Errorf("the refusal is not the project-scoped ref resolution: %v", err)
 	}
 	links, err := store.LinksInto(ctx, "q", older, "supersedes")

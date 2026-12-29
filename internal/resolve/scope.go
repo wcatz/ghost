@@ -70,8 +70,8 @@ func (s Scope) Select(pool []memory.Memory) (scoped []memory.Memory, misses []Sc
 		case 1:
 			selected[hits[0]] = true
 		default:
-			return nil, nil, fmt.Errorf("--only prefix %q is ambiguous: it matches %d memories in this project's resolved pool (%s); pass more characters",
-				spec, len(hits), abbreviate(hits))
+			return nil, nil, fmt.Errorf("--only prefix %s is ambiguous: it matches %d memories in this project's resolved pool (%s); pass more characters",
+				memory.RefusalArg("id", spec), len(hits), abbreviate(hits))
 		}
 	}
 	for _, m := range pool {
@@ -107,10 +107,10 @@ func exactInPool(pool []memory.Memory, spec string) (string, bool) {
 func prefixKey(spec string) (string, error) {
 	key := strings.ToLower(strings.TrimSpace(spec))
 	if strings.TrimFunc(key, func(r rune) bool { return strings.ContainsRune(hexDigits, r) }) != "" {
-		return "", fmt.Errorf("--only prefix %q is not hex: a full memory id is accepted as given, and a prefix must be built from the hex digits ids are made of", spec)
+		return "", fmt.Errorf("--only prefix %s is not hex: a full memory id is accepted as given, and a prefix must be built from the hex digits ids are made of", memory.RefusalArg("id", spec))
 	}
 	if len(key) < minSelectorPrefix {
-		return "", fmt.Errorf("--only prefix %q is too short to be a prefix: give the full id or at least %d hex characters", spec, minSelectorPrefix)
+		return "", fmt.Errorf("--only prefix %s is too short to be a prefix: give the full id or at least %d hex characters", memory.RefusalArg("id", spec), minSelectorPrefix)
 	}
 	return key, nil
 }
@@ -123,10 +123,14 @@ func abbreviate(ids []string) string {
 			parts = append(parts, fmt.Sprintf("and %d more", len(ids)-show))
 			break
 		}
+		if placeholder, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+			parts = append(parts, placeholder)
+			continue
+		}
 		if len(id) > minSelectorPrefix {
 			id = id[:minSelectorPrefix]
 		}
-		parts = append(parts, id)
+		parts = append(parts, memory.GuardedToken("id", id))
 	}
 	return strings.Join(parts, ", ")
 }

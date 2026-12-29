@@ -109,3 +109,32 @@ func TestScopeSelectorErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestScopeSelectorRefusalsWithholdTokenShapedIDs(t *testing.T) {
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	if _, _, err := (Scope{Only: []string{tokenID}}).Select(scopedPool()); err == nil {
+		t.Fatal("a token-shaped non-hex selector was accepted")
+	} else {
+		msg := err.Error()
+		if strings.Contains(msg, tokenID) || strings.Contains(msg, tokenID[:8]) {
+			t.Fatalf("non-hex refusal leaked a token-shaped selector: %s", msg)
+		}
+		if !strings.Contains(msg, memory.RefusalArg("id", tokenID)) {
+			t.Fatalf("non-hex refusal missing guarded selector: %s", msg)
+		}
+	}
+	other := "ghp_Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
+	got := abbreviate([]string{tokenID, other})
+	for _, tok := range []string{tokenID, other} {
+		if strings.Contains(got, tok) || strings.Contains(got, tok[:8]) {
+			t.Fatalf("abbreviate leaked a token-shaped stored id or prefix: %s", got)
+		}
+	}
+	placeholder, withheld := memory.TokenGuardPlaceholder("id", tokenID)
+	if !withheld {
+		t.Fatal("fixture token is not recognized by the guard")
+	}
+	if !strings.Contains(got, placeholder) {
+		t.Fatalf("abbreviate missing token guard placeholder: %s", got)
+	}
+}

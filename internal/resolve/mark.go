@@ -120,7 +120,7 @@ func Mark(ctx context.Context, store MarkStore, req MarkRequest, logger *slog.Lo
 			rows[i].MarkFailed = true
 		}
 		res.Memories = rows
-		return res, fmt.Errorf("mark resolved in %s: %w", req.ProjectID, err)
+		return res, fmt.Errorf("mark resolved in %s: %w", memory.RefusalArg("project_id", req.ProjectID), err)
 	}
 	written := make(map[string]bool, len(stamped))
 	for _, id := range stamped {
@@ -139,7 +139,7 @@ func Mark(ctx context.Context, store MarkStore, req MarkRequest, logger *slog.Lo
 	res.Declined = countMarked(rows, func(m *MarkedMemory) bool { return m.Declined })
 	if logger != nil {
 		logger.Info("resolve marked named memories",
-			"project", req.ProjectID, "resolved", res.Resolved, "marked", res.Marked,
+			"project", memory.RefusalArg("project_id", req.ProjectID), "resolved", res.Resolved, "marked", res.Marked,
 			"already_resolved", res.AlreadyResolved, "pinned", res.Pinned, "exempt", res.ExemptCategory,
 			"persistent", res.PersistentTier,
 			"declined", res.Declined)
@@ -177,13 +177,13 @@ func attachMarkState(ctx context.Context, store MarkStore, projectID string, row
 	for i := range rows {
 		m, ok := byID[rows[i].ID]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("the id ref %q named a memory that is not there to mark — it was deleted between resolving the ref and loading it; re-run to see what %s holds now",
-				rows[i].Ref, projectID))
+			problems = append(problems, fmt.Sprintf("the id ref %s named a memory that is not there to mark — it was deleted between resolving the ref and loading it; re-run to see what %s holds now",
+				memory.RefusalArg("id", rows[i].Ref), memory.RefusalArg("project_id", projectID)))
 			continue
 		}
 		if m.ProjectID != projectID {
-			problems = append(problems, fmt.Sprintf("the id ref %q is memory %s, which belongs to %s and not to %s: only a memory in the project you named can be marked there",
-				rows[i].Ref, memref.Short(m.ID), m.ProjectID, projectID))
+			problems = append(problems, fmt.Sprintf("the id ref %s is memory %s, which belongs to %s and not to %s: only a memory in the project you named can be marked there",
+				memory.RefusalArg("id", rows[i].Ref), memref.Short(m.ID), memory.RefusalArg("project_id", m.ProjectID), memory.RefusalArg("project_id", projectID)))
 			continue
 		}
 		rows[i].Content, rows[i].Category = m.Content, m.Category

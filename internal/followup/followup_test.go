@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/wcatz/ghost/internal/assemble"
+	"github.com/wcatz/ghost/internal/memory"
 )
 
 // The ids are what the command judges, so they are never abbreviated: a prefix
@@ -251,6 +252,55 @@ func TestRenderUncarriedIDsQuotesEveryStoredIDItPrints(t *testing.T) {
 	}
 }
 
+func TestResolveCommandWithholdsTokenShapedIDs(t *testing.T) {
+	const token = "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	const ordinary = "aaaaaaaa1111111111111111111111"
+	placeholder, withheld := memory.TokenGuardPlaceholder("id", token)
+	if !withheld {
+		t.Fatal("fixture is not token-shaped to the guard")
+	}
+
+	cmd, viaFile, unnameable := ResolveCommand("myproj", []string{token, ordinary})
+	if strings.Contains(cmd, token) || strings.Contains(cmd, token[:8]) {
+		t.Errorf("ResolveCommand placed the token-shaped id in the command: %q", cmd)
+	}
+	if len(viaFile) != 0 {
+		t.Errorf("a token-shaped id landed in the via-file bucket: %v", viaFile)
+	}
+	if len(unnameable) != 1 || unnameable[0] != token {
+		t.Errorf("unnameable = %v, want the token-shaped id", unnameable)
+	}
+	if !strings.Contains(cmd, "'"+ordinary+"'") {
+		t.Errorf("the ordinary id was dropped from the command: %q", cmd)
+	}
+
+	if cmd, _, unnameable := ResolveCommand("myproj", []string{token}); cmd != "" || len(unnameable) != 1 {
+		t.Errorf("ResolveCommand(token) = %q, %v, want no command and the id uncarried", cmd, unnameable)
+	}
+
+	viaText, unText := RenderUncarriedIDs([]string{token}, []string{token})
+	for surface, text := range map[string]string{"via-file": viaText, "unnameable": unText} {
+		if strings.Contains(text, token) || strings.Contains(text, token[:8]) {
+			t.Errorf("%s bucket printed the token-shaped id: %q", surface, text)
+		}
+		if !strings.Contains(text, placeholder) {
+			t.Errorf("%s bucket did not print the guard placeholder: %q", surface, text)
+		}
+	}
+}
+
+func TestWithdrawCommandRefusesTokenShapedIDs(t *testing.T) {
+	const token = "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	for _, tc := range []struct{ source, target string }{
+		{token, "def456"},
+		{"abc123", token},
+	} {
+		if got, nameable := WithdrawCommand("myproj", tc.source, tc.target); nameable || got != "" {
+			t.Errorf("WithdrawCommand(%q, %q) = %q (nameable %v), want no command", tc.source, tc.target, got, nameable)
+		}
+	}
+}
+
 // Both buckets come back from ONE call, so the two cannot be spelled differently
 // — which is the whole reason the signature takes both. The order is the buckets'
 // order and nothing reorders it, because the caller prints the comma list and the
@@ -298,5 +348,25 @@ func TestWithheldProjectIsQuotedInEveryCommand(t *testing.T) {
 		if !strings.Contains(got, quoted) {
 			t.Errorf("%s = %q, want it to contain %q", name, got, quoted)
 		}
+	}
+}
+
+func TestUnnameableExplanationSeparatesNewlineAndTokenReasons(t *testing.T) {
+	token := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	tokenText := UnnameableExplanation([]string{token})
+	if strings.Contains(tokenText, "no --only or --only-file form can carry") || strings.Contains(tokenText, "rewritten") {
+		t.Fatalf("token-shaped explanation claims the id cannot be carried or requires a rewrite: %s", tokenText)
+	}
+	for _, want := range []string{"withheld from this report by the token guard", "supply it directly to --only or --only-file"} {
+		if !strings.Contains(tokenText, want) {
+			t.Fatalf("token-shaped explanation missing %q: %s", want, tokenText)
+		}
+	}
+	newlineText := UnnameableExplanation([]string{"two\nlines"})
+	if !strings.Contains(newlineText, "NO surface") || !strings.Contains(newlineText, "These memories stay resolved") || !strings.Contains(newlineText, "rewritten") {
+		t.Fatalf("newline explanation lost the no-form wording: %s", newlineText)
+	}
+	if strings.Contains(newlineText, "withheld from this report") {
+		t.Fatalf("newline explanation wrongly claims token withholding: %s", newlineText)
 	}
 }

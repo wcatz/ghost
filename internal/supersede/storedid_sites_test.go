@@ -216,6 +216,9 @@ func assertWithheld(t *testing.T, err error) {
 	if strings.Contains(err.Error(), tokenShapedStoredID) {
 		t.Errorf("the failure echoed a token-shaped stored id: %s", err)
 	}
+	if strings.Contains(err.Error(), tokenShapedStoredID[:8]) {
+		t.Errorf("the failure echoed a prefix of a token-shaped stored id: %s", err)
+	}
 	if !strings.Contains(err.Error(), "withheld") {
 		t.Errorf("the failure did not withhold the token-shaped id by its format: %s", err)
 	}
@@ -385,6 +388,24 @@ func TestStoredIDRenderingAcrossTheSupersedePackage(t *testing.T) {
 				return err
 			},
 		},
+		{
+			name: "withdraw no live link", site: "withdraw-no-live",
+			run: func(t *testing.T) error {
+				s := renderStoreWithPair()
+				_, err := Withdraw(ctx, s, "p", []WithdrawPair{{Source: newer, Target: older}}, true, nil)
+				return err
+			},
+		},
+		{
+			name: "withdraw names the other live edge into the target", site: "withdraw-into",
+			run: func(t *testing.T) error {
+				s := renderStoreWithLiveSupersedes()
+				third := "cccccccccccccccccccccccccccccccc"
+				s.mems = append(s.mems, renderMemory(third, "a third row", "2025-06-01 00:00:00"))
+				_, err := Withdraw(ctx, s, "p", []WithdrawPair{{Source: third, Target: older, Relation: string(RelationCauses)}}, true, nil)
+				return err
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -440,4 +461,40 @@ func (p *flakyClassifyProvider) Classify(_ context.Context, _, _ string) (string
 		return "banana", nil
 	}
 	return "", errHarnessDown
+}
+
+func TestWithdrawNoLiveLinkWithholdsTokenShapedProjectID(t *testing.T) {
+	tokenProject := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	s := renderStoreWithPair()
+	_, err := Withdraw(context.Background(), s, tokenProject, []WithdrawPair{{Source: tokenShapedStoredID, Target: ordinaryStoredID}}, true, nil)
+	if err == nil {
+		t.Fatal("Withdraw accepted a pair with no live link")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenProject) || strings.Contains(msg, tokenProject[:8]) {
+		t.Fatalf("no-live-link refusal leaked a token-shaped project id: %s", msg)
+	}
+	if !strings.Contains(msg, memory.GuardedText("project_id", tokenProject)) {
+		t.Fatalf("no-live-link refusal missing guarded project id: %s", msg)
+	}
+}
+
+func TestWithdrawProjectOperandRefusalsAreQuotedAndBounded(t *testing.T) {
+	s := renderStoreWithPair()
+	_, err := Withdraw(context.Background(), s, "p", []WithdrawPair{{Source: ordinaryStoredID, Target: tokenShapedStoredID}}, true, nil)
+	if err == nil || !strings.Contains(err.Error(), `in project "p"`) {
+		t.Fatalf("no-live-link refusal did not quote the ordinary project id: %v", err)
+	}
+	longProject := strings.Repeat("project-", 60)
+	_, err = Withdraw(context.Background(), s, longProject, []WithdrawPair{{Source: ordinaryStoredID, Target: tokenShapedStoredID}}, true, nil)
+	if err == nil {
+		t.Fatal("Withdraw accepted a pair with no live link")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, longProject) {
+		t.Fatalf("no-live-link refusal echoed an unbounded project id: %s", msg)
+	}
+	if !strings.Contains(msg, memory.RefusalArg("project_id", longProject)) {
+		t.Fatalf("no-live-link refusal did not bound the project id through RefusalArg: %s", msg)
+	}
 }

@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/wcatz/ghost/internal/assemble"
 	"github.com/wcatz/ghost/internal/memory"
 )
 
@@ -33,7 +32,13 @@ func WithdrawCommand(projectName, sourceID, targetID string) (cmd string, nameab
 }
 
 func withdrawOperandNameable(id string) bool {
-	return id != "" && !strings.HasPrefix(id, "-")
+	if id == "" || strings.HasPrefix(id, "-") {
+		return false
+	}
+	if _, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+		return false
+	}
+	return true
 }
 
 func projectArg(projectName string) string {
@@ -53,6 +58,10 @@ func ResolveCommand(projectName string, ids []string) (cmd string, viaFile, unna
 
 	quoted := make([]string, 0, len(ids))
 	for _, id := range ids {
+		if _, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+			unnameable = append(unnameable, id)
+			continue
+		}
 		switch {
 		case strings.ContainsAny(id, "\n\r"):
 			unnameable = append(unnameable, id)
@@ -68,6 +77,37 @@ func ResolveCommand(projectName string, ids []string) (cmd string, viaFile, unna
 	return fmt.Sprintf("ghost resolve %s --reassess --only %s --apply", project, strings.Join(quoted, ",")), viaFile, unnameable
 }
 
+// UnnameableCounts splits the uncarried ids into those holding a newline (which
+// no selector form can carry) and token-shaped ids (which are withheld from the
+// printed report by the token guard).
+func UnnameableCounts(ids []string) (newline, token int) {
+	for _, id := range ids {
+		if _, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+			token++
+			continue
+		}
+		if strings.ContainsAny(id, "\n\r") {
+			newline++
+		}
+	}
+	return newline, token
+}
+
+// UnnameableExplanation states why each uncarried id was left out of a printed
+// repair, keeping the no-form-can-carry claim to newline ids and saying a
+// token-shaped id is only withheld from this report.
+func UnnameableExplanation(ids []string) string {
+	newline, token := UnnameableCounts(ids)
+	var parts []string
+	if newline > 0 {
+		parts = append(parts, fmt.Sprintf("%d id(s) can be named by NO surface — the id holds a newline, which both --only (it splits on commas) and --only-file (one id per line) cannot carry. These memories stay resolved until the row is rewritten: delete and re-save the memory, or re-import it under an id with no newline", newline))
+	}
+	if token > 0 {
+		parts = append(parts, fmt.Sprintf("%d id(s) are token-shaped and withheld from this report by the token guard; if you already know the full id, supply it directly to --only or --only-file to run the repair", token))
+	}
+	return strings.Join(parts, "; ")
+}
+
 // RenderUncarriedIDs renders the uncarried id buckets as indented lines.
 func RenderUncarriedIDs(viaFile, unnameable []string) (viaFileText, unnameableText string) {
 	return uncarriedIDLines(viaFile), uncarriedIDLines(unnameable)
@@ -79,7 +119,7 @@ func uncarriedIDLines(ids []string) string {
 	}
 	var b strings.Builder
 	for _, id := range ids {
-		fmt.Fprintf(&b, "    %s\n", assemble.Token(id))
+		fmt.Fprintf(&b, "    %s\n", memory.GuardedToken("id", id))
 	}
 	return b.String()
 }

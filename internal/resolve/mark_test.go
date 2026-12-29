@@ -3,6 +3,7 @@ package resolve
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"os"
 	"strings"
@@ -277,6 +278,29 @@ func TestMarkRefusesWithoutAUsableRequest(t *testing.T) {
 // project from burying a memory it does not own is this one. A `_global` row is
 // the case worth naming: it is reachable by ref from any project, and it is a row
 // every project shares.
+func TestMarkRefusesATokenShapedGlobalMemoryWithoutLeakingItsPrefix(t *testing.T) {
+	store, db := markSeed(t)
+	ctx := context.Background()
+	_ = markGlobal(t, store, "a promoted row to ensure _global exists")
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	pinMarkID(t, db, "_global", tokenID, "a _global row with a token-shaped id")
+	_, err := Mark(ctx, store, MarkRequest{ProjectID: "p", Refs: []string{tokenID}, Apply: true}, markLogger())
+	if err == nil {
+		t.Fatal("Mark accepted a token-shaped ref naming a _global memory")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenID) || strings.Contains(msg, tokenID[:8]) {
+		t.Fatalf("cross-project refusal leaked token-shaped id or prefix: %s", msg)
+	}
+	placeholder, withheld := memory.TokenGuardPlaceholder("id", tokenID)
+	if !withheld {
+		t.Fatal("test token not recognized by guard")
+	}
+	if !strings.Contains(msg, placeholder) {
+		t.Fatalf("cross-project refusal missing token guard placeholder: %s", msg)
+	}
+}
+
 func TestMarkRefusesAMemoryInAnotherProject(t *testing.T) {
 	store, db := markSeed(t)
 	ctx := context.Background()
@@ -300,5 +324,150 @@ func TestMarkRefusesAMemoryInAnotherProject(t *testing.T) {
 				t.Error("the project marked the memory it was asked about, alongside a refusal: the request was not settled first")
 			}
 		})
+	}
+}
+
+type missingRowMarkStore struct {
+	mems []memory.Memory
+}
+
+func (missingRowMarkStore) MemoryIDsByIDPrefix(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (s missingRowMarkStore) GetByIDs(context.Context, []string) ([]memory.Memory, error) {
+	return s.mems, nil
+}
+
+func (missingRowMarkStore) MarkResolved(context.Context, string, []string, memory.Provenance) ([]string, error) {
+	return nil, nil
+}
+
+func TestMarkMissingRowRefusalWithholdsTokenShapedIdAndProject(t *testing.T) {
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	rows := []MarkedMemory{{ID: tokenID, Ref: tokenID}}
+	err := attachMarkState(context.Background(), missingRowMarkStore{}, tokenID, rows)
+	if err == nil {
+		t.Fatal("attachMarkState accepted a row that was not returned by GetByIDs")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenID) || strings.Contains(msg, tokenID[:8]) {
+		t.Fatalf("missing-row refusal leaked a token-shaped id or prefix: %s", msg)
+	}
+	if !strings.Contains(msg, memory.RefusalArg("id", tokenID)) {
+		t.Fatalf("missing-row refusal does not guard the id ref: %s", msg)
+	}
+	if !strings.Contains(msg, memory.RefusalArg("project_id", tokenID)) {
+		t.Fatalf("missing-row refusal does not guard the project name: %s", msg)
+	}
+}
+
+func TestMarkCrossProjectRefusalWithholdsTokenShapedProjectOperands(t *testing.T) {
+	storedProject := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	namedProject := "ghp_Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
+	ordinaryID := "ordinary-memory-id-1234567890"
+	store := missingRowMarkStore{mems: []memory.Memory{{ID: ordinaryID, ProjectID: storedProject}}}
+	rows := []MarkedMemory{{ID: ordinaryID, Ref: "ordinary-ref"}}
+	err := attachMarkState(context.Background(), store, namedProject, rows)
+	if err == nil {
+		t.Fatal("attachMarkState accepted a memory in another project")
+	}
+	msg := err.Error()
+	for _, tok := range []string{storedProject, namedProject} {
+		if strings.Contains(msg, tok) || strings.Contains(msg, tok[:8]) {
+			t.Fatalf("cross-project refusal leaked a token-shaped project operand: %s", msg)
+		}
+	}
+	want := memory.RefusalArg("project_id", storedProject)
+	if strings.Count(msg, want) != 2 {
+		t.Fatalf("cross-project refusal guarded %d of 2 project operands: %s", strings.Count(msg, want), msg)
+	}
+}
+
+type failingWriteMarkStore struct {
+	id  string
+	mem memory.Memory
+}
+
+func (s failingWriteMarkStore) MemoryIDsByIDPrefix(context.Context, string, string) ([]string, error) {
+	return []string{s.id}, nil
+}
+
+func (s failingWriteMarkStore) GetByIDs(context.Context, []string) ([]memory.Memory, error) {
+	return []memory.Memory{s.mem}, nil
+}
+
+func (s failingWriteMarkStore) MarkResolved(context.Context, string, []string, memory.Provenance) ([]string, error) {
+	return nil, errors.New("write failed")
+}
+
+func TestMarkWriteFailureWithholdsTokenShapedProjectID(t *testing.T) {
+	tokenProject := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	id := "ordinary-memory-id-1234567890"
+	store := failingWriteMarkStore{id: id, mem: memory.Memory{ID: id, ProjectID: tokenProject, Category: "fact"}}
+	_, err := Mark(context.Background(), store, MarkRequest{ProjectID: tokenProject, Refs: []string{id}, Apply: true}, markLogger())
+	if err == nil {
+		t.Fatal("Mark reported success when the write failed")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenProject) || strings.Contains(msg, tokenProject[:8]) {
+		t.Fatalf("write failure leaked a token-shaped project id: %s", msg)
+	}
+	if !strings.Contains(msg, memory.GuardedText("project_id", tokenProject)) {
+		t.Fatalf("write failure missing guarded project id: %s", msg)
+	}
+}
+
+type successfulMarkStore struct {
+	id  string
+	mem memory.Memory
+}
+
+func (s successfulMarkStore) MemoryIDsByIDPrefix(context.Context, string, string) ([]string, error) {
+	return []string{s.id}, nil
+}
+
+func (s successfulMarkStore) GetByIDs(context.Context, []string) ([]memory.Memory, error) {
+	return []memory.Memory{s.mem}, nil
+}
+
+func (s successfulMarkStore) MarkResolved(context.Context, string, []string, memory.Provenance) ([]string, error) {
+	return []string{s.id}, nil
+}
+
+func TestMarkProjectOperandRefusalsAreQuotedAndBounded(t *testing.T) {
+	id := "ordinary-memory-id-1234567890"
+	longProject := strings.Repeat("project-", 60)
+
+	_, err := Mark(context.Background(), failingWriteMarkStore{id: id, mem: memory.Memory{ID: id, ProjectID: longProject, Category: "fact"}},
+		MarkRequest{ProjectID: longProject, Refs: []string{id}, Apply: true}, markLogger())
+	if err == nil {
+		t.Fatal("Mark reported success when the write failed")
+	}
+	if strings.Contains(err.Error(), longProject) {
+		t.Fatalf("write failure echoed an unbounded project id: %s", err)
+	}
+	if !strings.Contains(err.Error(), memory.RefusalArg("project_id", longProject)) {
+		t.Fatalf("write failure did not bound the project id through RefusalArg: %s", err)
+	}
+
+	_, err = Mark(context.Background(), failingWriteMarkStore{id: id, mem: memory.Memory{ID: id, ProjectID: "p", Category: "fact"}},
+		MarkRequest{ProjectID: "p", Refs: []string{id}, Apply: true}, markLogger())
+	if err == nil || !strings.Contains(err.Error(), `mark resolved in "p"`) {
+		t.Fatalf("write failure did not quote the ordinary project id: %v", err)
+	}
+
+	var buf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	if _, err := Mark(context.Background(), successfulMarkStore{id: id, mem: memory.Memory{ID: id, ProjectID: longProject, Category: "fact"}},
+		MarkRequest{ProjectID: longProject, Refs: []string{id}, Apply: true}, logger); err != nil {
+		t.Fatalf("Mark: %v", err)
+	}
+	logged := buf.String()
+	if strings.Contains(logged, longProject) {
+		t.Fatalf("mark log echoed an unbounded project id: %s", logged)
+	}
+	if !strings.Contains(logged, "longer than the 256") {
+		t.Fatalf("mark log did not bound the project id through RefusalArg: %s", logged)
 	}
 }
