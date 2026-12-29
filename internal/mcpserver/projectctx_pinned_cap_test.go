@@ -423,3 +423,140 @@ func TestProjectContextPinnedSectionLineMatchesPostCapCount(t *testing.T) {
 		t.Fatalf("cap pinned notice does not match post-cap count %d:\n%s", missing, out)
 	}
 }
+
+func TestProjectContextResourceKeepsGuaranteedGlobalPinsOverOutOfCapProjectPins(t *testing.T) {
+	db, err := memory.OpenDB(":memory:")
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('_global', '_global', 'global')`); err != nil {
+		t.Fatalf("insert _global: %v", err)
+	}
+	st := memory.NewStore(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := st.EnsureProject(context.Background(), "vproj", t.TempDir(), "vproj"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	now := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+
+	for i := 0; i < 20; i++ {
+		id := fmt.Sprintf("proj-pin-%02d", i)
+		importance := float32(0.9)
+		if i >= 15 {
+			importance = 0.5
+		}
+		_, err := st.CreateWithIDFromCorpus(context.Background(), "vproj", id, memory.Memory{
+			Category:   "fact",
+			Content:    fmt.Sprintf("project pin %02d %s", i, strings.Repeat("p", 780)),
+			Importance: importance,
+			Source:     "mcp",
+		})
+		if err != nil {
+			t.Fatalf("create project pin %d: %v", i, err)
+		}
+		if _, err := db.Exec(`UPDATE memories SET pinned = 1 WHERE id = ?`, id); err != nil {
+			t.Fatalf("pin project %d: %v", i, err)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("glob-pin-%02d", i)
+		_, err := st.CreateWithIDFromCorpus(context.Background(), memory.GlobalProjectID, id, memory.Memory{
+			Category:   "fact",
+			Content:    fmt.Sprintf("global pin %02d %s", i, strings.Repeat("g", 220)),
+			Importance: 1.0,
+			Source:     "mcp",
+		})
+		if err != nil {
+			t.Fatalf("create global pin %d: %v", i, err)
+		}
+		if _, err := db.Exec(`UPDATE memories SET pinned = 1 WHERE id = ?`, id); err != nil {
+			t.Fatalf("pin global %d: %v", i, err)
+		}
+	}
+
+	out, err := ProjectResourceAt(context.Background(), st, "vproj", now)
+	if err != nil {
+		t.Fatalf("ProjectResourceAt: %v", err)
+	}
+	if len(out) > searchResponseMaxBytes {
+		t.Fatalf("output exceeds cap: %d > %d", len(out), searchResponseMaxBytes)
+	}
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("glob-pin-%02d", i)
+		if !strings.Contains(out, id) {
+			t.Fatalf("expected guaranteed global pin %s in resource output:\n%s", id, out)
+		}
+	}
+	for i := 0; i < 15; i++ {
+		id := fmt.Sprintf("proj-pin-%02d", i)
+		if !strings.Contains(out, id) {
+			t.Fatalf("expected guaranteed project pin %s in resource output:\n%s", id, out)
+		}
+	}
+}
+
+func TestProjectContextResourceKeepsGuaranteedGlobalPinsWhenPinsExceedByteBudget(t *testing.T) {
+	db, err := memory.OpenDB(":memory:")
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`INSERT INTO projects (id, path, name) VALUES ('_global', '_global', 'global')`); err != nil {
+		t.Fatalf("insert _global: %v", err)
+	}
+	st := memory.NewStore(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := st.EnsureProject(context.Background(), "vproj", t.TempDir(), "vproj"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	for i := 0; i < memory.PinnedProjectCap; i++ {
+		id := fmt.Sprintf("proj-pin-%02d", i)
+		if _, err := st.CreateWithIDFromCorpus(context.Background(), "vproj", id, memory.Memory{
+			Category:   "fact",
+			Content:    fmt.Sprintf("project pin %02d %s", i, strings.Repeat("p", 780)),
+			Importance: 0.9,
+			Source:     "mcp",
+		}); err != nil {
+			t.Fatalf("create project pin %d: %v", i, err)
+		}
+		if _, err := db.Exec(`UPDATE memories SET pinned = 1 WHERE id = ?`, id); err != nil {
+			t.Fatalf("pin project %d: %v", i, err)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("glob-pin-%02d", i)
+		if _, err := st.CreateWithIDFromCorpus(context.Background(), memory.GlobalProjectID, id, memory.Memory{
+			Category:   "fact",
+			Content:    fmt.Sprintf("global pin %02d %s", i, strings.Repeat("g", 220)),
+			Importance: 1.0,
+			Source:     "mcp",
+		}); err != nil {
+			t.Fatalf("create global pin %d: %v", i, err)
+		}
+		if _, err := db.Exec(`UPDATE memories SET pinned = 1 WHERE id = ?`, id); err != nil {
+			t.Fatalf("pin global %d: %v", i, err)
+		}
+	}
+
+	srv := New(st, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+	ctx := context.Background()
+	res, err := srv.projectContextResourceMemories(ctx, "vproj", projectContextMemoriesCap, 11000)
+	if err != nil {
+		t.Fatalf("projectContextResourceMemories: %v", err)
+	}
+	if res.Trace == nil {
+		t.Fatal("expected trace")
+	}
+	shown := map[string]bool{}
+	for _, it := range res.Items {
+		shown[it.ID] = true
+	}
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("glob-pin-%02d", i)
+		if !shown[id] {
+			t.Fatalf("expected guaranteed global pin %s to survive the byte fit; items=%+v pinnedCut=%v", id, res.Items, res.Trace.PinnedCut)
+		}
+	}
+	if len(res.Items) >= memory.PinnedProjectCap+3 {
+		t.Fatalf("fixture did not force a byte cut: %d items", len(res.Items))
+	}
+}

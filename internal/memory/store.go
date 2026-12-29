@@ -2753,7 +2753,7 @@ func decayRankingSQL(hasTier bool) string {
 	importance
 	* CASE
 		WHEN pinned = 1 THEN 1.0
-		WHEN category IN ('preference', 'convention') THEN 1.0
+		WHEN category IN (` + standingCategoriesSQL + `) THEN 1.0
 		WHEN category = 'fact' AND content NOT GLOB '*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*' THEN 1.0
 		WHEN category IN ('pattern', 'architecture')
 			OR (category = 'fact' AND content GLOB '*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*') THEN
@@ -2998,11 +2998,38 @@ func (s *Store) StaleReportCandidates(ctx context.Context, projectID string) ([]
 	return scanMemories(rows)
 }
 
+// standingCategories are the categories holding standing rules that the
+// retirement passes leave alone. StandingCategory and every SQL predicate over
+// the standing-category set read this one list.
+var standingCategories = []string{"convention", "preference"}
+
+// standingCategoriesSQL renders standingCategories as a SQL list for IN/NOT IN.
+var standingCategoriesSQL = func() string {
+	quoted := make([]string, len(standingCategories))
+	for i, c := range standingCategories {
+		quoted[i] = "'" + c + "'"
+	}
+	return strings.Join(quoted, ", ")
+}()
+
 // StandingCategory reports whether category holds standing rules, which the
 // retirement passes leave alone. It is the Go form of the category exclusion in
 // ResolveCandidates.
 func StandingCategory(category string) bool {
-	return category == "preference" || category == "convention"
+	for _, c := range standingCategories {
+		if category == c {
+			return true
+		}
+	}
+	return false
+}
+
+// StandingNotSessionRetained reports whether a consolidatable row is one
+// neither `ghost resolve` nor `ghost prune` removes: a standing-category row
+// that is not session-retained. It is the Go form of the predicate
+// ConsolidatableStandingCount applies in SQL.
+func StandingNotSessionRetained(category, retention string) bool {
+	return StandingCategory(category) && retention != RetentionSession
 }
 
 // ResolveCandidates returns the project's unresolved, unpinned memories outside
@@ -3018,7 +3045,7 @@ func (s *Store) ResolveCandidates(ctx context.Context, projectID string) ([]Memo
 		WHERE project_id = ?
 		  AND resolved_at IS NULL
 		  AND pinned = 0
-		  AND category NOT IN ('convention', 'preference')
+		  AND category NOT IN (`+standingCategoriesSQL+`)
 		  AND `+retentionExemptSQL+`
 		ORDER BY created_at DESC
 	`, projectID)
@@ -3043,7 +3070,7 @@ func (s *Store) ResolvedCandidates(ctx context.Context, projectID string) ([]Mem
 		WHERE project_id = ?
 		  AND resolved_at IS NOT NULL
 		  AND pinned = 0
-		  AND category NOT IN ('convention', 'preference')
+		  AND category NOT IN (`+standingCategoriesSQL+`)
 		  AND `+retentionExemptSQL+`
 		ORDER BY created_at DESC
 	`, projectID)
@@ -3092,7 +3119,7 @@ func (s *Store) ClearResolved(ctx context.Context, projectID string, ids []strin
 			  AND project_id = ?
 			  AND resolved_at IS NOT NULL
 			  AND pinned = 0
-			  AND category NOT IN ('convention', 'preference')
+			  AND category NOT IN (`+standingCategoriesSQL+`)
 			  AND `+retentionExemptSQL, args...)
 		if err != nil {
 			return nil, fmt.Errorf("select rows to unresolve: %w", err)
@@ -3105,7 +3132,7 @@ func (s *Store) ClearResolved(ctx context.Context, projectID string, ids []strin
 		        AND project_id = ?
 		        AND resolved_at IS NOT NULL
 		        AND pinned = 0
-		        AND category NOT IN ('convention', 'preference')
+		        AND category NOT IN (` + standingCategoriesSQL + `)
 		        AND ` + retentionExemptSQL
 		result, err := tx.ExecContext(ctx, q, args...)
 		if err != nil {
@@ -3131,13 +3158,13 @@ func (s *Store) ClearResolved(ctx context.Context, projectID string, ids []strin
 
 const setResolvedBatchSize = 500
 
-const (
+var (
 	setResolvedGuardSQL = `
 		  AND project_id != ''
 		  AND (? = '' OR project_id = ?)
 		  AND resolved_at IS NULL
 		  AND pinned = 0
-		  AND category NOT IN ('convention', 'preference')
+		  AND category NOT IN (` + standingCategoriesSQL + `)
 		  AND ` + retentionExemptSQL
 	setResolvedSelectSQL = `
 		SELECT id FROM memories
@@ -5927,7 +5954,7 @@ func (s *Store) consolidatableCounts(ctx context.Context, includeStanding bool) 
 		  AND resolved_at IS NULL`
 	if !includeStanding {
 		q += `
-		  AND category NOT IN ('convention', 'preference')`
+		  AND category NOT IN (` + standingCategoriesSQL + `)`
 	}
 	q += `
 		GROUP BY project_id
@@ -5973,6 +6000,30 @@ func (s *Store) CountConsolidatableMemories(ctx context.Context, projectID strin
 		`SELECT COUNT(*) FROM memories WHERE project_id = ? AND `+replaceableRowSQL,
 		projectID).Scan(&count)
 	return count, err
+}
+
+// ConsolidatableStandingCount reports how many of the project's consolidatable
+// memories are standing-category rows (convention or preference) that are not
+// session-retained. Resolve never retires a standing-category row and prune
+// removes only expired session rows, so neither shrink command can remove any
+// of these rows; when the count exceeds MaxConsolidationInput, the shrink
+// commands cannot bring the project under the reflect bound.
+func (s *Store) ConsolidatableStandingCount(ctx context.Context, projectID string) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var standing int
+	err := s.queryDB().QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM memories
+		WHERE project_id = ? AND `+replaceableRowSQL+`
+		  AND category IN (`+standingCategoriesSQL+`)
+		  AND COALESCE(retention, 'project') <> '`+RetentionSession+`'`,
+		projectID).Scan(&standing)
+	if err != nil {
+		return 0, err
+	}
+	return standing, nil
 }
 
 // IncrementInteraction increments the interaction count and returns the new value.

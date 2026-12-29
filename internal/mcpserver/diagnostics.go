@@ -12,6 +12,7 @@ type diagnosticReader interface {
 	ListProjects(ctx context.Context) ([]memory.Project, error)
 	CountMemories(ctx context.Context, projectID string) (int, error)
 	CountConsolidatableMemories(ctx context.Context, projectID string) (int, error)
+	ConsolidatableStandingCount(ctx context.Context, projectID string) (int, error)
 	EmbeddingStats(ctx context.Context) (embedded, stale, total int, err error)
 	LinkStats(ctx context.Context) (links, scans int, err error)
 	PinnedRowsWithContradictions(ctx context.Context, limit int) ([]memory.PinnedContradictedRow, int, error)
@@ -62,5 +63,9 @@ type diagnosticStore struct {
 }
 
 func (d diagnosticStore) CountConsolidatableMemories(ctx context.Context, projectID string) (int, error) {
+	return 0, fmt.Errorf("consolidatable count could not be read: store is not a *memory.Store")
+}
+
+func (d diagnosticStore) ConsolidatableStandingCount(ctx context.Context, projectID string) (int, error) {
 	return 0, fmt.Errorf("consolidatable count could not be read: store is not a *memory.Store")
 }

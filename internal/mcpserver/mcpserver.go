@@ -1735,9 +1735,19 @@ func (s *Server) registerTools() {
 			inScope := set.Live()
 			live, decisions := partitionInvalidAt(inScope, *asOf)
 			withheldAtT := len(inScope) - len(live)
+			totalPinned := make(map[string]int)
+			for _, r := range live {
+				if r.Pinned {
+					totalPinned[r.ProjectID]++
+				}
+			}
 			var pinnedCut map[string]int
 			var limitDecisions []assemble.Decision
 			live, limitDecisions, pinnedCut = asOfLimitCutDecisions(live, args.Limit)
+			limitPinnedCut := make(map[string]int, len(pinnedCut))
+			for project, n := range pinnedCut {
+				limitPinnedCut[project] = n
+			}
 			decisions = append(decisions, limitDecisions...)
 			buildParts := func(rows []memory.AsOfRow) []responsePart {
 				out := []responsePart{{text: memory.AsOfSourceNote(*asOf)}}
@@ -1746,8 +1756,13 @@ func (s *Server) registerTools() {
 					out = append(out, responsePart{text: "\n\n" + dataDelimiterNote})
 					own, globals := splitAsOfRowsByProject(rows)
 					supersededBy := asOfSupersededBy(rows)
-					out = append(out, responseSection(responsePartsLen(out), memorySectionHeading, asOfMemoryLinesFromRows(own, asOf, supersededBy), asOfPins(own), "")...)
-					out = append(out, responseSection(responsePartsLen(out), globalSectionHeading, asOfMemoryLinesFromRows(globals, asOf, supersededBy), asOfPins(globals), "")...)
+					ownLine, foldedOwn, globalLine := asOfPinnedCutLines(args.ProjectID, limitPinnedCut, totalPinned, own, globals, args.Limit)
+					if len(globals) == 0 && globalLine != "" {
+						ownLine += globalLine
+						globalLine = ""
+					}
+					out = append(out, responseSection(responsePartsLen(out), memorySectionHeading, asOfMemoryLinesFromRows(own, asOf, supersededBy), asOfPins(own), ownLine)...)
+					out = append(out, responseSection(responsePartsLen(out), globalSectionHeading, asOfMemoryLinesFromRows(globals, asOf, supersededBy), asOfPins(globals), foldedOwn+globalLine)...)
 					ordered = append(append(ordered, own...), globals...)
 				}
 				if note := set.UnknownNote(); note != "" {
@@ -2901,7 +2916,7 @@ func (s *Server) registerTools() {
 			id    string
 			count int
 		}
-		var overBound []overBoundProject
+		var overBound, standingOverBound []overBoundProject
 		for _, p := range projects {
 			n, err := read.reader.CountConsolidatableMemories(ctx, p.ID)
 			if err != nil {
@@ -2909,13 +2924,30 @@ func (s *Server) registerTools() {
 				continue
 			}
 			if n > reflection.MaxConsolidationInput {
-				overBound = append(overBound, overBoundProject{name: p.Name, id: p.ID, count: n})
+				standingCount, sErr := read.reader.ConsolidatableStandingCount(ctx, p.ID)
+				if sErr != nil {
+					fmt.Fprintf(&sb, "**Reflect:** project %s (%s) consolidatable count could not be read\n", healthProjectLabel(p.Name), healthProjectID(p.ID))
+					continue
+				}
+				o := overBoundProject{name: p.Name, id: p.ID, count: n}
+				if standingCount > reflection.MaxConsolidationInput {
+					standingOverBound = append(standingOverBound, o)
+				} else {
+					overBound = append(overBound, o)
+				}
 			}
 		}
 		if len(overBound) > 0 {
 			fmt.Fprintf(&sb, "**Reflect:** %d project(s) above the %d consolidatable-memory limit for a single consolidation and not consolidated automatically — to consolidate, bring to at most %d: `ghost resolve <project> --apply` or `ghost prune --project <project> --apply` (pinned, manual and persistent memories do not count). Then run `ghost reflect <project> --apply`.\n",
 				len(overBound), reflection.MaxConsolidationInput, reflection.MaxConsolidationInput)
 			for _, o := range overBound {
+				fmt.Fprintf(&sb, "  - %s (%s): %d consolidatable memories\n", healthProjectLabel(o.name), healthProjectID(o.id), o.count)
+			}
+		}
+		if len(standingOverBound) > 0 {
+			fmt.Fprintf(&sb, "**Reflect:** %d project(s) above the %d consolidatable-memory limit for a single consolidation and not consolidated automatically — each contains more than %d standing-category rows (`convention`/`preference`) that the retirement and pruning passes leave alone; delete or pin memories manually to bring each to at most %d. Then run `ghost reflect <project> --apply`.\n",
+				len(standingOverBound), reflection.MaxConsolidationInput, reflection.MaxConsolidationInput, reflection.MaxConsolidationInput)
+			for _, o := range standingOverBound {
 				fmt.Fprintf(&sb, "  - %s (%s): %d consolidatable memories\n", healthProjectLabel(o.name), healthProjectID(o.id), o.count)
 			}
 		}

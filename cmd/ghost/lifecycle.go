@@ -1364,22 +1364,44 @@ const maxConsolidationInput = reflection.MaxConsolidationInput
 //
 // What to do names only actions that shrink the consolidatable set: a
 // resolved memory and an expired session memory removed by a prune are no
-// longer in it. The project operand renders through lifecycleProjectLabel so a
+// longer in it. When more than maxConsolidationInput consolidatable rows are
+// standing-category rows (convention or preference) that are not
+// session-retained, neither shrink command can remove enough of them to reach
+// the bound, so the sentence names the standing categories and manual
+// reduction instead of recommending work that cannot change the bound.
+// The project operand renders through lifecycleProjectLabel so a
 // token-shaped value is withheld rather than printed. A pure function, because
 // runReflect exits the process.
-func consolidationBound(projectName string, n int, skipUnchanged, apply bool) (line string, refuse bool) {
+func consolidationBound(projectName string, n int, skipUnchanged, apply bool, standingOverBound ...bool) (line string, refuse bool) {
 	if n <= maxConsolidationInput {
 		return "", false
 	}
 	projectLabel := lifecycleProjectLabel(projectName)
 	fix := fmt.Sprintf("consolidate it, bring it to at most %d: `ghost resolve <project> --apply` marks resolved-evidence memories and `ghost prune --project <project> --apply` removes expired session ones (pinned, manual and persistent memories do not count)",
 		maxConsolidationInput)
+	if len(standingOverBound) > 0 && standingOverBound[0] {
+		fix = fmt.Sprintf("reduce it to at most %d — more than %d of its consolidatable memories are standing-category rows (`convention`/`preference`) that the retirement and pruning passes leave alone, so delete or pin memories manually — then run `ghost reflect <project> --apply`",
+			maxConsolidationInput, maxConsolidationInput)
+	}
 	if skipUnchanged && apply {
 		return fmt.Sprintf("reflect: skipping — project %s has %d consolidatable memories, above the %d limit for a single consolidation; nothing written, and not a failure. To %s\n",
 			projectLabel, n, maxConsolidationInput, fix), false
 	}
 	return fmt.Sprintf("error: project %s has %d consolidatable memories, above the %d limit for a single consolidation — nothing written; to %s\n",
 		projectLabel, n, maxConsolidationInput, fix), true
+}
+
+// standingOverBoundConsolidatable counts loaded rows that neither shrink
+// command can remove, using memory.StandingNotSessionRetained so the Go and
+// SQL forms of the predicate have one definition.
+func standingOverBoundConsolidatable(mems []memory.Memory) int {
+	n := 0
+	for _, m := range mems {
+		if memory.StandingNotSessionRetained(m.Category, m.Retention) {
+			n++
+		}
+	}
+	return n
 }
 
 // reflectArgs is one parsed `ghost reflect` invocation.
@@ -1723,7 +1745,16 @@ func runReflect() {
 	// (#2372). Materialising every row's full content only to discard it is the
 	// cost the bound exists to make cheap; rows are loaded only for a project
 	// within the bound.
-	if line, refuse := consolidationBound(projectName, consolidatableCount, skipUnchanged, apply); line != "" {
+	boundStandingOver := false
+	if consolidatableCount > maxConsolidationInput {
+		standingCount, sErr := store.ConsolidatableStandingCount(ctx, projectID)
+		if sErr != nil {
+			fmt.Fprintf(os.Stderr, "error: inspect consolidatable memories: %v\n", sErr)
+			os.Exit(1)
+		}
+		boundStandingOver = standingCount > maxConsolidationInput
+	}
+	if line, refuse := consolidationBound(projectName, consolidatableCount, skipUnchanged, apply, boundStandingOver); line != "" {
 		if refuse {
 			fmt.Fprint(os.Stderr, line)
 			os.Exit(1)
@@ -1899,7 +1930,7 @@ func runReflect() {
 	// load are separate reads, so a save between them can take a project over
 	// the bound. It also covers a disagreement between the SQL predicate and the
 	// in-memory filter.
-	if line, refuse := consolidationBound(projectName, len(live), skipUnchanged, apply); line != "" {
+	if line, refuse := consolidationBound(projectName, len(live), skipUnchanged, apply, standingOverBoundConsolidatable(live) > maxConsolidationInput); line != "" {
 		if refuse {
 			fmt.Fprint(os.Stderr, line)
 			os.Exit(1)

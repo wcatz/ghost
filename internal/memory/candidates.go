@@ -207,7 +207,8 @@ type Candidate struct {
 	SupersederReserved bool
 	// NearDuplicateDemoted marks a passive row the retriever's reorder-only
 	// near-duplicate demotion pushed behind unpaired rows, so stage 7 does not
-	// admit it through its category's share ahead of them.
+	// admit it through its category's share ahead of them and passive
+	// replacement arrangement does not pull it ahead of them.
 	NearDuplicateDemoted bool
 	Base, Decay, Score   float64
 	AgeDays              float64
