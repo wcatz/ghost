@@ -5962,10 +5962,12 @@ func (s *Store) ConsolidatableCounts(ctx context.Context) (map[string]int, error
 }
 
 // ResolvableConsolidatableCounts is ConsolidatableCounts narrowed to the rows
-// resolve may propose: ResolveCandidates excludes standing categories
+// resolve may confirm: ResolveCandidates excludes standing categories
 // (convention and preference), and resolve's keyword prefilter drops rows
-// without a resolution keyword, so on a resolve-only lifecycle the others never
-// leave the consolidatable set.
+// without a resolution keyword — except the older endpoint of a live
+// supersedes/llm link with scope-compatible endpoints, which Run confirms
+// before Prefilter. On a resolve-only lifecycle the other rows never leave the
+// consolidatable set.
 func (s *Store) ResolvableConsolidatableCounts(ctx context.Context) (map[string]int, error) {
 	return s.consolidatableCounts(ctx, false)
 }
@@ -5976,23 +5978,33 @@ func (s *Store) consolidatableCounts(ctx context.Context, includeStanding bool) 
 
 	var args []any
 	q := `
-		SELECT project_id, COUNT(*)
-		FROM memories
-		WHERE project_id != '_global'
-		  AND pinned = 0
-		  AND source NOT IN ('manual', 'builtin')
-		  AND retention != 'persistent'
-		  AND resolved_at IS NULL`
+		SELECT m.project_id, COUNT(*)
+		FROM memories m
+		WHERE m.project_id != '_global'
+		  AND m.pinned = 0
+		  AND m.source NOT IN ('manual', 'builtin')
+		  AND m.retention != 'persistent'
+		  AND m.resolved_at IS NULL`
 	if !includeStanding {
 		q += `
-		  AND category NOT IN (` + standingCategoriesSQL + `)
-		  AND ` + resolveKeywordSQL
+		  AND m.category NOT IN (` + standingCategoriesSQL + `)
+		  AND (` + resolveKeywordSQL + ` OR EXISTS (
+			SELECT 1
+			FROM memory_links l
+			JOIN memories src ON src.id = l.source_id
+			WHERE l.target_id = m.id
+			  AND l.relation = 'supersedes'
+			  AND l.source = 'llm'
+			  AND l.invalidated_at IS NULL
+			  AND src.project_id IN (m.project_id, '_global')
+			  AND NOT ` + scopesConflictSQL("m.scope", "src.scope") + `
+		  ))`
 		for _, kw := range resolveKeywords {
 			args = append(args, kw)
 		}
 	}
 	q += `
-		GROUP BY project_id
+		GROUP BY m.project_id
 	`
 	rows, err := s.queryDB().QueryContext(ctx, q, args...)
 	if err != nil {
