@@ -69,8 +69,10 @@ func TestCandidatesAsOfSkipsVariationSelectorsAndEnclosingMarks(t *testing.T) {
 	warningRow := "alpha \u26a0\ufe0fwarning one"
 	useRow := "bravo use \u26a0\ufe0f caution"
 	keycapRow := "charlie step 7\ufe0f\u20e3 done"
+	joinedVariationRow := "delta wal\ufe0frus echo"
+	joinedEnclosingRow := "epsilon ab\u20ddcd zeta"
 
-	for _, content := range []string{warningRow, useRow, keycapRow} {
+	for _, content := range []string{warningRow, useRow, keycapRow, joinedVariationRow, joinedEnclosingRow} {
 		if _, _, _, err := s.UpsertWithProvenance(ctx, projectID, "fact", content, "mcp", 0.5, nil, Provenance{}); err != nil {
 			t.Fatalf("save %q: %v", content, err)
 		}
@@ -107,5 +109,17 @@ func TestCandidatesAsOfSkipsVariationSelectorsAndEnclosingMarks(t *testing.T) {
 	}
 	if got := run("7"); len(got) != 1 || got[0] != keycapRow {
 		t.Fatalf("query %q matched %v, want only [%q]", "7", got, keycapRow)
+	}
+	if got := run("walrus"); len(got) != 1 || got[0] != joinedVariationRow {
+		t.Fatalf("query %q matched %v, want only [%q]", "walrus", got, joinedVariationRow)
+	}
+	if got := run("wal"); len(got) != 0 {
+		t.Fatalf("query %q matched %v, want no rows: a variation selector inside a word does not split it", "wal", got)
+	}
+	if got := run("abcd"); len(got) != 1 || got[0] != joinedEnclosingRow {
+		t.Fatalf("query %q matched %v, want only [%q]", "abcd", got, joinedEnclosingRow)
+	}
+	if got := run("ab"); len(got) != 0 {
+		t.Fatalf("query %q matched %v, want no rows: an enclosing mark inside a word does not split it", "ab", got)
 	}
 }
