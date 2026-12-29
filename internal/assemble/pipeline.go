@@ -802,6 +802,11 @@ func runCutoff(p *pipeline) {
 		return
 	}
 	topBase := p.rows[0].Base
+	for i := 1; i < len(p.rows); i++ {
+		if p.rows[i].Base > topBase {
+			topBase = p.rows[i].Base
+		}
+	}
 	floor := share * topBase
 	keptRows := make([]memory.Candidate, 0, in)
 	keptItems := make([]Item, 0, in)
@@ -936,6 +941,77 @@ func runBudget(p *pipeline) {
 		}
 	}
 	p.boundTotal(in, rows, items, dropped)
+	p.demoteHistoricalSuperseders()
+}
+
+// demoteHistoricalSuperseders places a live superseder directly ahead of its
+// target in the item-bounded answer. Historical candidates carry every live
+// superseder, including one that ranked past the retrieval window and joined as
+// backfill tail; applying this after the bound lets the superseder take the
+// target's slot without pushing the target out of the answer, and never moves
+// the target behind unrelated lower-ranked rows.
+func (p *pipeline) demoteHistoricalSuperseders() {
+	if p.req.AsOf == nil || len(p.rows) < 2 {
+		return
+	}
+	type rowItem struct {
+		row  memory.Candidate
+		item Item
+	}
+	combined := make([]rowItem, len(p.rows))
+	for i := range p.rows {
+		combined[i] = rowItem{row: p.rows[i], item: p.items[i]}
+	}
+	order := make([]string, len(combined))
+	for i := range combined {
+		order[i] = combined[i].row.ID
+	}
+	changed := false
+	for _, targetID := range order {
+		targetAt := -1
+		for i := range combined {
+			if combined[i].row.ID == targetID {
+				targetAt = i
+				break
+			}
+		}
+		if targetAt < 0 || len(combined[targetAt].row.SupersededBy) == 0 {
+			continue
+		}
+		sources := make(map[string]bool, len(combined[targetAt].row.SupersededBy))
+		for _, source := range combined[targetAt].row.SupersededBy {
+			if source != targetID {
+				sources[source] = true
+			}
+		}
+		var moved []rowItem
+		for i := targetAt + 1; i < len(combined); i++ {
+			if sources[combined[i].row.ID] {
+				moved = append(moved, combined[i])
+			}
+		}
+		if len(moved) == 0 {
+			continue
+		}
+		next := make([]rowItem, 0, len(combined))
+		next = append(next, combined[:targetAt]...)
+		next = append(next, moved...)
+		next = append(next, combined[targetAt])
+		for i := targetAt + 1; i < len(combined); i++ {
+			if sources[combined[i].row.ID] {
+				continue
+			}
+			next = append(next, combined[i])
+		}
+		combined = next
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	for i := range combined {
+		p.rows[i], p.items[i] = combined[i].row, combined[i].item
+	}
 }
 
 // boundTotal cuts the rows past the total item bound and records the budget

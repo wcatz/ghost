@@ -1303,10 +1303,11 @@ anywhere in the read, and no inference: it is a selection.
   leaves the other edge live instead of clearing the marker. Every live source
   at T is carried newest first, with scope-conflicting sources dropped against
   the current row scopes. The historical demotion on `ghost_memory_search` runs
-  over the whole answer, the selected window and the backfill tail together, and
-  it and the marker on the listing surfaces use any live source co-present in the
-  answer, so a newest source outside the result window does not leave the target
-  above a live superseder on the page.
+  over the selected window in the store and again over the item-bounded answer in
+  the assembler, and it and the marker on the listing surfaces use any live source
+  co-present in the answer, so a newest source outside the result window does not
+  leave the target above a live superseder on the page or push the target out of
+  the item bound when the superseder is not rendered.
 - **The gap, reported.** A live in-scope memory with no recorded version at or
   before T is **unknown**, not guessed. `migrateV17` backfills nothing, so every
   memory written before the table existed reads this way until something writes
