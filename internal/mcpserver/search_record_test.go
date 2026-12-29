@@ -156,7 +156,7 @@ func TestMemorySearchRetrievalRecordKeepsFractionalAsOf(t *testing.T) {
 	real := testStore(t)
 	set := limitProbeRows(3)
 	for i := range set.Rows {
-		set.Rows[i].Memory.CreatedAt = "2026-01-01 00:00:00"
+		set.Rows[i].CreatedAt = "2026-01-01 00:00:00"
 	}
 	srv := New(retrievalRecordingSearchStore{Store: real, set: set}, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
 	session := connectedClient(t, srv)
