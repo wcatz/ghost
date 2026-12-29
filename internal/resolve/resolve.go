@@ -5,19 +5,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/wcatz/ghost/internal/memory"
 )
-
-var resolveKeywords = []string{
-	"no-go", "resolved", "shipped", "retracted", "superseded", "abandoned",
-	"fixed in", "removed", "merged", "kill experiment", "root cause",
-	"concluded", "closed", "reverted", "deprecated", "landed in",
-	"cost estimate", "postmortem", "changelog:", "investigation note",
-	"pr locator", "reference only", "history only", "no follow-up",
-	"completed",
-}
 
 // Verdict is the classifier's answer for one memory. UNKNOWN means the reply
 // did not contain an explicit, parseable KEEP or RESOLVED verdict; it is kept
@@ -143,12 +133,8 @@ type Result struct {
 func Prefilter(mems []memory.Memory) []memory.Memory {
 	var out []memory.Memory
 	for _, m := range mems {
-		lc := strings.ToLower(m.Content)
-		for _, kw := range resolveKeywords {
-			if strings.Contains(lc, kw) {
-				out = append(out, m)
-				break
-			}
+		if memory.HasResolutionKeyword(m.Content) {
+			out = append(out, m)
 		}
 	}
 	return out
