@@ -455,6 +455,70 @@ func TestReflectSummaryKeepClaimsTheRowItRestates(t *testing.T) {
 	}
 }
 
+// TestReflectSummaryDeletesTheRowOwnSourceReuseLeavesBehind: a merge whose text
+// equals two stored rows uses the source it names, not the oldest row holding
+// that text, so the accounting has to name the older row as deleted rather than
+// counting it as passed through.
+func TestReflectSummaryDeletesTheRowOwnSourceReuseLeavesBehind(t *testing.T) {
+	const shared = "the relay rolls back to the previous firmware over the serial console"
+	const other = "the relay rolls back to the previous firmware over the serial link"
+	project := "ownsource"
+	oldest := accountingID(41)
+	newer := accountingID(42)
+	source := accountingID(43)
+	store, ctx := newReflectStore(t, project)
+	seeded := []seedRow{
+		{id: oldest, createdAt: "2026-01-01 00:00:00", content: shared},
+		{id: newer, createdAt: "2026-01-02 00:00:00", content: shared},
+		{id: source, createdAt: "2026-01-03 00:00:00", content: other},
+	}
+	var fixtures []accountFixture
+	for _, f := range seeded {
+		if _, _, _, err := store.ImportMemory(ctx, memory.PortableMemory{
+			ID: f.id, ProjectID: project, Category: f.storedCategory(),
+			Content: f.content, Source: "mcp", CreatedAt: f.createdAt,
+		}, memory.ImportOptions{Apply: true, TrustProvenance: true}); err != nil {
+			t.Fatalf("ImportMemory(%s): %v", f.id, err)
+		}
+		fixtures = append(fixtures, accountFixture{id: f.id, content: f.content})
+	}
+	input := reflectInputFor(t, store, project)
+	result := reflection.ReflectionResult{
+		Memories: []reflection.ReflectMemory{{
+			Category: "fact", Content: shared, Importance: 0.6,
+			SourceIDs: []string{newer, source},
+		}},
+		Merges: []reflection.Merge{{IDs: []string{newer, source}, Text: shared}},
+	}
+	section := accountingSection(t, input, result, nil, false, false)
+	t.Logf("section:\n%s", section)
+
+	projectMems, globalMems := splitByScope(result.Memories)
+	if _, err := applyReflection(ctx, store, project, projectMems, globalMems, "", false, reflection.ReplacedIDs(&result), nil); err != nil {
+		t.Fatalf("applyReflection: %v", err)
+	}
+	after, err := store.GetAll(ctx, project, -1)
+	if err != nil {
+		t.Fatalf("GetAll after apply: %v", err)
+	}
+	surviving := make(map[string]bool, len(after))
+	for _, m := range after {
+		surviving[m.ID] = true
+	}
+	if surviving[oldest] || surviving[source] || !surviving[newer] {
+		t.Fatalf("the store kept %v, want only the emission's own source %s", surviving, newer)
+	}
+	assertAccountsFor(t, section, fixtures, []string{oldest, newer, source}, nil, nil, nil)
+	if !strings.Contains(section, "Deleted (1)") || !strings.Contains(section, "Passed through (not named): 0") {
+		t.Errorf("the accounting does not report the removed older twin %s as Deleted (1):\n%s", oldest, section)
+	}
+	deletedAt := strings.Index(section, "Deleted (1)")
+	keptAt := strings.Index(section, "Kept verbatim:")
+	if deletedAt < 0 || keptAt < deletedAt || !strings.Contains(section[deletedAt:keptAt], oldest) {
+		t.Errorf("the Deleted bucket does not name the removed older twin %s:\n%s", oldest, section)
+	}
+}
+
 func resultCarries(result reflection.ReflectionResult, content string) bool {
 	for _, m := range result.Memories {
 		if m.Content == content {
