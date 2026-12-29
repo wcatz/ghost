@@ -3019,41 +3019,6 @@ func StandingCategory(category string) bool {
 	return false
 }
 
-// resolveKeywords are the resolution-evidence keywords resolve's prefilter
-// matches, in lower case. HasResolutionKeyword, Prefilter and the resolvable
-// overdue count read this one list so the prefilter and the count cannot
-// disagree.
-var resolveKeywords = []string{
-	"no-go", "resolved", "shipped", "retracted", "superseded", "abandoned",
-	"fixed in", "removed", "merged", "kill experiment", "root cause",
-	"concluded", "closed", "reverted", "deprecated", "landed in",
-	"cost estimate", "postmortem", "changelog:", "investigation note",
-	"pr locator", "reference only", "history only", "no follow-up",
-	"completed",
-}
-
-// resolveKeywordSQL is the SQL form of HasResolutionKeyword's content match.
-// SQLite LIKE is ASCII case-insensitive and no keyword carries a wildcard.
-var resolveKeywordSQL = func() string {
-	parts := make([]string, len(resolveKeywords))
-	for i := range resolveKeywords {
-		parts[i] = "content LIKE '%' || ? || '%'"
-	}
-	return "(" + strings.Join(parts, " OR ") + ")"
-}()
-
-// HasResolutionKeyword reports whether content carries a resolution keyword,
-// case-insensitively.
-func HasResolutionKeyword(content string) bool {
-	lc := strings.ToLower(content)
-	for _, kw := range resolveKeywords {
-		if strings.Contains(lc, kw) {
-			return true
-		}
-	}
-	return false
-}
-
 // StandingNotSessionRetained reports whether a consolidatable row is one
 // neither `ghost resolve` nor `ghost prune` removes: a standing-category row
 // that is not session-retained. It is the Go form of the predicate
@@ -5977,7 +5942,6 @@ func (s *Store) consolidatableCounts(ctx context.Context, includeStanding bool) 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	var args []any
 	q := `
 		SELECT m.project_id, COUNT(*)
 		FROM memories m
@@ -5989,25 +5953,18 @@ func (s *Store) consolidatableCounts(ctx context.Context, includeStanding bool) 
 	if !includeStanding {
 		q += `
 		  AND m.category NOT IN (` + standingCategoriesSQL + `)
-		  AND (` + resolveKeywordSQL + ` OR EXISTS (
+		  AND (` + resolveKeywordSQL("m.content") + ` = 1 OR EXISTS (
 			SELECT 1
 			FROM memory_links l
 			JOIN memories src ON src.id = l.source_id
 			WHERE l.target_id = m.id
-			  AND l.relation = 'supersedes'
-			  AND l.source = 'llm'
-			  AND l.invalidated_at IS NULL
-			  AND src.project_id IN (m.project_id, '_global')
-			  AND NOT ` + scopesConflictSQL("m.scope", "src.scope") + `
+			  AND ` + confirmingSupersedeLinkConditionSQL("l", "src", "m") + `
 		  ))`
-		for _, kw := range resolveKeywords {
-			args = append(args, kw)
-		}
 	}
 	q += `
 		GROUP BY m.project_id
 	`
-	rows, err := s.queryDB().QueryContext(ctx, q, args...)
+	rows, err := s.queryDB().QueryContext(ctx, q)
 	if err != nil {
 		return nil, err
 	}

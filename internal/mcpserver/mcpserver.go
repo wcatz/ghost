@@ -223,7 +223,7 @@ type resolveCapableStore interface {
 	ResolveCandidates(ctx context.Context, projectID string) ([]memory.Memory, error)
 	GetByIDs(ctx context.Context, ids []string) ([]memory.Memory, error)
 	SetResolvedJustified(ctx context.Context, judged []memory.Memory, why map[string]memory.ResolveJustification) (stamped, stale []string, err error)
-	LinksByRelationSource(ctx context.Context, projectID, relation, source string) ([]memory.Link, error)
+	ConfirmingSupersedeLinks(ctx context.Context, projectID string) ([]memory.Link, error)
 	ResolveKeptHashes(ctx context.Context, projectID string) (map[string]string, error)
 	MarkResolveKept(ctx context.Context, projectID string, hashes map[string]string) error
 	FlagsByMemory(ctx context.Context, projectID string) (map[string]memory.FlagEvidence, error)

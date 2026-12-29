@@ -136,6 +136,9 @@ func (s *fakeStore) SetResolvedJustified(_ context.Context, judged []memory.Memo
 func (s *fakeStore) LinksByRelationSource(_ context.Context, _, _, _ string) ([]memory.Link, error) {
 	return s.links, nil
 }
+func (s *fakeStore) ConfirmingSupersedeLinks(ctx context.Context, _ string) ([]memory.Link, error) {
+	return scopeCompatibleSupersedes(ctx, s, s.links)
+}
 func (s *fakeStore) ResolveKeptHashes(_ context.Context, _ string) (map[string]string, error) {
 	out := make(map[string]string, len(s.kept))
 	for id, hash := range s.kept {

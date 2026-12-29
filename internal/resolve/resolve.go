@@ -63,7 +63,7 @@ type resolveStore interface {
 	ResolveCandidates(ctx context.Context, projectID string) ([]memory.Memory, error)
 	GetByIDs(ctx context.Context, ids []string) ([]memory.Memory, error)
 	SetResolvedJustified(ctx context.Context, judged []memory.Memory, why map[string]memory.ResolveJustification) (stamped, stale []string, err error)
-	LinksByRelationSource(ctx context.Context, projectID, relation, source string) ([]memory.Link, error)
+	ConfirmingSupersedeLinks(ctx context.Context, projectID string) ([]memory.Link, error)
 	ResolveKeptHashes(ctx context.Context, projectID string) (map[string]string, error)
 	MarkResolveKept(ctx context.Context, projectID string, hashes map[string]string) error
 	FlagsByMemory(ctx context.Context, projectID string) (map[string]memory.FlagEvidence, error)
@@ -178,13 +178,9 @@ func Run(ctx context.Context, store resolveStore, cls Classifier, projectID stri
 		confirmed = append(confirmed, m)
 	}
 
-	links, err := store.LinksByRelationSource(ctx, projectID, "supersedes", "llm")
+	links, err := store.ConfirmingSupersedeLinks(ctx, projectID)
 	if err != nil {
 		return res, nil, fmt.Errorf("load supersedes links: %w", err)
-	}
-	links, err = scopeCompatibleSupersedes(ctx, store, links)
-	if err != nil {
-		return res, nil, err
 	}
 	why := make(map[string]memory.ResolveJustification)
 	for _, l := range links {
