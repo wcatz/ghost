@@ -677,10 +677,13 @@ func TestTheTraceCarriesTheBoundedNotes(t *testing.T) {
 }
 
 // TestTheWindowCaveatStillNamesAWideShortFilteredAnswer: the other half. A
-// windowed search that came back short on its own has no other explanation, and
-// the caveat is the only thing that says so.
+// windowed search that came back short on incomplete coverage has no other
+// explanation, and the caveat is the only thing that says so.
 func TestTheWindowCaveatStillNamesAWideShortFilteredAnswer(t *testing.T) {
 	set := ftsOnlySet(ranked("A1", 0, "a row of text"))
+	set.Legs["fts"] = memory.LegStatus{
+		Applicable: true, Attempted: true, Available: true, Truncated: true,
+	}
 	req := baseRequest()
 	req.Budget.MaxItems = 5
 	req.Category = "fact"
@@ -688,10 +691,80 @@ func TestTheWindowCaveatStillNamesAWideShortFilteredAnswer(t *testing.T) {
 	res := run(t, &fakeRetriever{set: set}, req)
 
 	if !strings.Contains(res.Response, "finite search window") {
-		t.Errorf("a short filtered answer with no trim lost the window caveat:\n%s", res.Response)
+		t.Errorf("a short filtered answer on incomplete coverage lost the window caveat:\n%s", res.Response)
 	}
 	if !strings.Contains(res.Response, "raise the limit") {
 		t.Errorf("the caveat does not name the action that can help here:\n%s", res.Response)
+	}
+}
+
+// TestTheWindowCaveatOmitsWhenCoverageIsComplete: a filter note about matches
+// beyond the retrieved candidates is false when every applicable leg saw all
+// its matches, for an empty filtered answer and a short one alike.
+func TestTheWindowCaveatOmitsWhenCoverageIsComplete(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		req    func(*Request)
+		set    func() *memory.CandidateSet
+		reason string
+	}{
+		{
+			name: "category empties a complete window",
+			req:  func(r *Request) { r.Category = "gotcha" },
+			set: func() *memory.CandidateSet {
+				return ftsOnlySet(ranked("A1", 0, "database configuration pooling"))
+			},
+			reason: reasonAllOutOfCategory,
+		},
+		{
+			name: "retention empties a complete window",
+			req:  func(r *Request) { r.Retention = memory.RetentionPersistent },
+			set: func() *memory.CandidateSet {
+				return ftsOnlySet(ranked("A1", 0, "database configuration pooling"))
+			},
+			reason: reasonAllOutOfRetention,
+		},
+		{
+			name: "short category-filtered answer",
+			req:  func(r *Request) { r.Category = "fact" },
+			set: func() *memory.CandidateSet {
+				return ftsOnlySet(ranked("A1", 0, "database configuration pooling"))
+			},
+			reason: reasonFloorMet,
+		},
+		{
+			name: "short retention-filtered answer",
+			req:  func(r *Request) { r.Retention = memory.RetentionProject },
+			set: func() *memory.CandidateSet {
+				c := ranked("A1", 0, "database configuration pooling")
+				c.Retention = memory.RetentionProject
+				return ftsOnlySet(c)
+			},
+			reason: reasonFloorMet,
+		},
+		{
+			name: "short scope-filtered answer",
+			req: func(r *Request) {
+				r.Scope = map[string]string{"environment": "production"}
+			},
+			set: func() *memory.CandidateSet {
+				return ftsOnlySet(scopedCandidate("P1", map[string]string{"environment": "production"}, 0.7))
+			},
+			reason: reasonFloorMet,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := baseRequest()
+			tc.req(&req)
+			res := run(t, &fakeRetriever{set: tc.set()}, req)
+
+			if res.Reason != tc.reason {
+				t.Fatalf("reason = %q, want %q", res.Reason, tc.reason)
+			}
+			if strings.Contains(res.Response, "finite search window") || strings.Contains(res.Response, "raise the limit") {
+				t.Errorf("complete coverage carried the finite-window caveat:\n%s", res.Response)
+			}
+		})
 	}
 }
 

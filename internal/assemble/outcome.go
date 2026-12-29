@@ -559,7 +559,7 @@ func (p *pipeline) response(res Result) string {
 	switch {
 	case len(res.Items) == 0:
 		b.WriteString(res.Abstention)
-		b.WriteString(p.filterCaveat(res.Reason))
+		b.WriteString(p.filterCaveat())
 		b.WriteString(assemblerNotes(res.Notes))
 	case res.Outcome == OutcomeWeak:
 		for _, it := range res.Items {
@@ -568,7 +568,7 @@ func (p *pipeline) response(res Result) string {
 		}
 		b.WriteString("\n")
 		b.WriteString(res.Abstention)
-		b.WriteString(p.filterCaveat(res.Reason))
+		b.WriteString(p.filterCaveat())
 	default:
 		for _, it := range res.Items {
 			b.WriteString(it.Line())
@@ -579,7 +579,7 @@ func (p *pipeline) response(res Result) string {
 			b.WriteString(legs)
 			b.WriteString(").\n")
 		}
-		b.WriteString(p.filterCaveat(res.Reason))
+		b.WriteString(p.filterCaveat())
 	}
 	b.WriteString(p.responseCutNotice())
 	if res.Machine != "" {
@@ -667,8 +667,8 @@ func (p *pipeline) firstKeptNotice() string {
 	})
 }
 
-func (p *pipeline) filterCaveat(reason string) string {
-	if reason == reasonAllOutOfScope && p.coverageComplete() {
+func (p *pipeline) filterCaveat() string {
+	if p.coverageComplete() {
 		return ""
 	}
 	if len(p.items) > 0 && (p.req.Budget.MaxItems <= 0 || len(p.items) >= p.req.Budget.MaxItems) {
