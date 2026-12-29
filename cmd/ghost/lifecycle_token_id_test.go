@@ -90,6 +90,13 @@ func TestLifecycleReportsWithholdTokenShapedMemoryID(t *testing.T) {
 		assertWithheld(t, "reassessHeldLines holder", out)
 	})
 
+	t.Run("reassessMissLines", func(t *testing.T) {
+		out := reassessMissLines(resolve.ReassessResult{Misses: []resolve.ScopeMiss{{
+			Spec: token, Reason: "no already-resolved memory in this project has that id or prefix",
+		}}})
+		assertWithheld(t, "reassessMissLines", out)
+	})
+
 	t.Run("follow-up does not write token id to the id file", func(t *testing.T) {
 		t.Setenv("GHOST_SCRATCH_DIR", t.TempDir())
 		path, err := writeReassessTargets("proj", []string{token, ordinary}, "ghost supersede --withdraw --apply")

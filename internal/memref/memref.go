@@ -63,13 +63,13 @@ func resolveIn(ids []string, scope, which, ref string) (string, error) {
 	case 1:
 		return folded[0], nil
 	default:
-		return "", fmt.Errorf("the %s ref %q matches %d memories whose stored ids differ only in letter case (%s), and it is spelled as neither: ids are matched case-insensitively here, so this ref cannot address either of them",
-			which, ref, len(folded), renderIDs(folded))
+		return "", fmt.Errorf("the %s ref %s matches %d memories whose stored ids differ only in letter case (%s), and it is spelled as neither: ids are matched case-insensitively here, so this ref cannot address either of them",
+			which, memory.RefusalArg(which, ref), len(folded), renderIDs(folded))
 	}
 	if utf8.RuneCountInString(ref) < MinRefLen {
 
-		return "", fmt.Errorf("the %s ref %q is %d character(s), too short to be a prefix of an id — a prefix needs %d or more, or the full id",
-			which, ref, utf8.RuneCountInString(ref), MinRefLen)
+		return "", fmt.Errorf("the %s ref %s is %d character(s), too short to be a prefix of an id — a prefix needs %d or more, or the full id",
+			which, memory.RefusalArg(which, ref), utf8.RuneCountInString(ref), MinRefLen)
 	}
 	switch len(matches) {
 	case 0:
@@ -84,8 +84,8 @@ func resolveIn(ids []string, scope, which, ref string) (string, error) {
 		suffix = fmt.Sprintf(", and %d more", len(matches)-MaxMatches)
 		shown = shown[:MaxMatches]
 	}
-	return "", fmt.Errorf("the %s ref %q is ambiguous%s: %s%s — pass more characters of the id to choose one",
-		which, ref, inProject(scope), renderIDs(shown), suffix)
+	return "", fmt.Errorf("the %s ref %s is ambiguous%s: %s%s — pass more characters of the id to choose one",
+		which, memory.RefusalArg(which, ref), inProject(scope), renderIDs(shown), suffix)
 }
 
 // ErrNoMatch indicates that no memory matches the ref.

@@ -539,3 +539,20 @@ func TestAmbiguousRefusalWithholdsTokenShapedStoredID(t *testing.T) {
 		t.Fatalf("ambiguous refusal missing token guard placeholder: %s", msg)
 	}
 }
+
+func TestAmbiguousRefusalWithholdsTokenShapedRefOperand(t *testing.T) {
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	ids := []string{tokenID + "a", tokenID + "b"}
+	_, err := ResolveIn(ids, "memory_id", tokenID)
+	if err == nil {
+		t.Fatal("ResolveIn accepted an ambiguous token-shaped ref")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenID) || strings.Contains(msg, tokenID[:8]) {
+		t.Fatalf("ambiguous refusal leaked the token-shaped ref operand: %s", msg)
+	}
+	want := memory.RefusalArg("memory_id", tokenID)
+	if !strings.Contains(msg, want) {
+		t.Fatalf("ambiguous refusal missing guarded ref operand: %s", msg)
+	}
+}
