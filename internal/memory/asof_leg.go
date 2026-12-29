@@ -142,10 +142,14 @@ func (l asOfLeg) matches(tokens []string) bool {
 }
 
 // tokenizeForMatch splits text into the tokens a term can match: runs of letters
-// and digits, case-folded. FTS5's default tokenizer does the same and also
-// removes diacritics; this does not, so an accented word matches only when the
-// query spells it the same way. That is a narrower match on a path that is
-// already narrower than the FTS leg, and it is stated rather than approximated.
+// and digits, with a combining mark extending a token that already has a letter
+// or digit, case-folded. Variation selectors and enclosing marks are skipped
+// outright—they decorate the base character without being part of its spelling,
+// so they neither enter a token nor end one. FTS5's default tokenizer does the
+// same for letters and digits and also removes diacritics; this does not, so an
+// accented word matches only when the query spells it the same way. That is a
+// narrower match on a path that is already narrower than the FTS leg, and it is
+// stated rather than approximated.
 func tokenizeForMatch(text string) []string {
 	var (
 		out  []string
@@ -158,11 +162,16 @@ func tokenizeForMatch(text string) []string {
 		}
 	)
 	for _, r := range text {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
 			cur.WriteRune(unicode.ToLower(r))
+		case unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Me, r):
 			continue
+		case unicode.IsMark(r) && cur.Len() > 0:
+			cur.WriteRune(unicode.ToLower(r))
+		default:
+			emit()
 		}
-		emit()
 	}
 	emit()
 	return out
