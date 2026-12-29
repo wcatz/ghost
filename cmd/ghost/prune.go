@@ -134,7 +134,7 @@ func printPrune(w io.Writer, v pruneView) error {
 	headline := fmt.Sprintf("prune: %d session %s", len(removed), pluralNoun(len(removed)))
 	scope := "every project"
 	if v.Scope != "" {
-		scope = "project " + v.Scope
+		scope = "project " + lifecycleProjectLabel(v.Scope)
 	}
 	if v.Applied {
 		headline += fmt.Sprintf(" removed (grace %s, %s)", v.Grace, scope)
