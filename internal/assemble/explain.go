@@ -229,6 +229,14 @@ func (p *pipeline) explainReason(id string, row memory.ExplainRow, rows map[stri
 		}
 		return "withheld by the " + code + " rule"
 	}
+	if f, ok := p.set.RankFacts[id]; ok && f != nil {
+		if p.req.Category != "" && f.CategoryMismatch {
+			return fmt.Sprintf("withheld by the category filter: the memory's category is not %s", Token(p.req.Category))
+		}
+		if p.req.Retention != "" && f.RetentionMismatch {
+			return fmt.Sprintf("withheld by the retention filter: the memory's tier is not %s", Token(p.req.Retention))
+		}
+	}
 	switch {
 	case row.FloorDropped && row.FTSRank < 0:
 		return fmt.Sprintf("dropped by the vector similarity floor: cosine %.4f is below the minimum %.4f",
