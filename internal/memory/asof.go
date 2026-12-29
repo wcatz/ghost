@@ -232,7 +232,7 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 		    LEFT JOIN memories m ON m.id = u.memory_id
 		)`, asOfArgs(stamp, clauseArgs)...)
 	if err != nil {
-		return nil, fmt.Errorf("read memories as of %s: %w", stamp, err)
+		return nil, fmt.Errorf("read memories as of %s: %w", FormatAsOfInstant(t), err)
 	}
 	defer rows.Close() //nolint:errcheck
 
@@ -258,7 +258,7 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 			&validFrom, &validUntil, &verifiedAt, &accessCount,
 			&lastAccessed, &agent, &sessionID, &sourceRef, &confidence,
 		); err != nil {
-			return nil, fmt.Errorf("scan memories as of %s: %w", stamp, err)
+			return nil, fmt.Errorf("scan memories as of %s: %w", FormatAsOfInstant(t), err)
 		}
 		// than fresh, so an unreadable age can never win a ranking.
 		r.CreatedAt = asOfCreatedAt(createdAt.String, recordedAt.String, t)
@@ -307,7 +307,7 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 		set.Rows = append(set.Rows, r)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate memories as of %s: %w", stamp, err)
+		return nil, fmt.Errorf("iterate memories as of %s: %w", FormatAsOfInstant(t), err)
 	}
 	sortAsOfRows(set.Rows, t)
 	sort.SliceStable(set.Unknown, func(i, j int) bool {
