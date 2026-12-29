@@ -91,6 +91,109 @@ func TestMemoryHistoryCapsRowsPerMemory(t *testing.T) {
 	}
 }
 
+func TestHistoryStoreCapKeepsNewestRowsAcrossRowidGaps(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	if _, err := s.db.Exec(`
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
+		INSERT INTO memory_history (memory_id, project_id, phase, content)
+		SELECT 'm-old', ?, 'save', 'old' FROM n`, historyRowsCap-1, testProject); err != nil {
+		t.Fatalf("seed old history: %v", err)
+	}
+	if _, err := s.db.Exec(`
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
+		INSERT INTO memory_history (memory_id, project_id, phase, content)
+		SELECT 'm-mid', ?, 'save', 'mid' FROM n`, historyRowsCap-1, testProject); err != nil {
+		t.Fatalf("seed mid history: %v", err)
+	}
+	if _, err := s.db.Exec(`
+		INSERT INTO memory_history (memory_id, project_id, phase, content)
+		VALUES ('m-new', ?, 'save', 'new')`, testProject); err != nil {
+		t.Fatalf("seed new history: %v", err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM memory_history WHERE memory_id = 'm-mid'`); err != nil {
+		t.Fatalf("delete mid history: %v", err)
+	}
+
+	var beforeCount, beforeMin, beforeMax int64
+	if err := s.db.QueryRow(`SELECT count(*), min(rowid), max(rowid) FROM memory_history`).
+		Scan(&beforeCount, &beforeMin, &beforeMax); err != nil {
+		t.Fatalf("before append: %v", err)
+	}
+	if beforeCount != int64(historyRowsCap) || beforeMin != 1 || beforeMax != int64(2*historyRowsCap-1) {
+		t.Fatalf("before append = %d|%d|%d, want %d|1|%d",
+			beforeCount, beforeMin, beforeMax, historyRowsCap, 2*historyRowsCap-1)
+	}
+
+	newID, err := s.Create(ctx, testProject, Memory{
+		Category: "fact", Content: "a fresh memory after the gap", Source: "manual", Importance: 0.5,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	var afterCount, afterMin, afterMax int64
+	if err := s.db.QueryRow(`SELECT count(*), min(rowid), max(rowid) FROM memory_history`).
+		Scan(&afterCount, &afterMin, &afterMax); err != nil {
+		t.Fatalf("after append: %v", err)
+	}
+	if afterCount != int64(historyRowsCap) || afterMin != 2 || afterMax != int64(2*historyRowsCap) {
+		t.Fatalf("after append = %d|%d|%d, want %d|2|%d",
+			afterCount, afterMin, afterMax, historyRowsCap, 2*historyRowsCap)
+	}
+	var oldRows, midRows, newRows, freshRows int
+	for _, c := range []struct {
+		memoryID string
+		got      *int
+	}{
+		{"m-old", &oldRows}, {"m-mid", &midRows}, {"m-new", &newRows}, {newID, &freshRows},
+	} {
+		if err := s.db.QueryRow(`SELECT count(*) FROM memory_history WHERE memory_id = ?`, c.memoryID).
+			Scan(c.got); err != nil {
+			t.Fatalf("count %s: %v", c.memoryID, err)
+		}
+	}
+	if oldRows != historyRowsCap-2 || midRows != 0 || newRows != 1 || freshRows != 1 {
+		t.Errorf("groups m-old=%d m-mid=%d m-new=%d fresh=%d, want %d 0 1 1",
+			oldRows, midRows, newRows, freshRows, historyRowsCap-2)
+	}
+}
+
+func TestHistoryStoreCapDoesNotEvictBelowTheCapAcrossRowidGaps(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	if _, err := s.db.Exec(`
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 10)
+		INSERT INTO memory_history (memory_id, project_id, phase, content)
+		SELECT 'm-low', ?, 'save', 'low' FROM n`, testProject); err != nil {
+		t.Fatalf("seed low history: %v", err)
+	}
+	if _, err := s.db.Exec(`
+		INSERT INTO memory_history (rowid, memory_id, project_id, phase, content)
+		VALUES (100000, 'm-high', ?, 'save', 'high')`, testProject); err != nil {
+		t.Fatalf("seed high history: %v", err)
+	}
+
+	if _, err := s.Create(ctx, testProject, Memory{
+		Category: "fact", Content: "a fresh memory under the store cap", Source: "manual", Importance: 0.5,
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	var n, low int
+	if err := s.db.QueryRow(`SELECT count(*) FROM memory_history`).Scan(&n); err != nil {
+		t.Fatalf("count history: %v", err)
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM memory_history WHERE memory_id = 'm-low'`).Scan(&low); err != nil {
+		t.Fatalf("count m-low: %v", err)
+	}
+	if n != 12 || low != 10 {
+		t.Errorf("rows=%d m-low=%d, want 12 and 10 — an append below the cap evicted rows", n, low)
+	}
+}
+
 // TestDeleteWithPurgeHistoryLeavesNothing: the redaction path. The history
 // deliberately outlives the row, so a plain delete KEEPS the text a memory held
 // — which is the whole point of the table and also how a credential that was

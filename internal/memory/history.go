@@ -518,15 +518,15 @@ func pruneHistoryTx(ctx context.Context, tx *sql.Tx, ids []string) error {
 			GROUP BY memory_id
 			HAVING count(*) > ?
 			UNION ALL
-			SELECT 'max', COALESCE(CAST(max(rowid) AS TEXT), '0') FROM memory_history
+			SELECT 'count', CAST(count(*) AS TEXT) FROM memory_history
 		`, args...)
 		if err != nil {
 			return fmt.Errorf("probe history growth: %w", err)
 		}
 		var (
-			over   []string
-			newest int64
-			sawMax bool
+			over     []string
+			total    int64
+			sawCount bool
 		)
 		for rows.Next() {
 			var kind, value string
@@ -537,13 +537,13 @@ func pruneHistoryTx(ctx context.Context, tx *sql.Tx, ids []string) error {
 			switch kind {
 			case "over":
 				over = append(over, value)
-			case "max":
+			case "count":
 				v, convErr := strconv.ParseInt(value, 10, 64)
 				if convErr != nil {
 					rows.Close() //nolint:errcheck
-					return fmt.Errorf("parse newest history rowid %q: %w", value, convErr)
+					return fmt.Errorf("parse history row count %q: %w", value, convErr)
 				}
-				newest, sawMax = v, true
+				total, sawCount = v, true
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -575,9 +575,12 @@ func pruneHistoryTx(ctx context.Context, tx *sql.Tx, ids []string) error {
 			}
 		}
 
-		if sawMax && newest > int64(historyRowsCap) {
-			if _, err := tx.ExecContext(ctx,
-				`DELETE FROM memory_history WHERE rowid <= ?`, newest-int64(historyRowsCap),
+		if sawCount && total > int64(historyRowsCap) {
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM memory_history
+				WHERE rowid <= (
+					SELECT rowid FROM memory_history ORDER BY rowid DESC LIMIT 1 OFFSET ?
+				)`, historyRowsCap,
 			); err != nil {
 				return fmt.Errorf("cap history table size: %w", err)
 			}

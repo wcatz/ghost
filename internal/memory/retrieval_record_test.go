@@ -154,6 +154,70 @@ func TestRecordRetrievalCapsTheTableOldestFirst(t *testing.T) {
 	}
 }
 
+func TestRecordRetrievalCapDoesNotEvictBelowCapAcrossRowidGaps(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 999)
+		INSERT INTO retrieval_record (project_id, source, query_hash, outcome, reason, verdicts)
+		SELECT ?, 'search', '', 'empty', 'no_memories', '[]' FROM n`, testProject); err != nil {
+		t.Fatalf("seed records: %v", err)
+	}
+	if _, err := s.db.Exec(`
+		INSERT INTO retrieval_record (rowid, project_id, source, query_hash, outcome, reason, verdicts)
+		VALUES (100000, ?, 'search', '', 'empty', 'no_memories', '[]')`, testProject); err != nil {
+		t.Fatalf("seed high record: %v", err)
+	}
+	for i := range 2 {
+		if err := s.RecordRetrieval(ctx, sampleRetrievalRecord()); err != nil {
+			t.Fatalf("RecordRetrieval %d: %v", i, err)
+		}
+	}
+	var n, minRow, maxRow int64
+	if err := s.db.QueryRow(`SELECT count(*), min(rowid), max(rowid) FROM retrieval_record`).
+		Scan(&n, &minRow, &maxRow); err != nil {
+		t.Fatalf("read records: %v", err)
+	}
+	if n != 1002 || minRow != 1 || maxRow != 100002 {
+		t.Errorf("records = %d|%d|%d, want 1002|1|100002", n, minRow, maxRow)
+	}
+}
+
+func TestRecordRetrievalCapDeletesOnlyExcessAcrossRowidGaps(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	restore := retrievalRecordRowsCap
+	retrievalRecordRowsCap = 10
+	t.Cleanup(func() { retrievalRecordRowsCap = restore })
+	if _, err := s.db.Exec(`
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 5)
+		INSERT INTO retrieval_record (project_id, source, query_hash, outcome, reason, verdicts)
+		SELECT ?, 'search', '', 'empty', 'no_memories', '[]' FROM n`, testProject); err != nil {
+		t.Fatalf("seed low records: %v", err)
+	}
+	if _, err := s.db.Exec(`
+		INSERT INTO retrieval_record (rowid, project_id, source, query_hash, outcome, reason, verdicts)
+		VALUES (100000, ?, 'search', '', 'empty', 'no_memories', '[]'),
+		       (100001, ?, 'search', '', 'empty', 'no_memories', '[]'),
+		       (100002, ?, 'search', '', 'empty', 'no_memories', '[]'),
+		       (100003, ?, 'search', '', 'empty', 'no_memories', '[]'),
+		       (100004, ?, 'search', '', 'empty', 'no_memories', '[]')`,
+		testProject, testProject, testProject, testProject, testProject); err != nil {
+		t.Fatalf("seed high records: %v", err)
+	}
+	if err := s.RecordRetrieval(ctx, sampleRetrievalRecord()); err != nil {
+		t.Fatalf("RecordRetrieval: %v", err)
+	}
+	var n, minRow, maxRow int64
+	if err := s.db.QueryRow(`SELECT count(*), min(rowid), max(rowid) FROM retrieval_record`).
+		Scan(&n, &minRow, &maxRow); err != nil {
+		t.Fatalf("read records: %v", err)
+	}
+	if n != 10 || minRow != 2 || maxRow != 100005 {
+		t.Errorf("records = %d|%d|%d, want 10|2|100005", n, minRow, maxRow)
+	}
+}
+
 func TestRecordRetrievalIsRefusedOnAStoreANewerGhostOwns(t *testing.T) {
 	s, path := fileBackedStore(t)
 	ctx := context.Background()

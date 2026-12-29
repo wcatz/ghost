@@ -108,16 +108,26 @@ func (s *Store) RecordRetrieval(ctx context.Context, rec RetrievalRecord) error 
 	}
 
 	if rowid > int64(retrievalRecordRowsCap) {
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM retrieval_audit WHERE record_rowid > 0 AND record_rowid <= ?`,
-			rowid-int64(retrievalRecordRowsCap),
-		); err != nil {
-			return fmt.Errorf("record retrieval: take the verdicts of the evicted calls: %w", err)
+		var cutoff sql.NullInt64
+		err := tx.QueryRowContext(ctx,
+			`SELECT rowid FROM retrieval_record ORDER BY rowid DESC LIMIT 1 OFFSET ?`,
+			retrievalRecordRowsCap,
+		).Scan(&cutoff)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("record retrieval: probe table size: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM retrieval_record WHERE rowid <= ?`, rowid-int64(retrievalRecordRowsCap),
-		); err != nil {
-			return fmt.Errorf("record retrieval: cap table size: %w", err)
+		if cutoff.Valid {
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM retrieval_audit WHERE record_rowid > 0 AND record_rowid <= ?`,
+				cutoff.Int64,
+			); err != nil {
+				return fmt.Errorf("record retrieval: take the verdicts of the evicted calls: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM retrieval_record WHERE rowid <= ?`, cutoff.Int64,
+			); err != nil {
+				return fmt.Errorf("record retrieval: cap table size: %w", err)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
