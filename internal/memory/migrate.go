@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const schemaVersion = 32
+const schemaVersion = 33
 
 func SchemaVersion() int { return schemaVersion }
 
@@ -69,6 +69,7 @@ var migrations = []func(*sql.Tx) error{
 	migrateV30,
 	migrateV31,
 	migrateV32,
+	migrateV33,
 }
 
 func migrate(db *sql.DB, from int) error {
@@ -1419,6 +1420,33 @@ func migrateV32(tx *sql.Tx) error {
 	for _, s := range stmts {
 		if _, err := tx.Exec(s); err != nil {
 			return fmt.Errorf("migrate v32: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV33 creates the per-project scope summary and its triggers and fills
+// it from the memories the store already holds. The table is also in initSQL so
+// a fresh database has it; this step makes an upgraded store match, and its
+// backfill is what lets a scope-filtered read skip an excluded bucket on the
+// first session after the upgrade.
+func migrateV33(tx *sql.Tx) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS memory_scope_counts (
+			project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+			scope      TEXT NOT NULL,
+			n          INTEGER NOT NULL,
+			PRIMARY KEY (project_id, scope)
+		)`,
+		`DELETE FROM memory_scope_counts`,
+		`INSERT INTO memory_scope_counts(project_id, scope, n)
+		 SELECT project_id, COALESCE(scope, ''), COUNT(*)
+		 FROM memories GROUP BY project_id, COALESCE(scope, '')`,
+		scopeCountsTriggersSQL,
+	}
+	for _, s := range stmts {
+		if _, err := tx.Exec(s); err != nil {
+			return fmt.Errorf("migrate v33: %w", err)
 		}
 	}
 	return nil

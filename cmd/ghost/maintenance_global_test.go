@@ -266,11 +266,11 @@ func TestConsolidateGlobalApplyTouchesOnlyTheCluster(t *testing.T) {
 	touched := []string{f.newID, f.oldID, f.midID}
 	for _, side := range []map[string][]string{removed, added} {
 		for table, rows := range side {
-			// The vector corpus cache's counter is one row of derived state that
-			// every write to a memory or its embedding moves, the cluster's own
-			// included. It names no memory, so it cannot say which rows the fold
-			// touched; the rows that could are compared above and below.
-			if table == "vector_epoch" {
+			// The vector corpus cache's counter and the per-project scope
+			// summary are derived state the cluster's own writes move. Neither
+			// names a memory, so neither can say which rows the fold touched;
+			// the rows that could are compared above and below.
+			if table == "vector_epoch" || table == "memory_scope_counts" {
 				continue
 			}
 			for _, r := range rows {

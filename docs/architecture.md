@@ -2180,7 +2180,13 @@ What exists now:
   `LIMIT` cannot check scope after that cut, and a passive bucket's `OverFetch` IS
   its candidate set — 45 rows for the project bucket and 16 for `_global` — so a
   check applied afterwards would spend the budget on rows the session excluded and
-  never reach an eligible one ranked below the cut. With the key unset the clause
+  never reach an eligible one ranked below the cut. When every stored scope in a
+  bucket is incompatible with the request, the per-project `memory_scope_counts`
+  summary (schema v33, maintained by triggers on `memories`) lets the passive key
+  scan and the eligible count skip that bucket without reading its rows; the
+  summary covers every row of the project, including resolved and pinned ones, so
+  it only rules a bucket out and the surviving rows still apply `ScopeMatchesSQL`.
+  With the key unset the clause
   is absent, so the query and the ranking are the ones that shipped — the label is
   not part of that, and is deliberately new: a row that carries scope is labelled
   on its line whether or not a session scope is configured, so the label does not depend on the filter. The SELECTION is the
