@@ -1443,7 +1443,7 @@ func (s *Server) registerTools() {
 			if asOf != nil {
 				return nil, nil, fmt.Errorf("explain cannot describe a historical (as_of) read: it reports the current ranking, "+
 					"over the search index and the embeddings as they stand now. Drop as_of to diagnose the present ranking, "+
-					"or drop explain to read the store as it stood at %s", asOf.Format(time.RFC3339))
+					"or drop explain to read the store as it stood at %s", memory.FormatAsOfInstant(*asOf))
 			}
 			searchRequest.Explain = true
 		}
@@ -1465,7 +1465,7 @@ func (s *Server) registerTools() {
 			}
 			asOfText := ""
 			if asOf != nil {
-				asOfText = asOf.Format(time.RFC3339)
+				asOfText = memory.FormatAsOfInstant(*asOf)
 			}
 			s.recordSearch(ctx, memory.SearchRecord{
 				ProjectID: args.ProjectID,
@@ -1730,7 +1730,7 @@ func (s *Server) registerTools() {
 			}
 			set, err := historyReader.MemoriesAsOf(ctx, readID, *asOf)
 			if err != nil {
-				return nil, nil, fmt.Errorf("read memories as of %s: %w", asOf.Format(time.RFC3339), err)
+				return nil, nil, fmt.Errorf("read memories as of %s: %w", memory.FormatAsOfInstant(*asOf), err)
 			}
 			inScope := set.Live()
 			live, decisions := partitionInvalidAt(inScope, *asOf)

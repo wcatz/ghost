@@ -425,6 +425,33 @@ func TestProjectContextAsOfRecordsTheCallItRendered(t *testing.T) {
 	}
 }
 
+func TestProjectContextAsOfRecordKeepsFractionalInstant(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	st, _ := projectRecordStore(t)
+	_, session := validityServerFor(t, st)
+	saveValidityRow(t, session, "a fractional-instant context row", nil)
+
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "vproj",
+		"as_of":      "2035-01-01T00:00:00.200Z",
+	}))
+	const want = "2035-01-01T00:00:00.2Z"
+	if !strings.Contains(out, "as_of "+want) {
+		t.Fatalf("the historical block did not name the fractional instant %s:\n%s", want, out)
+	}
+
+	records, err := st.RetrievalRecords(t.Context(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("recorded %d rows, want exactly 1. Recorded: %+v", len(records), records)
+	}
+	if records[0].AsOf != want {
+		t.Errorf("record as_of = %q, want the fractional instant %q", records[0].AsOf, want)
+	}
+}
+
 func TestProjectContextAsOfRecordsTheGlobalReadForAnUnresolvedProject(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	st, _ := projectRecordStore(t)

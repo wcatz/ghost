@@ -2014,6 +2014,11 @@ const MaxAgentLen = 128
 // own datetime() shape, in UTC.
 const StoredStampLayout = "2006-01-02 15:04:05"
 
+// FractionalStampLayout is the layout for formatting a stamped time that may
+// carry a fractional second: the fraction is kept when nonzero and omitted when
+// zero, so formatting does not truncate an imported fractional bound.
+const FractionalStampLayout = StoredStampLayout + ".999999999"
+
 // DateStampLayout is the whole-day form, the other shape SQLite's date() produces.
 const DateStampLayout = "2006-01-02"
 

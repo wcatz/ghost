@@ -143,6 +143,18 @@ func TestAsOfLeavesACurrentRequestUntouched(t *testing.T) {
 	}
 }
 
+func TestAsOfTraceKeepsFractionalInstant(t *testing.T) {
+	asOf := time.Date(2026, 1, 15, 12, 0, 0, 200_000_000, time.UTC)
+	f := &fakeRetriever{set: setOf(candidate("m1", "proj", "fact", "database configuration m1", 1))}
+	res := run(t, f, historicalRequest(asOf))
+	if res.Trace == nil {
+		t.Fatal("historical run returned no trace")
+	}
+	if res.Trace.AsOf != "2026-01-15T12:00:00.2Z" {
+		t.Errorf("Trace.AsOf = %q, want the fractional instant 2026-01-15T12:00:00.2Z", res.Trace.AsOf)
+	}
+}
+
 func TestAsOfCategoryFilterMismatchReportsOutOfCategory(t *testing.T) {
 	ctx := context.Background()
 	db, err := memory.OpenDB(":memory:")

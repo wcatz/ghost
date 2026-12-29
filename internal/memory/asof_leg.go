@@ -39,10 +39,18 @@ func asOfInstant(req CandidateRequest) time.Time {
 	return req.Now
 }
 
+// FormatAsOfInstant names an as_of instant, keeping a fractional second when the
+// instant carries one instead of rounding the answer down to the whole second.
+// Every surface that names the requested instant uses this one formatter so two
+// sentences in one answer cannot name different instants.
+func FormatAsOfInstant(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
 // AsOfSourceNote is the sentence stating where a historical answer's rows come
 // from, and it is the same sentence on every surface that shows one.
 func AsOfSourceNote(t time.Time) string {
-	return "as_of " + t.UTC().Format(time.RFC3339) +
+	return "as_of " + FormatAsOfInstant(t) +
 		": a historical read — these are the versions memory_history recorded at or before that instant, " +
 		"including memories deleted since and excluding memories that did not exist yet."
 }
@@ -66,7 +74,7 @@ func asOfBorrowedWindowSentence() string {
 // at the requested instant, and what that excluded was withheld and counted. It
 // leads with the borrow so the caveat precedes the claim it qualifies.
 func AsOfValidityNote(at time.Time, withheld int) string {
-	note := asOfBorrowedWindowSentence() + " Validity judged at " + at.UTC().Format(time.RFC3339) +
+	note := asOfBorrowedWindowSentence() + " Validity judged at " + FormatAsOfInstant(at) +
 		": a memory whose validity window had closed or had not yet opened at that instant is withheld."
 	switch {
 	case withheld == 1:
@@ -84,7 +92,7 @@ func AsOfValidityNote(at time.Time, withheld int) string {
 func AsOfBorrowedWindowNote(at time.Time) string {
 	return asOfBorrowedWindowSentence() + " No verdict was drawn from them for this read, so no row is withheld as " +
 		"expired or labelled not yet valid: a bound the row holds today is not a claim about " +
-		at.UTC().Format(time.RFC3339) + ", and a missing marker is not evidence a row was inside its window then."
+		FormatAsOfInstant(at) + ", and a missing marker is not evidence a row was inside its window then."
 }
 
 type asOfLeg struct {

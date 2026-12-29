@@ -161,7 +161,7 @@ func (s *Server) recordAsOfProjectContext(ctx context.Context, projectID string,
 		Reason:  assemble.ReasonNotApplicable,
 		Trace: &assemble.Trace{
 			ProjectID: projectID,
-			AsOf:      asOf.UTC().Format(time.RFC3339),
+			AsOf:      memory.FormatAsOfInstant(asOf),
 			Decisions: decisions,
 			PinnedCut: pinnedCut,
 		},
@@ -475,7 +475,7 @@ func projectNotRegistered(rendered string) string {
 func projectNotRegisteredAsOf(asked string, asOf time.Time) string {
 	return fmt.Sprintf("Project %s is not registered with Ghost yet, so it has no memories of its own as of %s: "+
 		"Ghost has never held a row for it, at any instant. Call ghost_memory_save to create it.",
-		recallProjectPrefaceName(asked), asOf.Format(time.RFC3339))
+		recallProjectPrefaceName(asked), memory.FormatAsOfInstant(asOf))
 }
 
 func projectContextFixedParts(decisions []memory.Decision, learned string) []responsePart {

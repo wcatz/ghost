@@ -75,7 +75,10 @@ func (s *AsOfSet) Live() []AsOfRow {
 	return out
 }
 
-const asOfStampLayout = "2006-01-02 15:04:05"
+// asOfStampLayout is fixed-width so SQLite's lexical comparison against stored
+// stamps keeps time order whether a stored stamp carries no fraction, one
+// digit or all nine.
+const asOfStampLayout = StoredStampLayout + ".000000000"
 
 func asOfStamp(t time.Time) string { return t.UTC().Format(asOfStampLayout) }
 
@@ -232,7 +235,7 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 		    LEFT JOIN memories m ON m.id = u.memory_id
 		)`, asOfArgs(stamp, clauseArgs)...)
 	if err != nil {
-		return nil, fmt.Errorf("read memories as of %s: %w", stamp, err)
+		return nil, fmt.Errorf("read memories as of %s: %w", FormatAsOfInstant(t), err)
 	}
 	defer rows.Close() //nolint:errcheck
 
@@ -258,7 +261,7 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 			&validFrom, &validUntil, &verifiedAt, &accessCount,
 			&lastAccessed, &agent, &sessionID, &sourceRef, &confidence,
 		); err != nil {
-			return nil, fmt.Errorf("scan memories as of %s: %w", stamp, err)
+			return nil, fmt.Errorf("scan memories as of %s: %w", FormatAsOfInstant(t), err)
 		}
 		// than fresh, so an unreadable age can never win a ranking.
 		r.CreatedAt = asOfCreatedAt(createdAt.String, recordedAt.String, t)
@@ -307,7 +310,7 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 		set.Rows = append(set.Rows, r)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate memories as of %s: %w", stamp, err)
+		return nil, fmt.Errorf("iterate memories as of %s: %w", FormatAsOfInstant(t), err)
 	}
 	sortAsOfRows(set.Rows, t)
 	sort.SliceStable(set.Unknown, func(i, j int) bool {

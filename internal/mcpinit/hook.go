@@ -285,17 +285,19 @@ func sessionMemoryToItem(m sessionMemory, asOf *time.Time) assemble.Item {
 	}
 
 	if asOf != nil && it.ValidityState == "" {
+		// Preserve any fractional second: formatting through the stored layout
+		// alone would truncate an imported fractional bound before judging it.
 		var fromStr, untilStr, verifiedStr *string
 		if it.ValidFrom != nil {
-			s := it.ValidFrom.Format(memory.StoredStampLayout)
+			s := it.ValidFrom.Format(memory.FractionalStampLayout)
 			fromStr = &s
 		}
 		if it.ValidUntil != nil {
-			s := it.ValidUntil.Format(memory.StoredStampLayout)
+			s := it.ValidUntil.Format(memory.FractionalStampLayout)
 			untilStr = &s
 		}
 		if it.VerifiedAt != nil {
-			s := it.VerifiedAt.Format(memory.StoredStampLayout)
+			s := it.VerifiedAt.Format(memory.FractionalStampLayout)
 			verifiedStr = &s
 		}
 		it.ValidityState, _ = memory.ValidityAt(fromStr, untilStr, verifiedStr, *asOf)

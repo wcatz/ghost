@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -150,6 +151,71 @@ func TestSearchAsOfKeepsARowWhoseCurrentWindowIsClosedOrUnopened(t *testing.T) {
 		if strings.Contains(current, content) {
 			t.Fatalf("current search should withhold %q: %s", content, current)
 		}
+	}
+}
+
+func TestSearchAsOfExplainRefusalKeepsFractionalInstant(t *testing.T) {
+	_, session := newCapSession(t)
+	res := callTool(t, session, "ghost_memory_search", map[string]any{
+		"project_id": "test-project",
+		"query":      "anything",
+		"as_of":      "2026-01-15T12:00:00.200Z",
+		"explain":    true,
+	})
+	out := resultText(res)
+	if !res.IsError {
+		t.Fatalf("explain with as_of was not refused: %q", out)
+	}
+	if !strings.Contains(out, "stood at 2026-01-15T12:00:00.2Z") {
+		t.Errorf("explain+as_of refusal does not name the fractional instant: %q", out)
+	}
+}
+
+// failingHistoryStore overrides MemoriesAsOf so the history-read error path can
+// be exercised without failing every other store method.
+type failingHistoryStore struct {
+	*memory.Store
+	err error
+}
+
+func (f failingHistoryStore) MemoriesAsOf(context.Context, string, time.Time) (*memory.AsOfSet, error) {
+	return nil, f.err
+}
+
+func TestProjectContextAsOfHistoryReadErrorKeepsFractionalInstant(t *testing.T) {
+	st := newValidityStore(t)
+	boom := errors.New("history read failed")
+	srv := New(failingHistoryStore{Store: st, err: boom}, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+	res := callTool(t, connectedClient(t, srv), "ghost_project_context", map[string]any{
+		"project_id": "vproj",
+		"as_of":      "2026-01-15T12:00:00.200Z",
+	})
+	out := resultText(res)
+	if !res.IsError {
+		t.Fatalf("history read failure was not reported: %q", out)
+	}
+	if !strings.Contains(out, "read memories as of 2026-01-15T12:00:00.2Z") {
+		t.Errorf("history-read error does not name the fractional instant: %q", out)
+	}
+	if !strings.Contains(out, boom.Error()) {
+		t.Errorf("history-read error does not carry the underlying failure: %q", out)
+	}
+}
+
+func TestProjectContextAsOfUnknownProjectKeepsFractionalInstant(t *testing.T) {
+	_, session := newCapSession(t)
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "nope",
+		"as_of":      "2026-01-15T12:00:00.200Z",
+	}))
+	if !strings.Contains(out, "as_of 2026-01-15T12:00:00.2Z") {
+		t.Errorf("the source note does not name the fractional instant: %s", out)
+	}
+	if !strings.Contains(out, "as of 2026-01-15T12:00:00.2Z") {
+		t.Errorf("the not-registered sentence does not name the same fractional instant: %s", out)
+	}
+	if strings.Contains(out, "as of 2026-01-15T12:00:00Z") {
+		t.Errorf("the not-registered sentence truncated the fractional instant: %s", out)
 	}
 }
 

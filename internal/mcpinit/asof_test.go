@@ -258,6 +258,49 @@ func TestRenderSessionContextAtJudgesValidityAtTheRequestedInstant(t *testing.T)
 	}
 }
 
+// TestRenderSessionContextAtKeepsFractionalValidityAtFractionalInstant: a
+// fractional validity bound and a fractional as_of instant must both keep their
+// fractional second. Reformatting the parsed bound through the second-precision
+// stored layout before judging validity truncated the bound and marked a row
+// still inside its window at T expired.
+func TestRenderSessionContextAtKeepsFractionalValidityAtFractionalInstant(t *testing.T) {
+	at := time.Date(2026, 1, 15, 12, 0, 0, 200_000_000, time.UTC)
+	dir := validityStore(t, at, []validityRow{
+		{
+			id: "m-frac-open", content: "fractional window still open at T",
+			from: "2026-01-13 12:00:00", until: "2026-01-15 12:00:00.500", verified: "2026-01-15 11:00:00",
+		},
+		{
+			id: "m-frac-closed", content: "fractional window closed before T",
+			from: "2026-01-13 12:00:00", until: "2026-01-15 12:00:00.100", verified: "2026-01-15 11:00:00",
+		},
+	})
+
+	block := RenderSessionContextAt(dir, &at)
+	if block == "" {
+		t.Fatal("the historical block is empty")
+	}
+	if !strings.Contains(block, "as_of 2026-01-15T12:00:00.2Z") {
+		t.Errorf("the block drops the fractional second of as_of:\n%s", block)
+	}
+	if !strings.Contains(block, "Validity judged at 2026-01-15T12:00:00.2Z") {
+		t.Errorf("the validity note drops the fractional second of the instant:\n%s", block)
+	}
+	if strings.Contains(block, "fractional window closed before T") {
+		t.Errorf("a row whose window closed before T was not withheld:\n%s", block)
+	}
+	if !strings.Contains(block, "fractional window still open at T") {
+		t.Errorf("a row still inside its fractional window at T was withheld:\n%s", block)
+	}
+	got := sessionValiditySection(block, "fractional window still open at T")
+	if strings.Contains(got, "expired") {
+		t.Errorf("a row still inside its fractional window at T is labelled expired: %q", got)
+	}
+	if !strings.Contains(got, "until 2026-01-15 12:00:00.5") {
+		t.Errorf("the row's fractional valid_until was truncated: %q", got)
+	}
+}
+
 // sessionValiditySection returns the parenthesized metadata group of the block
 // line whose content is content — the group assemble.Item.Line renders the
 // importance, scope and validity window in, between the backtick-quoted id and
