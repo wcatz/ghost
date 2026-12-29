@@ -141,11 +141,12 @@ func (l asOfLeg) matches(tokens []string) bool {
 	return false
 }
 
-// tokenizeForMatch splits text into the tokens a term can match: runs of letters
-// and digits, case-folded. FTS5's default tokenizer does the same and also
-// removes diacritics; this does not, so an accented word matches only when the
-// query spells it the same way. That is a narrower match on a path that is
-// already narrower than the FTS leg, and it is stated rather than approximated.
+// tokenizeForMatch splits text into the tokens a term can match: runs of letters,
+// digits and combining marks, case-folded. FTS5's default tokenizer does the same
+// for letters and digits and also removes diacritics; this does not, so an accented
+// word matches only when the query spells it the same way. That is a narrower match
+// on a path that is already narrower than the FTS leg, and it is stated rather than
+// approximated.
 func tokenizeForMatch(text string) []string {
 	var (
 		out  []string
@@ -158,7 +159,7 @@ func tokenizeForMatch(text string) []string {
 		}
 	)
 	for _, r := range text {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) {
 			cur.WriteRune(unicode.ToLower(r))
 			continue
 		}
