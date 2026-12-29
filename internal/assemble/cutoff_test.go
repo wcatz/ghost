@@ -81,6 +81,29 @@ func TestCutoffStopsWhereRelevanceFallsOff(t *testing.T) {
 	}
 }
 
+// TestCutoffUsesHighestBaseWhenOrderIsNotDescending: the relevance floor is a
+// share of the highest Base in the answer, not of whichever row an earlier
+// demotion left at index zero. A row whose Base sits between those two floors
+// must be cut even when the first row is weaker than the true top match.
+func TestCutoffUsesHighestBaseWhenOrderIsNotDescending(t *testing.T) {
+	rows := []memory.Candidate{
+		candidate("first", "proj", "fact", "first row kept by position", 0.5),
+		candidate("between", "proj", "fact", "between the two floors", 0.6),
+		candidate("highest", "proj", "fact", "highest base in the answer", 1.0),
+	}
+	res := cutoffRun(t, 0.8, rows...)
+	if ids := itemIDs(res.Items); !eq(ids, []string{"first", "highest"}) {
+		t.Fatalf("items = %v, want [first highest]: the floor is 0.8 of the 1.0 highest Base, so the 0.6 row falls below it", ids)
+	}
+	d := cutoffDecision(res, "between")
+	if d == nil {
+		t.Fatal("between has no cutoff decision")
+	}
+	if d.Reason != reasonRelevanceCutoff {
+		t.Errorf("between reason = %q, want %q", d.Reason, reasonRelevanceCutoff)
+	}
+}
+
 // TestBoundStillCapsAfterTheCutoff: the cutoff shortens, it never lengthens, and
 // `limit` is still the maximum. Six rows all above the cutoff are kept by it and
 // then cut to three by the budget — filed as the budget's own cut, not the

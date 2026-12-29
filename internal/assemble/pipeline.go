@@ -1133,6 +1133,7 @@ func (p *pipeline) withoutCaps(rows []memory.Candidate, items []Item) *pipeline 
 	q.droppedByBound[boundSliceBytes] += overByteRows
 	keptRows, keptItems, dropped := trim(rows, items, keepRow, nil, &q, reasonSliceBudget)
 	q.boundTotal(len(rows), keptRows, keptItems, dropped)
+	q.demoteHistoricalSuperseders()
 	return &q
 }
 
