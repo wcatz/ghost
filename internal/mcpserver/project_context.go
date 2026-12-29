@@ -56,6 +56,10 @@ func projectContextResourceBudget(projectID string, limit int) assemble.Budget {
 	project := projectContextOwnBudget(projectID, limit)
 	global := projectContextGlobalBudget(projectContextGlobalsCap)
 	project.Slices = append(project.Slices, global.Slices...)
+	project.ReservePinnedByProject = map[string]int{
+		projectID:              memory.PinnedProjectCap,
+		memory.GlobalProjectID: memory.PinnedGlobalCap,
+	}
 	return project
 }
 
