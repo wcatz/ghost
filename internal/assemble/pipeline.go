@@ -1607,7 +1607,7 @@ func (p *pipeline) arrangeBucket(order []int, limit int, timeOrder bool) []int {
 					continue // absent, or already adjacent in time order
 				}
 				newer := order[at]
-				if p.rows[newer].Pinned || p.deferred[p.rows[newer].ID].slots > 0 {
+				if p.rows[newer].Pinned || p.rows[newer].NearDuplicateDemoted || p.deferred[p.rows[newer].ID].slots > 0 {
 					continue
 				}
 				if at > k {
@@ -1632,6 +1632,10 @@ func (p *pipeline) arrangeBucket(order []int, limit int, timeOrder bool) []int {
 						}
 						move(victim, limit) // the displaced row heads the rows behind the cap
 					}
+				} else if p.rows[older].NearDuplicateDemoted {
+					// the older row is a demoted near-duplicate loser: do not lift
+					// it ahead of unpaired rows to meet its replacement
+					continue
 				} else {
 					// the replacement sits to the left (the relevance order put
 					// the newer row first): move the older row to directly before
