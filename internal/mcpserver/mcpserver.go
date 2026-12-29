@@ -3767,20 +3767,23 @@ func searchAllLines(memories []memory.Memory) []string {
 	return renderMemoryLines(memories, nil, true, nil)
 }
 
-func asOfSupersededBy(rows []memory.AsOfRow) map[string]string {
+func asOfSupersededBy(rows []memory.AsOfRow) map[string][]string {
 	items := make([]assemble.Item, 0, len(rows))
 	for _, r := range rows {
 		it := assemble.Item{ID: r.ID}
-		if r.SupersededBy != "" {
+		switch {
+		case len(r.SupersededByAll) > 0:
+			it.SupersededBy = append([]string(nil), r.SupersededByAll...)
+		case r.SupersededBy != "":
 			it.SupersededBy = []string{r.SupersededBy}
 		}
 		items = append(items, it)
 	}
 	assemble.KeepSupersedersOnPage(items)
-	out := make(map[string]string, len(rows))
+	out := make(map[string][]string, len(rows))
 	for i, it := range items {
 		if len(it.SupersededBy) > 0 {
-			out[rows[i].ID] = it.SupersededBy[0]
+			out[rows[i].ID] = it.SupersededBy
 		}
 	}
 	if len(out) == 0 {
@@ -3789,7 +3792,7 @@ func asOfSupersededBy(rows []memory.AsOfRow) map[string]string {
 	return out
 }
 
-func asOfMemoryLinesFromRows(rows []memory.AsOfRow, asOf *time.Time, supersededBy map[string]string) []string {
+func asOfMemoryLinesFromRows(rows []memory.AsOfRow, asOf *time.Time, supersededBy map[string][]string) []string {
 	memories := make([]memory.Memory, 0, len(rows))
 	for _, r := range rows {
 		memories = append(memories, r.Memory)
@@ -3797,7 +3800,7 @@ func asOfMemoryLinesFromRows(rows []memory.AsOfRow, asOf *time.Time, supersededB
 	return renderMemoryLines(memories, asOf, false, supersededBy)
 }
 
-func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bool, supersededBy map[string]string) []string {
+func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bool, supersededBy map[string][]string) []string {
 	lines := make([]string, 0, len(memories))
 	now := time.Now().UTC()
 	for _, m := range memories {
@@ -3810,10 +3813,7 @@ func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bo
 		if m.ResolvedAt != nil {
 			resolved = " [resolved]"
 		}
-		var superseders []string
-		if sb := supersededBy[m.ID]; sb != "" {
-			superseders = []string{sb}
-		}
+		superseders := supersededBy[m.ID]
 		supersededMarker, supersededLabel := assemble.SupersededFields(superseders)
 		resolved += supersededMarker
 		var verdict string

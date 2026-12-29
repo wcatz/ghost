@@ -494,6 +494,147 @@ func TestCandidatesAsOfKeepsALiveSupersedeEdgeWhenAnotherIsWithdrawn(t *testing.
 	}
 }
 
+// TestCandidatesAsOfDemotesTargetForAnyCoPresentLiveSuperseder: a target can
+// have more than one live supersede edge at T. The newest source may not match
+// the query while another live source does, and any live edge co-present demotes
+// the target at T exactly as the present path demotes it for any live edge in
+// the answer.
+func TestCandidatesAsOfDemotesTargetForAnyCoPresentLiveSuperseder(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	at := asOfAt(t, "2030-01-01 00:00:00")
+
+	target, err := s.Create(ctx, testProject, Memory{
+		Category: "fact", Content: "checkpoint interval target", Source: "manual", Importance: 0.9,
+	})
+	if err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+	sourceB, err := s.Create(ctx, testProject, Memory{
+		Category: "fact", Content: "checkpoint interval sourceB", Source: "manual", Importance: 0.5,
+	})
+	if err != nil {
+		t.Fatalf("create sourceB: %v", err)
+	}
+	sourceA, err := s.Create(ctx, testProject, Memory{
+		Category: "fact", Content: "unrelated newest sourceA", Source: "manual", Importance: 0.5,
+	})
+	if err != nil {
+		t.Fatalf("create sourceA: %v", err)
+	}
+	if err := s.CreateLink(ctx, sourceB, target, "supersedes", 1.0, "auto"); err != nil {
+		t.Fatalf("link sourceB: %v", err)
+	}
+	if err := s.CreateLink(ctx, sourceA, target, "supersedes", 1.0, "auto"); err != nil {
+		t.Fatalf("link sourceA: %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE memory_history SET recorded_at = ?`, asOfStampSave); err != nil {
+		t.Fatalf("stamp history: %v", err)
+	}
+
+	row := asOfContentByID(t, mustAsOf(t, s, asOfStampFarFuture))[target]
+	if row.SupersededBy != sourceA {
+		t.Errorf("SupersededBy at T = %q, want the newest live source %s", row.SupersededBy, sourceA)
+	}
+
+	req := CandidateRequest{
+		ProjectID: testProject, Mode: ProjectScoped,
+		Query: "checkpoint interval", Condition: CondFTSOnly,
+		Params: DefaultSearchParams(), Now: at,
+		Fetch: Fetch{FTSTopK: 20, VectorTopK: 20, Limit: 10},
+	}
+	current, err := s.Candidates(ctx, req)
+	if err != nil {
+		t.Fatalf("Candidates current: %v", err)
+	}
+	asOfReq := req
+	asOfReq.AsOf = &at
+	asOf, err := s.Candidates(ctx, asOfReq)
+	if err != nil {
+		t.Fatalf("Candidates as_of: %v", err)
+	}
+	gotCurrent := candidateIDs(t, current)
+	gotAsOf := candidateIDs(t, asOf)
+	if pos(gotCurrent, sourceB) > pos(gotCurrent, target) {
+		t.Errorf("current order = %v, want %s ahead of %s: the co-present live edge demotes the target", gotCurrent, sourceB, target)
+	}
+	if pos(gotAsOf, sourceB) > pos(gotAsOf, target) {
+		t.Errorf("as_of order = %v, want %s ahead of %s: the co-present live edge demotes the target at T too", gotAsOf, sourceB, target)
+	}
+}
+
+// TestCandidatesAsOfIgnoresScopeConflictingSuperseder: a live edge whose
+// endpoint scopes conflict marks nothing on the present path, and the historical
+// path uses the same rule on the current rows' scope (scope is not versioned).
+// A conflicting source present in the answer must not demote the target; the
+// matching-scope source is outside the keyword answer.
+func TestCandidatesAsOfIgnoresScopeConflictingSuperseder(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	at := asOfAt(t, "2030-01-01 00:00:00")
+
+	target, err := s.Create(ctx, testProject, Memory{
+		Category: "fact", Content: "checkpoint interval target", Source: "manual", Importance: 0.9,
+		Scope: map[string]string{"environment": "prod"},
+	})
+	if err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+	dev, err := s.Create(ctx, testProject, Memory{
+		Category: "fact", Content: "checkpoint interval dev", Source: "manual", Importance: 0.5,
+		Scope: map[string]string{"environment": "dev"},
+	})
+	if err != nil {
+		t.Fatalf("create dev: %v", err)
+	}
+	prod, err := s.Create(ctx, testProject, Memory{
+		Category: "fact", Content: "unrelated newest prod", Source: "manual", Importance: 0.5,
+		Scope: map[string]string{"environment": "prod"},
+	})
+	if err != nil {
+		t.Fatalf("create prod: %v", err)
+	}
+	if err := s.CreateLink(ctx, dev, target, "supersedes", 1.0, "auto"); err != nil {
+		t.Fatalf("link dev: %v", err)
+	}
+	if err := s.CreateLink(ctx, prod, target, "supersedes", 1.0, "auto"); err != nil {
+		t.Fatalf("link prod: %v", err)
+	}
+
+	row := asOfContentByID(t, mustAsOf(t, s, asOfStampFarFuture))[target]
+	if row.SupersededBy != prod {
+		t.Errorf("SupersededBy at T = %q, want the non-conflicting source %s", row.SupersededBy, prod)
+	}
+	if len(row.SupersededByAll) != 1 || row.SupersededByAll[0] != prod {
+		t.Errorf("SupersededByAll at T = %v, want [%s]: the conflicting source marks nothing", row.SupersededByAll, prod)
+	}
+
+	req := CandidateRequest{
+		ProjectID: testProject, Mode: ProjectScoped,
+		Query: "checkpoint interval", Condition: CondFTSOnly,
+		Params: DefaultSearchParams(), Now: at,
+		Fetch: Fetch{FTSTopK: 20, VectorTopK: 20, Limit: 10},
+	}
+	current, err := s.Candidates(ctx, req)
+	if err != nil {
+		t.Fatalf("Candidates current: %v", err)
+	}
+	asOfReq := req
+	asOfReq.AsOf = &at
+	asOf, err := s.Candidates(ctx, asOfReq)
+	if err != nil {
+		t.Fatalf("Candidates as_of: %v", err)
+	}
+	gotCurrent := candidateIDs(t, current)
+	gotAsOf := candidateIDs(t, asOf)
+	if pos(gotCurrent, target) > pos(gotCurrent, dev) {
+		t.Errorf("current order = %v, want %s ahead of %s: the conflicting scope exempts the edge", gotCurrent, target, dev)
+	}
+	if pos(gotAsOf, target) > pos(gotAsOf, dev) {
+		t.Errorf("as_of order = %v, want %s ahead of %s: the conflicting scope exempts the edge at T too", gotAsOf, target, dev)
+	}
+}
+
 func pos(list []string, id string) int {
 	for i, got := range list {
 		if got == id {

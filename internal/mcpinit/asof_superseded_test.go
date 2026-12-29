@@ -62,6 +62,72 @@ func addSupersedesLink(t *testing.T, newer, older string) {
 	}
 }
 
+func TestRenderSessionContextAtNamesCoPresentSupersederWhenNewestIsCut(t *testing.T) {
+	rows := make([]budgetRow, 0, 16)
+	rows = append(rows,
+		budgetRow{content: "target project fact"},
+		budgetRow{content: "co-present project superseder"},
+	)
+	for i := 2; i < 15; i++ {
+		rows = append(rows, budgetRow{content: fmt.Sprintf("filler project row %02d", i)})
+	}
+	rows = append(rows, budgetRow{content: "newest superseder outside the cap"})
+	dir := budgetStore(t, "budgetproj", rows, nil)
+
+	db, err := memory.OpenDB(dbPathOf(t))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	for i := range rows {
+		id := fmt.Sprintf("budgetproj-%02d", i)
+		imp := 0.7
+		switch i {
+		case 0:
+			imp = 0.9
+		case 1:
+			imp = 0.8
+		case 15:
+			imp = 0.1
+		}
+		if _, err := db.Exec(`UPDATE memories SET importance = ? WHERE id = ?`, imp, id); err != nil {
+			t.Fatalf("update memory importance: %v", err)
+		}
+		if _, err := db.Exec(`UPDATE memory_history SET importance = ? WHERE memory_id = ?`, imp, id); err != nil {
+			t.Fatalf("update history importance: %v", err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	addSupersedesLink(t, "budgetproj-01", "budgetproj-00")
+	addSupersedesLink(t, "budgetproj-15", "budgetproj-00")
+
+	at := time.Now().UTC().Add(time.Hour)
+	block := RenderSessionContextAt(dir, &at)
+	if block == "" {
+		t.Fatal("historical block is empty")
+	}
+	if strings.Contains(block, "] `budgetproj-15` (") {
+		t.Fatalf("newest superseder was rendered inside the cap:\n%s", block)
+	}
+	var targetLine string
+	for _, line := range strings.Split(block, "\n") {
+		if strings.Contains(line, "] `budgetproj-00` (") {
+			targetLine = line
+			break
+		}
+	}
+	if targetLine == "" {
+		t.Fatalf("target row is missing from the block:\n%s", block)
+	}
+	if !strings.Contains(targetLine, "[superseded by a newer note]") {
+		t.Errorf("target row has no superseded marker: %q", targetLine)
+	}
+	if !strings.Contains(targetLine, "superseded_by=`budgetproj-01`") {
+		t.Errorf("target row does not name the co-present superseder: %q", targetLine)
+	}
+}
+
 func TestRenderSessionContextAtKeepsCrossBucketSupersededBy(t *testing.T) {
 	dir := budgetStore(t, "budgetproj",
 		[]budgetRow{{content: "old project fact"}},
