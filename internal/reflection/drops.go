@@ -4,6 +4,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/wcatz/ghost/internal/memory"
 )
 
 // DroppedGuarded is an input memory with no close survivor in the consolidation output.
@@ -20,28 +22,32 @@ const dropContainmentThreshold = 0.45
 
 // AuditGuardedDrops returns every input memory with no token-overlap survivor in
 // the result; an input with no indexable token needs a text survivor instead
-// (hasTextSurvivor).
+// (hasTextSurvivor). Output and merge text are compared after the same
+// memory.ClampContent the store applies, so a proposal cut at the content cap
+// is audited as the text that will be stored, not its longer pre-clamp form.
 func AuditGuardedDrops(input ReflectionInput, result ReflectionResult) []DroppedGuarded {
 	outTokens := make([]map[string]bool, 0, len(result.Memories))
 	present := make(map[string]bool, len(result.Memories))
 	presentTrimmed := make(map[string]bool, len(result.Memories))
 	for _, m := range result.Memories {
-		tokens := tokenize(m.Content)
+		content, _ := memory.ClampContent(m.Content)
+		tokens := tokenize(content)
 		outTokens = append(outTokens, tokens)
-		present[m.Content] = true
-		presentTrimmed[strings.TrimSpace(m.Content)] = true
+		present[content] = true
+		presentTrimmed[strings.TrimSpace(content)] = true
 	}
 
 	mergedText := make(map[string]map[string]bool, len(result.Merges))
 	mergedRaw := make(map[string]string, len(result.Merges))
 	for _, m := range result.Merges {
-		if m.Text == "" || !present[m.Text] {
+		text, _ := memory.ClampContent(m.Text)
+		if text == "" || !present[text] {
 			continue
 		}
-		tokens := tokenize(m.Text)
+		tokens := tokenize(text)
 		for _, id := range m.IDs {
 			mergedText[memIDKey(id)] = tokens
-			mergedRaw[memIDKey(id)] = m.Text
+			mergedRaw[memIDKey(id)] = text
 		}
 	}
 

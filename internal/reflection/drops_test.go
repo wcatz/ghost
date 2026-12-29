@@ -113,6 +113,46 @@ func TestAuditGuardedDrops_MergedInputIsJudgedAgainstItsOwnMerge(t *testing.T) {
 	}
 }
 
+// TestAuditGuardedDrops_ClampsMergeTextBeforeScoring: the stored merge text is
+// cut to the content cap before it reaches the store, so the drop guard must
+// score each source against that clamped text. An over-cap merge that carries a
+// source only past the cut used to pass the guard, and then clamping removed the
+// source from the proposal while the replace deleted the source row.
+func TestAuditGuardedDrops_ClampsMergeTextBeforeScoring(t *testing.T) {
+	const contentA = "the quasar relay pinpoints the secret vault door"
+	const contentB = "the nebula worker restarts on config change"
+	srcA := memory.Memory{ID: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA01", Category: "fact", Content: contentA}
+	srcB := memory.Memory{ID: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA02", Category: "fact", Content: contentB}
+	input := ReflectionInput{ExistingMemories: []memory.Memory{srcA, srcB}}
+
+	// Both sources sit past the 8000-byte cut.
+	mergedBeyondCut := strings.Repeat("filler ", 1200) + contentA + " and " + contentB
+	if clamped, cut := memory.ClampContent(mergedBeyondCut); !cut || strings.Contains(clamped, contentA) || strings.Contains(clamped, contentB) {
+		t.Fatalf("fixture: clamped merge (%d bytes) still carries a source", len(clamped))
+	}
+	result := ReflectionResult{
+		Memories: []ReflectMemory{{Category: "fact", Content: mergedBeyondCut}},
+		Merges:   []Merge{{IDs: []string{srcA.ID, srcB.ID}, Text: mergedBeyondCut}},
+	}
+	if drops := AuditGuardedDrops(input, result); len(drops) != 2 {
+		t.Fatalf("an over-cap merge carrying neither source after the cut flagged %d source(s): %+v", len(drops), drops)
+	}
+
+	// A source inside the stored prefix still counts as carried.
+	nearStart := strings.Repeat("filler ", 1000) + contentA + " " + strings.Repeat("filler ", 300)
+	if clamped, cut := memory.ClampContent(nearStart); !cut || !strings.Contains(clamped, contentA) {
+		t.Fatalf("fixture: clamped merge (%d bytes) lost the early source", len(clamped))
+	}
+	result = ReflectionResult{
+		Memories: []ReflectMemory{{Category: "fact", Content: nearStart}},
+		Merges:   []Merge{{IDs: []string{srcA.ID, srcB.ID}, Text: nearStart}},
+	}
+	drops := AuditGuardedDrops(input, result)
+	if len(drops) != 1 || drops[0].ID != srcB.ID {
+		t.Fatalf("over-cap merge carrying only its early source flagged %+v, want only %s", drops, srcB.ID)
+	}
+}
+
 // TestRetainGuardedDrops_CarriesFieldsVerbatim: retention must not launder the
 // memory. Content stays byte-identical so ReplaceNonManual's exact-content
 // reuse matches the original row and its embedding/links survive (#452), and
