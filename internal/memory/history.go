@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 
 	sqlite "modernc.org/sqlite"
@@ -56,7 +55,16 @@ var (
 	historyRowsCap = 20000
 )
 
-const historyBatchSize = 500
+const (
+	historyBatchSize = 500
+
+	historyMinRowIDQuery    = `SELECT min(rowid) FROM memory_history`
+	historyMaxRowIDQuery    = `SELECT max(rowid) FROM memory_history`
+	historyRowCountQuery    = `SELECT count(*) FROM memory_history`
+	historyEvictOldestQuery = `DELETE FROM memory_history WHERE rowid IN (
+		SELECT rowid FROM memory_history ORDER BY rowid ASC LIMIT ?
+	)`
+)
 
 var errHistoryNoMemory = errors.New("no live memory row")
 
@@ -496,6 +504,47 @@ func linkSuccessorTx(ctx context.Context, tx *sql.Tx, oldID, successorID string)
 	return nil
 }
 
+// rowidSpanWithinCapTx reports whether a table's rowid span is at most cap rows
+// wide. Unique rowids in a span of cap cannot hold more than cap rows, so the
+// below-cap path never scans the table: min(rowid) and max(rowid) are two
+// separate constant-time seeks.
+func rowidSpanWithinCapTx(ctx context.Context, tx *sql.Tx, minQuery, maxQuery string, cap int64) (bool, error) {
+	var minID sql.NullInt64
+	if err := tx.QueryRowContext(ctx, minQuery).Scan(&minID); err != nil {
+		return false, fmt.Errorf("read min rowid: %w", err)
+	}
+	var maxID sql.NullInt64
+	if err := tx.QueryRowContext(ctx, maxQuery).Scan(&maxID); err != nil {
+		return false, fmt.Errorf("read max rowid: %w", err)
+	}
+	if !minID.Valid || !maxID.Valid {
+		return true, nil
+	}
+	return maxID.Int64-minID.Int64 < cap, nil
+}
+
+func pruneHistoryStoreCapTx(ctx context.Context, tx *sql.Tx) error {
+	within, err := rowidSpanWithinCapTx(ctx, tx, historyMinRowIDQuery, historyMaxRowIDQuery, int64(historyRowsCap))
+	if err != nil {
+		return fmt.Errorf("probe history table span: %w", err)
+	}
+	if within {
+		return nil
+	}
+	var total int64
+	if err := tx.QueryRowContext(ctx, historyRowCountQuery).Scan(&total); err != nil {
+		return fmt.Errorf("count history rows: %w", err)
+	}
+	excess := total - int64(historyRowsCap)
+	if excess <= 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, historyEvictOldestQuery, excess); err != nil {
+		return fmt.Errorf("cap history table size: %w", err)
+	}
+	return nil
+}
+
 func pruneHistoryTx(ctx context.Context, tx *sql.Tx, ids []string) error {
 	for len(ids) > 0 {
 		batch := ids
@@ -513,38 +562,22 @@ func pruneHistoryTx(ctx context.Context, tx *sql.Tx, ids []string) error {
 		args = append(args, historyVersionsPerMemory)
 
 		rows, err := tx.QueryContext(ctx, `
-			SELECT 'over', memory_id FROM memory_history
+			SELECT memory_id FROM memory_history
 			WHERE memory_id IN (`+strings.Join(placeholders, ",")+`)
 			GROUP BY memory_id
 			HAVING count(*) > ?
-			UNION ALL
-			SELECT 'max', COALESCE(CAST(max(rowid) AS TEXT), '0') FROM memory_history
 		`, args...)
 		if err != nil {
 			return fmt.Errorf("probe history growth: %w", err)
 		}
-		var (
-			over   []string
-			newest int64
-			sawMax bool
-		)
+		var over []string
 		for rows.Next() {
-			var kind, value string
-			if err := rows.Scan(&kind, &value); err != nil {
+			var id string
+			if err := rows.Scan(&id); err != nil {
 				rows.Close() //nolint:errcheck
 				return fmt.Errorf("scan history growth probe: %w", err)
 			}
-			switch kind {
-			case "over":
-				over = append(over, value)
-			case "max":
-				v, convErr := strconv.ParseInt(value, 10, 64)
-				if convErr != nil {
-					rows.Close() //nolint:errcheck
-					return fmt.Errorf("parse newest history rowid %q: %w", value, convErr)
-				}
-				newest, sawMax = v, true
-			}
+			over = append(over, id)
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close() //nolint:errcheck
@@ -575,12 +608,8 @@ func pruneHistoryTx(ctx context.Context, tx *sql.Tx, ids []string) error {
 			}
 		}
 
-		if sawMax && newest > int64(historyRowsCap) {
-			if _, err := tx.ExecContext(ctx,
-				`DELETE FROM memory_history WHERE rowid <= ?`, newest-int64(historyRowsCap),
-			); err != nil {
-				return fmt.Errorf("cap history table size: %w", err)
-			}
+		if err := pruneHistoryStoreCapTx(ctx, tx); err != nil {
+			return err
 		}
 	}
 	return nil

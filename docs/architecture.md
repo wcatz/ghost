@@ -1214,21 +1214,35 @@ clock, and neither can be lost to a crash between the write and its cleanup:
 2. **Across the store**, only the newest 20 000 rows survive (`historyRowsCap`).
    The per-memory bound cannot do this job — every created-then-dropped memory is
    a distinct `memory_id` with a couple of rows of its own, and one applied
-   reflection can churn the whole non-manual corpus. The cap is a rowid window
-   rather than an `ORDER BY` over the table: an implicit rowid is `max(rowid)+1`
-   and is never reused, so rowid order *is* insertion order.
+   reflection can churn the whole non-manual corpus. The cap is the newest
+   20 000 rows in rowid order, not a rowid-value cutoff: an implicit rowid is
+   `max(rowid)+1` and is never reused, so rowid order *is* insertion order, but
+   deleting rows (`ghost history purge`, project delete, history compaction)
+   leaves rowid gaps, so a value like `max(rowid) - historyRowsCap` says nothing
+   about how many rows survive below it. The store cap is checked with a
+   constant-time span first (`min(rowid)` and `max(rowid)` are two separate
+   seeks; a span of at most `historyRowsCap` cannot hold more than the cap rows,
+   so the below-cap path does nothing and never scans the table). Once an append
+   puts the span over the cap, the rows are counted once and exactly
+   `count - historyRowsCap` rows are deleted with an ascending rowid `LIMIT`, so
+   only the oldest excess rows go.
 
-Both questions are asked in **one** statement, and each `DELETE` behind them runs
-only when the answer says a cap is actually exceeded (`pruneHistoryTx`). That is
-not tidiness. This runs inside the caller's write transaction, so everything it
-adds is time the write lock is held, and the write lock is the one resource
-concurrent writers queue for — see the concurrency contract above. A first
-version that ran the windowed `DELETE` and a separate `max(rowid)` probe on every
-append added three statements to every save, and `TestConcurrentProcessesMixedReadWrite`
-began failing with `SQLITE_BUSY` at `BEGIN IMMEDIATE`: `busy_timeout(5000)` is a
-bound, not a guarantee, and a per-upsert statement that looks free in a
-one-process test is what reaches it. A memory under the cap and a table under the
-global cap are the normal state, and then the only statement is the probe.
+The per-memory question is one statement, and the store-cap question adds the two
+constant-time seeks before a count or `DELETE` can run (`pruneHistoryTx`), with
+each `DELETE` behind them running only when the answer says a cap is actually
+exceeded. That is not tidiness. This runs inside the caller's write transaction,
+so everything it adds is time the write lock is held, and the write lock is the
+one resource concurrent writers queue for — see the concurrency contract above.
+A first version that ran the windowed `DELETE` and a separate growth probe on
+every append added three statements to every save, and
+`TestConcurrentProcessesMixedReadWrite` began failing with `SQLITE_BUSY` at
+`BEGIN IMMEDIATE`: `busy_timeout(5000)` is a bound, not a guarantee, and a
+per-upsert statement that looks free in a one-process test is what reaches it. A
+memory under the cap and a contiguous table under the global cap are the normal
+state, so the below-cap path pays only the per-memory query and the two rowid
+seeks. A table with rowid gaps pays one covering-index count per capped append,
+on purpose, to avoid a schema change: the span check cannot clear a gapped table,
+and `max(rowid)` says nothing about how many rows survive below it.
 
 Two more decisions on that same critical section, both measured rather than
 assumed:
