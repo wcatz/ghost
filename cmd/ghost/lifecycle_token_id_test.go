@@ -47,6 +47,14 @@ func TestLifecycleReportsWithholdTokenShapedMemoryID(t *testing.T) {
 		}
 		out := resolveMarkReport("proj", res, true)
 		assertWithheld(t, "resolveMarkReport", out)
+		for _, want := range []string{"withheld from this report by the token guard", "supply it directly to --only or --only-file"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("resolveMarkReport missing truthful token explanation %q:\n%s", want, out)
+			}
+		}
+		if strings.Contains(out, "No surface can name") || strings.Contains(out, "cannot be carried by --only") {
+			t.Errorf("resolveMarkReport still claims a token-shaped id cannot be carried:\n%s", out)
+		}
 	})
 
 	t.Run("supersedeWithdrawReport", func(t *testing.T) {
@@ -112,5 +120,11 @@ func TestLifecycleReportsWithholdTokenShapedMemoryID(t *testing.T) {
 		}
 		out := supersedeReassessFollowup("proj", []string{token, ordinary}, path)
 		assertWithheld(t, "supersedeReassessFollowup", out)
+		if !strings.Contains(out, "withheld from this report by the token guard") {
+			t.Errorf("supersedeReassessFollowup missing truthful token explanation:\n%s", out)
+		}
+		if strings.Contains(out, "No surface can name") || strings.Contains(out, "no form can carry") {
+			t.Errorf("supersedeReassessFollowup still claims a token-shaped id cannot be carried:\n%s", out)
+		}
 	})
 }

@@ -3,6 +3,7 @@ package resolve
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"os"
 	"strings"
@@ -380,5 +381,39 @@ func TestMarkCrossProjectRefusalWithholdsTokenShapedProjectOperands(t *testing.T
 	want := memory.RefusalArg("project_id", storedProject)
 	if strings.Count(msg, want) != 2 {
 		t.Fatalf("cross-project refusal guarded %d of 2 project operands: %s", strings.Count(msg, want), msg)
+	}
+}
+
+type failingWriteMarkStore struct {
+	id  string
+	mem memory.Memory
+}
+
+func (s failingWriteMarkStore) MemoryIDsByIDPrefix(context.Context, string, string) ([]string, error) {
+	return []string{s.id}, nil
+}
+
+func (s failingWriteMarkStore) GetByIDs(context.Context, []string) ([]memory.Memory, error) {
+	return []memory.Memory{s.mem}, nil
+}
+
+func (s failingWriteMarkStore) MarkResolved(context.Context, string, []string, memory.Provenance) ([]string, error) {
+	return nil, errors.New("write failed")
+}
+
+func TestMarkWriteFailureWithholdsTokenShapedProjectID(t *testing.T) {
+	tokenProject := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	id := "ordinary-memory-id-1234567890"
+	store := failingWriteMarkStore{id: id, mem: memory.Memory{ID: id, ProjectID: tokenProject, Category: "fact"}}
+	_, err := Mark(context.Background(), store, MarkRequest{ProjectID: tokenProject, Refs: []string{id}, Apply: true}, markLogger())
+	if err == nil {
+		t.Fatal("Mark reported success when the write failed")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenProject) || strings.Contains(msg, tokenProject[:8]) {
+		t.Fatalf("write failure leaked a token-shaped project id: %s", msg)
+	}
+	if !strings.Contains(msg, memory.GuardedText("project_id", tokenProject)) {
+		t.Fatalf("write failure missing guarded project id: %s", msg)
 	}
 }

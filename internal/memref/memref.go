@@ -95,7 +95,7 @@ func inProject(scope string) string {
 	if scope == "" {
 		return ""
 	}
-	return " in project " + scope
+	return " in project " + memory.GuardedText("project_id", scope)
 }
 
 func renderIDs(ids []string) string {

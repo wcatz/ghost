@@ -556,3 +556,18 @@ func TestAmbiguousRefusalWithholdsTokenShapedRefOperand(t *testing.T) {
 		t.Fatalf("ambiguous refusal missing guarded ref operand: %s", msg)
 	}
 }
+
+func TestNoMatchRefusalWithholdsTokenShapedProjectScope(t *testing.T) {
+	tokenProject := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	_, err := Resolve(context.Background(), &fakeStore{}, tokenProject, "id", "abcdef12")
+	if err == nil {
+		t.Fatal("Resolve accepted a ref with no matches")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenProject) || strings.Contains(msg, tokenProject[:8]) {
+		t.Fatalf("no-match refusal leaked a token-shaped project scope: %s", msg)
+	}
+	if !strings.Contains(msg, memory.GuardedText("project_id", tokenProject)) {
+		t.Fatalf("no-match refusal missing guarded project scope: %s", msg)
+	}
+}

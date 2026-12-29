@@ -350,3 +350,23 @@ func TestWithheldProjectIsQuotedInEveryCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestUnnameableExplanationSeparatesNewlineAndTokenReasons(t *testing.T) {
+	token := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	tokenText := UnnameableExplanation([]string{token})
+	if strings.Contains(tokenText, "no --only or --only-file form can carry") || strings.Contains(tokenText, "rewritten") {
+		t.Fatalf("token-shaped explanation claims the id cannot be carried or requires a rewrite: %s", tokenText)
+	}
+	for _, want := range []string{"withheld from this report by the token guard", "supply it directly to --only or --only-file"} {
+		if !strings.Contains(tokenText, want) {
+			t.Fatalf("token-shaped explanation missing %q: %s", want, tokenText)
+		}
+	}
+	newlineText := UnnameableExplanation([]string{"two\nlines"})
+	if !strings.Contains(newlineText, "no --only or --only-file form can carry") || !strings.Contains(newlineText, "rewritten") {
+		t.Fatalf("newline explanation lost the no-form wording: %s", newlineText)
+	}
+	if strings.Contains(newlineText, "withheld from this report") {
+		t.Fatalf("newline explanation wrongly claims token withholding: %s", newlineText)
+	}
+}

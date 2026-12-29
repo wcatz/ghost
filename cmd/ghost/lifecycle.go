@@ -5025,9 +5025,7 @@ func resolveMarkReport(projectName string, res resolve.MarkResult, apply bool) s
 				b.WriteString(viaFileText)
 			}
 			if len(unnameable) > 0 {
-				fmt.Fprintf(&b, "  (%d id(s) cannot be carried by --only or --only-file (a newline in the id, or an id\n"+
-					"   the token guard withholds), so they stay resolved until the row is rewritten — delete and\n"+
-					"   re-save the memory)\n", len(unnameable))
+				fmt.Fprintf(&b, "  (%s)\n", followup.UnnameableExplanation(unnameable))
 				b.WriteString(unnameableText)
 			}
 		}

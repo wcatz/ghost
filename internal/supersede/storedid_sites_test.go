@@ -462,3 +462,19 @@ func (p *flakyClassifyProvider) Classify(_ context.Context, _, _ string) (string
 	}
 	return "", errHarnessDown
 }
+
+func TestWithdrawNoLiveLinkWithholdsTokenShapedProjectID(t *testing.T) {
+	tokenProject := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	s := renderStoreWithPair()
+	_, err := Withdraw(context.Background(), s, tokenProject, []WithdrawPair{{Source: tokenShapedStoredID, Target: ordinaryStoredID}}, true, nil)
+	if err == nil {
+		t.Fatal("Withdraw accepted a pair with no live link")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenProject) || strings.Contains(msg, tokenProject[:8]) {
+		t.Fatalf("no-live-link refusal leaked a token-shaped project id: %s", msg)
+	}
+	if !strings.Contains(msg, memory.GuardedText("project_id", tokenProject)) {
+		t.Fatalf("no-live-link refusal missing guarded project id: %s", msg)
+	}
+}

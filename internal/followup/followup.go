@@ -77,6 +77,37 @@ func ResolveCommand(projectName string, ids []string) (cmd string, viaFile, unna
 	return fmt.Sprintf("ghost resolve %s --reassess --only %s --apply", project, strings.Join(quoted, ",")), viaFile, unnameable
 }
 
+// UnnameableCounts splits the uncarried ids into those holding a newline (which
+// no selector form can carry) and token-shaped ids (which are withheld from the
+// printed report by the token guard).
+func UnnameableCounts(ids []string) (newline, token int) {
+	for _, id := range ids {
+		if _, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+			token++
+			continue
+		}
+		if strings.ContainsAny(id, "\n\r") {
+			newline++
+		}
+	}
+	return newline, token
+}
+
+// UnnameableExplanation states why each uncarried id was left out of a printed
+// repair, keeping the no-form-can-carry claim to newline ids and saying a
+// token-shaped id is only withheld from this report.
+func UnnameableExplanation(ids []string) string {
+	newline, token := UnnameableCounts(ids)
+	var parts []string
+	if newline > 0 {
+		parts = append(parts, fmt.Sprintf("%d id(s) hold a newline, which no --only or --only-file form can carry; those stay resolved until the row is rewritten — delete and re-save the memory, or re-import it under an id without a newline", newline))
+	}
+	if token > 0 {
+		parts = append(parts, fmt.Sprintf("%d id(s) are token-shaped and withheld from this report by the token guard; if you already know the full id, supply it directly to --only or --only-file to run the repair", token))
+	}
+	return strings.Join(parts, "; ")
+}
+
 // RenderUncarriedIDs renders the uncarried id buckets as indented lines.
 func RenderUncarriedIDs(viaFile, unnameable []string) (viaFileText, unnameableText string) {
 	return uncarriedIDLines(viaFile), uncarriedIDLines(unnameable)
