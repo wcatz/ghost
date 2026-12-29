@@ -100,7 +100,7 @@ func UnnameableExplanation(ids []string) string {
 	newline, token := UnnameableCounts(ids)
 	var parts []string
 	if newline > 0 {
-		parts = append(parts, fmt.Sprintf("%d id(s) hold a newline, which no --only or --only-file form can carry; those stay resolved until the row is rewritten — delete and re-save the memory, or re-import it under an id without a newline", newline))
+		parts = append(parts, fmt.Sprintf("%d id(s) can be named by NO surface — the id holds a newline, which both --only (it splits on commas) and --only-file (one id per line) cannot carry. These memories stay resolved until the row is rewritten: delete and re-save the memory, or re-import it under an id with no newline", newline))
 	}
 	if token > 0 {
 		parts = append(parts, fmt.Sprintf("%d id(s) are token-shaped and withheld from this report by the token guard; if you already know the full id, supply it directly to --only or --only-file to run the repair", token))

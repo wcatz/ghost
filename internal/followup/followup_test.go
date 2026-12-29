@@ -363,7 +363,7 @@ func TestUnnameableExplanationSeparatesNewlineAndTokenReasons(t *testing.T) {
 		}
 	}
 	newlineText := UnnameableExplanation([]string{"two\nlines"})
-	if !strings.Contains(newlineText, "no --only or --only-file form can carry") || !strings.Contains(newlineText, "rewritten") {
+	if !strings.Contains(newlineText, "NO surface") || !strings.Contains(newlineText, "These memories stay resolved") || !strings.Contains(newlineText, "rewritten") {
 		t.Fatalf("newline explanation lost the no-form wording: %s", newlineText)
 	}
 	if strings.Contains(newlineText, "withheld from this report") {
