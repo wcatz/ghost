@@ -2,12 +2,17 @@ package memory
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"math/rand"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	sqlite "modernc.org/sqlite"
 )
 
 // legacyPassiveWindow is the query the fetch used to run: the policy's order
@@ -520,5 +525,96 @@ func TestPassiveThresholdScanRanksDatedFactsOnTheDecayCurve(t *testing.T) {
 	}
 	if want := legacyPassiveWindow(t, st, pol, req, cols); !eqStrings(idsOfMemories(got), want) {
 		t.Fatalf("window %v differs from the SQL order %v", idsOfMemories(got), want)
+	}
+}
+
+// TestPassiveKeyScanGlobsOnlyFactContent pins that the date GLOB is evaluated
+// only for rows whose category is fact. SQLite evaluates the operands of a
+// plain `AND` before combining them, so the guard must select the expression
+// with CASE; a non-fact row's content must never reach the glob function.
+func TestPassiveKeyScanGlobsOnlyFactContent(t *testing.T) {
+	const datedPattern = `*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*`
+	datedRe := regexp.MustCompile(`[0-9]{4}-[0-9]{2}-[0-9]{2}`)
+	var seen []string
+	drv := &sqlite.Driver{}
+	if err := drv.RegisterDeterministicScalarFunction("glob", 2,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			pattern, _ := args[0].(string)
+			content, _ := args[1].(string)
+			if pattern != datedPattern {
+				t.Errorf("glob called with pattern %q, want the dated-fact pattern %q", pattern, datedPattern)
+			}
+			seen = append(seen, content)
+			if datedRe.MatchString(content) {
+				return int64(1), nil
+			}
+			return int64(0), nil
+		}); err != nil {
+		t.Fatalf("register glob: %v", err)
+	}
+	driverName := fmt.Sprintf("ghost-glob-witness-%d", time.Now().UnixNano())
+	sql.Register(driverName, drv)
+	db, err := sql.Open(driverName, ":memory:")
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`CREATE TABLE memories (
+		id TEXT, project_id TEXT, importance REAL, pinned INTEGER,
+		category TEXT, content TEXT, created_at TEXT, updated_at TEXT,
+		resolved_at TEXT
+	)`); err != nil {
+		t.Fatalf("create memories: %v", err)
+	}
+	rows := []struct {
+		id, category, content string
+	}{
+		{"fact-dated", "fact", "cutover finished on 2023-01-01"},
+		{"fact-plain", "fact", "the ledger uses double entry"},
+		{"gotcha-dated", "gotcha", "a gotcha mentioning 2023-01-01"},
+		{"gotcha-plain", "gotcha", "an ordinary gotcha note"},
+		{"preference", "preference", "prefer 2024-02-02 dates"},
+	}
+	for i, r := range rows {
+		if _, err := db.Exec(`INSERT INTO memories
+			(id, project_id, importance, pinned, category, content, created_at, updated_at)
+			VALUES (?, 'proj', ?, 0, ?, ?, '2026-01-01 00:00:00', '2026-01-01 00:00:00')`,
+			r.id, 0.9-float64(i)*0.1, r.category, r.content); err != nil {
+			t.Fatalf("insert %s: %v", r.id, err)
+		}
+	}
+	pol := projectPassivePolicy()
+	req := passiveRequest("proj", pol)
+	req.Now = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	cols := passiveColumns{}
+	q, args := passiveKeyScanSQL(pol, req, cols, false)
+	got, err := db.Query(q, args...)
+	if err != nil {
+		t.Fatalf("passive key scan: %v", err)
+	}
+	defer got.Close() //nolint:errcheck
+	for got.Next() {
+		var id, category, createdAt, updatedAt, retention string
+		var importance float64
+		var pinned, dated int
+		if err := got.Scan(&id, &importance, &pinned, &category, &dated, &createdAt, &updatedAt, &retention); err != nil {
+			t.Fatalf("scan key: %v", err)
+		}
+		wantDated := id == "fact-dated"
+		if (dated == 1) != wantDated {
+			t.Errorf("%s dated = %d, want %v", id, dated, wantDated)
+		}
+	}
+	if err := got.Err(); err != nil {
+		t.Fatalf("iterate keys: %v", err)
+	}
+	var want []string
+	for _, r := range rows {
+		if r.category == "fact" {
+			want = append(want, r.content)
+		}
+	}
+	if !eqStrings(seen, want) {
+		t.Errorf("glob evaluated on content %v, want only fact content %v", seen, want)
 	}
 }
