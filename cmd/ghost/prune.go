@@ -210,21 +210,31 @@ func splitPruneCandidates(candidates []memory.PruneCandidate, removedIDs []strin
 	return removed, spared
 }
 
+// pruneStampLabel renders a stored prune stamp as a line label: the guard
+// placeholder when it is token-shaped, otherwise assemble.Label.
+func pruneStampLabel(stamp string) string {
+	if placeholder, withheld := memory.TokenGuardPlaceholder("stamp", stamp); withheld {
+		return placeholder
+	}
+	return assemble.Label(stamp)
+}
+
 func printPruneRow(w io.Writer, c memory.PruneCandidate, indent string) error {
 	if c.Category == "" && c.Retention == "" && c.ExpiresAt == "" {
 		_, err := fmt.Fprintf(w, "%s%s  removed after the preview scan — it matched the prune when its batch reached it\n",
 			indent, assemble.Token(c.ID))
 		return err
 	}
-	activity := c.ActivityAt
-	if activity == "" {
-		activity = "(no recorded activity)"
+	activity := "(no recorded activity)"
+	if c.ActivityAt != "" {
+		activity = pruneStampLabel(c.ActivityAt)
 	}
-	if _, err := fmt.Fprintf(w, "%s%s  %s  %s  expired %s  last touched %s", indent, assemble.Token(c.ID), c.Category, c.Retention, c.ExpiresAt, activity); err != nil {
+	if _, err := fmt.Fprintf(w, "%s%s  %s  %s  expired %s  last touched %s",
+		indent, assemble.Token(c.ID), c.Category, c.Retention, pruneStampLabel(c.ExpiresAt), activity); err != nil {
 		return err
 	}
 	if c.GraceFrom != "" && c.GraceFrom != c.ExpiresAt {
-		if _, err := fmt.Fprintf(w, "  grace from %s", c.GraceFrom); err != nil {
+		if _, err := fmt.Fprintf(w, "  grace from %s", pruneStampLabel(c.GraceFrom)); err != nil {
 			return err
 		}
 	}
