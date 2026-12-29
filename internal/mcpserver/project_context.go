@@ -108,8 +108,12 @@ func projectContextMemoryMeasure(projectID string, ownLimit, globalLimit, budget
 		var p []responsePart
 		p = append(p, responseItemSection(responsePartsLen(p), memorySectionHeading, ownM, ownLineM)...)
 		p = append(p, responseItemSection(responsePartsLen(p), globalSectionHeading, globalsM, foldedOwnM+globalLineM)...)
+		n := responsePartsLen(p)
+		if len(items) > 0 {
+			n += len(dataDelimiterFraming)
+		}
 		cut, pinned := assemblerBudgetCuts(trace)
-		return responsePartsLen(p) + projectContextNoticeReserve(cut, pinned, budget, items, "")
+		return n + projectContextNoticeReserve(cut, pinned, budget, items, "")
 	}
 }
 
@@ -478,15 +482,14 @@ func projectNotRegisteredAsOf(asked string, asOf time.Time) string {
 		recallProjectPrefaceName(asked), memory.FormatAsOfInstant(asOf))
 }
 
-func projectContextFixedParts(decisions []memory.Decision, learned string) []responsePart {
+func projectContextFixedParts(decisions []memory.Decision, learned string, noted bool) []responsePart {
 	var parts []responsePart
-	noted := false
 	note := func() string {
 		if noted {
 			return ""
 		}
 		noted = true
-		return dataDelimiterNote + "\n\n"
+		return dataDelimiterFraming
 	}
 	if len(decisions) > 0 {
 		head := "\n\n## Recent Decisions\n\n" + note()
@@ -577,6 +580,7 @@ func (s *Server) projectContextOwnRowsNote(ctx context.Context, projectID string
 // cut, and is -1 when there is none.
 func (s *Server) projectContextParts(ctx context.Context, projectID string, limit int, learned string) (parts []responsePart, memories assemble.Result, summaryAt int, err error) {
 	summaryAt = -1
+	hasRows := false
 	if projectID != "" {
 		budget := projectContextBudget(projectID, limit)
 		budget.MaxBytes = projectContextFitCap(s.searchResponseCap())
@@ -592,14 +596,18 @@ func (s *Server) projectContextParts(ctx context.Context, projectID string, limi
 				globalLine = ""
 			}
 			var p []responsePart
-			if (len(own) > 0 || len(globals) > 0) && learned == "" {
+			hasRows := len(own) > 0 || len(globals) > 0
+			if hasRows {
 				p = append(p, responsePart{text: dataDelimiterNote})
 			}
 			p = append(p, responseItemSection(responsePartsLen(p), memorySectionHeading, own, ownLine)...)
 			p = append(p, responseItemSection(responsePartsLen(p), globalSectionHeading, globals, foldedOwn+globalLine)...)
 			var extraNotes string
 			if learned != "" {
-				head := "\n\n## Learned Context\n\n" + dataDelimiterNote + "\n\n"
+				head := "\n\n## Learned Context\n\n"
+				if !hasRows {
+					head += dataDelimiterFraming
+				}
 				body := quoteData(learned)
 				if len(body) > s.searchResponseCap()/projectLearnedCutShare {
 					extraNotes = projectLearnedCutNote
@@ -623,15 +631,19 @@ func (s *Server) projectContextParts(ctx context.Context, projectID string, limi
 			ownLine += projectContextGlobalNoneLine(memories.Trace.PinnedCut[memory.GlobalProjectID])
 			globalLine = ""
 		}
-		if (len(own) > 0 || len(globals) > 0) && learned == "" {
+		if len(own) > 0 || len(globals) > 0 {
 			parts = append(parts, responsePart{text: dataDelimiterNote})
+			hasRows = true
 		}
 		parts = append(parts, responseItemSection(responsePartsLen(parts), memorySectionHeading, own, ownLine)...)
 		parts = append(parts, responseItemSection(responsePartsLen(parts), globalSectionHeading, globals, foldedOwn+globalLine)...)
 	}
 
 	if learned != "" {
-		head := "\n\n## Learned Context\n\n" + dataDelimiterNote + "\n\n"
+		head := "\n\n## Learned Context\n\n"
+		if !hasRows {
+			head += dataDelimiterFraming
+		}
 		body := quoteData(learned)
 		if len(body) > s.searchResponseCap()/projectLearnedCutShare {
 			summaryAt = len(parts) + 1
