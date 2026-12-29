@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wcatz/ghost/internal/assemble"
+	"github.com/wcatz/ghost/internal/config"
 	"github.com/wcatz/ghost/internal/memory"
 	"github.com/wcatz/ghost/internal/reflection"
 )
@@ -26,14 +27,14 @@ type OverdueProject struct {
 }
 
 // OverdueMaintenanceProjects returns projects whose maintenance is overdue.
-func OverdueMaintenanceProjects(ctx context.Context, store *memory.Store, dataDir string, now time.Time, minInterval time.Duration, clearsConsolidatableSet bool) ([]OverdueProject, error) {
+func OverdueMaintenanceProjects(ctx context.Context, store *memory.Store, dataDir string, now time.Time, minInterval time.Duration, reflectionCfg config.ReflectionConfig) ([]OverdueProject, error) {
 	if store == nil {
 		return nil, nil
 	}
 	if dataDir == "" {
 		return nil, nil
 	}
-	if !clearsConsolidatableSet {
+	if !reflectionCfg.ClearsConsolidatableSet() {
 		return nil, nil
 	}
 	noCooldown := minInterval <= 0
@@ -41,30 +42,37 @@ func OverdueMaintenanceProjects(ctx context.Context, store *memory.Store, dataDi
 	if err != nil {
 		return nil, err
 	}
-	counts, err := store.ConsolidatableCounts(ctx)
+	totalCounts, err := store.ConsolidatableCounts(ctx)
 	if err != nil {
 		return nil, err
+	}
+	clearableCounts := totalCounts
+	if !reflectionCfg.AutoReflect {
+		clearableCounts, err = store.ResolvableConsolidatableCounts(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var out []OverdueProject
 	for _, p := range projects {
 		if p.ID == memory.GlobalProjectID {
 			continue
 		}
-		n := counts[p.ID]
-		if n == 0 {
+		total := totalCounts[p.ID]
+		if total == 0 || clearableCounts[p.ID] == 0 {
 			continue
 		}
 		if !safeProjectIDComponent(p.ID) {
 			out = append(out, OverdueProject{
 				ID:          p.ID,
 				Name:        p.Name,
-				Count:       n,
+				Count:       total,
 				MinInterval: minInterval,
 				UnsafeID:    true,
 			})
 			continue
 		}
-		if n > reflection.MaxConsolidationInput {
+		if total > reflection.MaxConsolidationInput {
 			continue
 		}
 		pidPath := filepath.Join(dataDir, "lifecycle-"+p.ID+".pid")
@@ -82,7 +90,7 @@ func OverdueMaintenanceProjects(ctx context.Context, store *memory.Store, dataDi
 			out = append(out, OverdueProject{
 				ID:          p.ID,
 				Name:        p.Name,
-				Count:       n,
+				Count:       total,
 				LastRun:     lastRun,
 				HasLastRun:  true,
 				MinInterval: minInterval,
@@ -91,7 +99,7 @@ func OverdueMaintenanceProjects(ctx context.Context, store *memory.Store, dataDi
 			out = append(out, OverdueProject{
 				ID:          p.ID,
 				Name:        p.Name,
-				Count:       n,
+				Count:       total,
 				HasLastRun:  false,
 				MinInterval: minInterval,
 			})
