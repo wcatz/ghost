@@ -90,6 +90,7 @@ type emission struct {
 	content  string
 	category string
 	restates string
+	replaces []string
 }
 
 func claimedRows(input []memory.Memory, emitted []emission) map[string]bool {
@@ -134,6 +135,40 @@ func claimedRows(input []memory.Memory, emitted []emission) map[string]bool {
 			reusable[content] = append(bucket[:j:j], bucket[j+1:]...)
 			break
 		}
+	}
+	// An emission prefers a row among the sources it names before the generic
+	// text-keyed pick, as the replace's takeOwnSourceReusableRow does.
+	for i, e := range emitted {
+		if handled[i] {
+			continue
+		}
+		bucket := reusable[e.content]
+		if len(bucket) == 0 {
+			continue
+		}
+		own := make(map[string]bool, len(e.replaces))
+		for _, id := range e.replaces {
+			own[memIDKey(id)] = true
+		}
+		pick := -1
+		for j, c := range bucket {
+			if !own[memIDKey(c.id)] {
+				continue
+			}
+			if pick < 0 {
+				pick = j
+			}
+			if c.category == e.category {
+				pick = j
+				break
+			}
+		}
+		if pick < 0 {
+			continue
+		}
+		claimed[memIDKey(bucket[pick].id)] = true
+		handled[i] = true
+		reusable[e.content] = append(bucket[:pick:pick], bucket[pick+1:]...)
 	}
 	for i, e := range emitted {
 		if handled[i] {
@@ -330,7 +365,8 @@ func AccountInputs(input ReflectionInput, result ReflectionResult, guarded []Dro
 			continue
 		}
 		clamped, _ := memory.ClampContent(m.Content)
-		emitted = append(emitted, emission{content: clamped, category: m.Category, restates: m.RestatesID})
+		emitted = append(emitted, emission{content: clamped, category: m.Category,
+			restates: m.RestatesID, replaces: emissionReplaces(m, replaced)})
 	}
 	claimed := claimedRows(rows, emitted)
 

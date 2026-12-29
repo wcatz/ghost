@@ -30,6 +30,25 @@ func TestClaimedRowsClaimsRestatedRowsBeforeTextReuse(t *testing.T) {
 	}
 }
 
+// TestClaimedRowsPrefersOwnSourceRowBeforeTextReuse pins the next step of the
+// store's reuse order: an emission takes a row among the sources it names
+// before falling back to the category-or-oldest pick from every row with the
+// same text.
+func TestClaimedRowsPrefersOwnSourceRowBeforeTextReuse(t *testing.T) {
+	input := []memory.Memory{
+		{ID: "a1", Category: "fact", Content: "same text", CreatedAt: "2026-01-01 00:00:00"},
+		{ID: "a2", Category: "fact", Content: "same text", CreatedAt: "2026-01-02 00:00:00"},
+		{ID: "a3", Category: "fact", Content: "other text", CreatedAt: "2026-01-03 00:00:00"},
+	}
+	emitted := []emission{
+		{content: "same text", category: "fact", replaces: []string{"a2", "a3"}},
+	}
+	claimed := claimedRows(input, emitted)
+	if !claimed[memIDKey("a2")] || claimed[memIDKey("a1")] || claimed[memIDKey("a3")] {
+		t.Errorf("claimedRows = %v, want only a2 claimed: it is the emission's own source with the same text", claimed)
+	}
+}
+
 // decisionLinks is n distinct decision links joined the way a consolidation
 // successor stores them, starting at from so two rows can carry disjoint sets.
 func decisionLinks(from, n int) string {
