@@ -350,3 +350,40 @@ func TestPrintPruneNamesTheGraceBasisWithoutClaimingItWasATouch(t *testing.T) {
 		}
 	})
 }
+
+// TestPruneReportDoesNotPromiseEveryTombstoneSurvivesTheHistoryCap: the applied
+// report and the usage text used to say ghost history still reports every
+// removed row. memory_history keeps only its newest 20000 rows, so a prune that
+// removes more than that evicts its own oldest delete tombstones in the same
+// run, and ghost history then reports the no-record/pruned message for them.
+// The report must keep the phase=delete wording and name the cap rather than
+// promise something the table cannot keep.
+func TestPruneReportDoesNotPromiseEveryTombstoneSurvivesTheHistoryCap(t *testing.T) {
+	var out bytes.Buffer
+	if err := printPrune(&out, pruneView{
+		Applied:    true,
+		Grace:      168 * time.Hour,
+		Candidates: []memory.PruneCandidate{{ID: "row-1", ProjectID: "p", Category: "fact", Content: "an expired session note", Retention: memory.RetentionSession, ExpiresAt: "2026-09-01 10:00:00", ActivityAt: "2026-08-20 09:00:00"}},
+		Removed:    1,
+		RemovedIDs: []string{"row-1"},
+	}); err != nil {
+		t.Fatalf("printPrune: %v", err)
+	}
+	report := out.String()
+	if strings.Contains(report, "still reports each one") {
+		t.Errorf("the applied report promises every removed row remains in history:\n%s", report)
+	}
+	for _, want := range []string{"phase=delete", "20000"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the applied report does not say %q:\n%s", want, report)
+		}
+	}
+	for _, want := range []string{"20000", "evict"} {
+		if !strings.Contains(pruneUsage, want) {
+			t.Errorf("pruneUsage does not say %q:\n%s", want, pruneUsage)
+		}
+	}
+	if strings.Contains(pruneUsage, "still reports what was lost") {
+		t.Errorf("pruneUsage promises ghost history still reports what was lost:\n%s", pruneUsage)
+	}
+}

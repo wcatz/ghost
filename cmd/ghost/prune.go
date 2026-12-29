@@ -24,7 +24,11 @@ well.
 
 Dry-run by default: without --apply this prints what it WOULD remove and writes
 nothing at all. With --apply each removal is appended to memory_history as a
-delete tombstone first, so "ghost history <id>" still reports what was lost.
+delete tombstone first, so "ghost history <id>" reports what was lost while that
+tombstone survives. memory_history keeps only its newest 20000 rows and evicts
+the oldest, delete tombstones included, so a large prune can evict its own
+oldest records and "ghost history <id>" then reports that the history was
+pruned.
 
 Flags:
   --project <name-or-id>   Only this project (default: every project, which
@@ -168,7 +172,7 @@ func printPrune(w io.Writer, v pruneView) error {
 			return err
 		}
 	case v.Applied && len(removed) > 0:
-		if _, err := fmt.Fprintf(w, "removed %d %s; ghost history <id> still reports each one, with phase=delete\n",
+		if _, err := fmt.Fprintf(w, "removed %d %s; each leaves a phase=delete tombstone in memory_history, which keeps only the newest 20000 rows and evicts the oldest (ghost history <id> reports a removed row only while its tombstone survives)\n",
 			len(removed), pluralNoun(len(removed))); err != nil {
 			return err
 		}
