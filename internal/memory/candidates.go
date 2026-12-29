@@ -60,6 +60,12 @@ type CandidateRequest struct {
 	// their validity window even when the bucket returns rows, for a caller that
 	// must know none exist before it speaks for every candidate.
 	CountValidityExcluded bool
+	// Covered reports a passive row the caller will withhold at its predicates
+	// stage, for a host that already loaded the same rule. The row still returns
+	// in the set as withheld, but it does not spend a passive window slot: the
+	// window refills past it under the same bound as a near-duplicate drop.
+	// nil withholds nothing.
+	Covered func(Memory) bool
 }
 
 // Fetch is the retrieval depth. FTSTopK and VectorTopK are the per-leg depths

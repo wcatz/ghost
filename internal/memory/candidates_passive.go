@@ -271,26 +271,95 @@ func (s *Store) candidatesPassive(ctx context.Context, req CandidateRequest, set
 	return set, nil
 }
 
+// partitionCovered splits rows the caller will withhold (Request.Covered)
+// from the rows a passive window may select, keeping each side in rank order.
+func partitionCovered(rows []Memory, covered func(Memory) bool) (kept, withheld []Memory) {
+	if covered == nil {
+		return rows, nil
+	}
+	kept = make([]Memory, 0, len(rows))
+	for _, m := range rows {
+		if covered(m) {
+			withheld = append(withheld, m)
+			continue
+		}
+		kept = append(kept, m)
+	}
+	return kept, withheld
+}
+
+func coveredCandidates(rows []Memory, fetchedBy string, now time.Time) []Candidate {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make([]Candidate, 0, len(rows))
+	for _, r := range passiveScore(rows, now) {
+		out = append(out, passiveCandidate(r, fetchedBy))
+	}
+	return out
+}
+
+// reserveCoveredPinnedReplacements keeps the retriever's SupersederReserved
+// mark on a selected row that supersedes a covered pinned row. The pinned target
+// is withheld before the assembler's cap, so the assembler can no longer name
+// it on the page, but the replacement still holds its reserved slot.
+func reserveCoveredPinnedReplacements(selected []Candidate, covered []Memory, links passiveLinks) []Candidate {
+	if len(selected) == 0 || len(covered) == 0 || len(links) == 0 {
+		return selected
+	}
+	targets := make([]string, 0, len(covered))
+	for _, m := range covered {
+		if m.Pinned && !RetentionExempt(m) {
+			targets = append(targets, m.ID)
+		}
+	}
+	if len(targets) == 0 {
+		return selected
+	}
+	ids := make([]string, 0, len(selected)+len(targets))
+	for _, c := range selected {
+		ids = append(ids, c.ID)
+	}
+	ids = append(ids, targets...)
+	repl := passiveReplacements(links.supersededBy(ids, nil))
+	if len(repl) == 0 {
+		return selected
+	}
+	for i := range selected {
+		if repl[selected[i].ID] {
+			selected[i].SupersederReserved = true
+		}
+	}
+	return selected
+}
+
 // passiveBucket runs one policy: the fetch, the selection, the demotions, and
 // the selected rows followed by the rest of the window. When a near-duplicate
-// drop leaves fewer surviving rows than the section cap, or takes behavioral
-// rows the floor needed, the freed slots are refilled once from the rows ranked
-// next, reading at most maxPassiveRefillExtra past the over-fetch.
+// drop or a row the caller covers leaves fewer surviving rows than the section
+// cap, or takes behavioral rows the floor needed, the freed slots are refilled
+// once from the rows ranked next, reading at most maxPassiveRefillExtra past
+// the over-fetch.
 func (s *Store) passiveBucket(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns) ([]Candidate, []DroppedLoser, []Memory, error) {
-	window, err := s.passiveWindow(ctx, req, pol, cols)
+	rawWindow, err := s.passiveWindow(ctx, req, pol, cols)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("candidates: passive fetch for bucket %q: %w", pol.Bucket, err)
 	}
-	replacements := s.passiveReplacementsFor(ctx, req, pol, cols, window, window)
+	window, coveredWindow := partitionCovered(rawWindow, req.Covered)
+	rawReplacements := s.passiveReplacementsFor(ctx, req, pol, cols, rawWindow, rawWindow)
+	replacements, coveredReplacements := partitionCovered(rawReplacements, req.Covered)
 	all := append(append(make([]Memory, 0, len(window)+len(replacements)), window...), replacements...)
-	selected, losers, err := s.selectPassiveWithObserved(ctx, all, pol, req.Now, pol.Bucket, passiveDropped{}, s.loadPassiveLinks(ctx, all))
+	coveredRows := append(append(make([]Memory, 0, len(coveredWindow)+len(coveredReplacements)), coveredWindow...), coveredReplacements...)
+	linkRows := append(append(make([]Memory, 0, len(rawWindow)+len(rawReplacements)), rawWindow...), rawReplacements...)
+	links := s.loadPassiveLinks(ctx, linkRows)
+	selected, losers, err := s.selectPassiveWithObserved(ctx, all, pol, req.Now, pol.Bucket, passiveDropped{}, links)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if !passiveWindowNeedsRefill(len(window), selected, losers, pol, req.Now) {
-		return selected, losers, window, nil
+	selected = reserveCoveredPinnedReplacements(selected, coveredRows, links)
+	if !passiveWindowNeedsRefill(len(rawWindow), selected, losers, coveredWindow, pol, req.Now) {
+		return append(selected, coveredCandidates(coveredRows, pol.Bucket, req.Now)...), losers, rawWindow, nil
 	}
-	return s.refillPassiveWindow(ctx, req, pol, cols, losers, all)
+	return s.refillPassiveWindow(ctx, req, pol, cols, losers, all, coveredRows)
 }
 
 // passiveReplacementsFor is passiveReplacementsOfPinned with a failed read
@@ -311,19 +380,31 @@ func (s *Store) passiveReplacementsFor(ctx context.Context, req CandidateRequest
 // against the window and the rows already dropped from it, never against a row
 // further down the read, except a superseder of a pinned window row, which joins
 // the round and is judged with it. A duplicate ranked below the last kept row is
-// otherwise not reported.
-func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, losers []DroppedLoser, initial []Memory) ([]Candidate, []DroppedLoser, []Memory, error) {
+// otherwise not reported. Rows the caller covers are withheld rather than
+// selected, and the covered rows encountered while the window fills are returned
+// beside it so the caller reports them as withheld.
+func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns, losers []DroppedLoser, initial []Memory, coveredRows []Memory) ([]Candidate, []DroppedLoser, []Memory, error) {
 	widePol := pol
 	widePol.OverFetch = pol.OverFetch + maxPassiveRefillExtra
-	wide, err := s.passiveWindow(ctx, req, widePol, cols)
+	wideRaw, err := s.passiveWindow(ctx, req, widePol, cols)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("candidates: passive refill fetch for bucket %q: %w", pol.Bucket, err)
 	}
-	superseders := s.passiveReplacementsFor(ctx, req, pol, cols, wide, nil)
+	wideRawIndex := make(map[string]int, len(wideRaw))
+	for i, m := range wideRaw {
+		wideRawIndex[m.ID] = i
+	}
+	wide, wideCovered := partitionCovered(wideRaw, req.Covered)
+	rawSuperseders := s.passiveReplacementsFor(ctx, req, pol, cols, wideRaw, nil)
+	superseders, coveredSuperseders := partitionCovered(rawSuperseders, req.Covered)
+	supersederCovered := make(map[string]bool, len(coveredSuperseders))
+	for _, m := range coveredSuperseders {
+		supersederCovered[m.ID] = true
+	}
 
 	prior := passiveDropped{lostTo: map[string][]string{}, order: make(map[string]int, len(wide))}
-	known := make(map[string]Memory, len(wide)+len(superseders)+len(initial))
-	all := make([]Memory, 0, len(wide)+len(superseders)+len(initial))
+	known := make(map[string]Memory, len(wideRaw)+len(rawSuperseders)+len(initial)+len(coveredRows))
+	all := make([]Memory, 0, len(wideRaw)+len(rawSuperseders)+len(initial)+len(coveredRows))
 	for i, m := range wide {
 		prior.order[m.ID] = i
 		known[m.ID] = m
@@ -342,7 +423,13 @@ func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, p
 	for _, m := range initial {
 		seed(m)
 	}
-	for _, m := range superseders {
+	for _, m := range coveredRows {
+		seed(m)
+	}
+	for _, m := range wideCovered {
+		seed(m)
+	}
+	for _, m := range rawSuperseders {
 		seed(m)
 	}
 	links := s.loadPassiveLinks(ctx, all)
@@ -373,11 +460,17 @@ func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, p
 				window = append(window, m)
 			}
 		}
+		coveredNow := mergeCoveredRows(coveredRows, wideCovered, wideRawIndex, window, pol.OverFetch, superseders, supersederCovered, links)
 		rows := append(make([]Memory, 0, pol.OverFetch), window...)
 		inWindow := make(map[string]bool, len(window))
 		var pinned []string
 		for _, m := range window {
 			inWindow[m.ID] = true
+			if m.Pinned {
+				pinned = append(pinned, m.ID)
+			}
+		}
+		for _, m := range coveredNow {
 			if m.Pinned {
 				pinned = append(pinned, m.ID)
 			}
@@ -390,6 +483,9 @@ func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, p
 				}
 			}
 			for _, m := range superseders {
+				if supersederCovered[m.ID] {
+					continue
+				}
 				if _, gone := prior.lostTo[m.ID]; !gone && !inWindow[m.ID] && replaces[m.ID] {
 					rows = append(rows, m)
 				}
@@ -402,6 +498,8 @@ func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, p
 		// Selection never returns a row already dropped, so every round that
 		// continues grows prior and the loop ends.
 		if len(more) == 0 {
+			selected = reserveCoveredPinnedReplacements(selected, coveredNow, links)
+			selected = append(selected, coveredCandidates(coveredNow, pol.Bucket, req.Now)...)
 			return selected, losers, window, nil
 		}
 		for _, l := range more {
@@ -411,13 +509,68 @@ func (s *Store) refillPassiveWindow(ctx context.Context, req CandidateRequest, p
 	}
 }
 
+// mergeCoveredRows returns the covered rows to report as withheld: the ones the
+// first window carried, the wide-read rows the scan passed while filling the
+// window (or every wide-read one when it could not fill), and covered
+// replacements of pinned rows in the final window.
+func mergeCoveredRows(initial, wideCovered []Memory, wideRawIndex map[string]int, window []Memory, overFetch int, superseders []Memory, supersederCovered map[string]bool, links passiveLinks) []Memory {
+	out := make([]Memory, 0, len(initial)+len(wideCovered))
+	seen := make(map[string]bool, len(initial)+len(wideCovered))
+	add := func(m Memory) {
+		if !seen[m.ID] {
+			seen[m.ID] = true
+			out = append(out, m)
+		}
+	}
+	for _, m := range initial {
+		add(m)
+	}
+	last := -1
+	if len(window) > 0 {
+		last = wideRawIndex[window[len(window)-1].ID]
+	}
+	includeAll := len(window) < overFetch
+	for _, m := range wideCovered {
+		if includeAll || wideRawIndex[m.ID] <= last {
+			add(m)
+		}
+	}
+	if len(supersederCovered) > 0 && len(window) > 0 {
+		var pinned []string
+		for _, m := range window {
+			if m.Pinned {
+				pinned = append(pinned, m.ID)
+			}
+		}
+		for _, m := range out {
+			if m.Pinned && !containsString(pinned, m.ID) {
+				pinned = append(pinned, m.ID)
+			}
+		}
+		if len(pinned) > 0 {
+			replaces := map[string]bool{}
+			for _, l := range links {
+				if l.Relation == "supersedes" && containsString(pinned, l.To) {
+					replaces[l.From] = true
+				}
+			}
+			for _, m := range superseders {
+				if supersederCovered[m.ID] && replaces[m.ID] {
+					add(m)
+				}
+			}
+		}
+	}
+	return out
+}
+
 // passiveWindowNeedsRefill reports whether to widen the read. All of these must
 // hold: the window came back full (a short one has no rows behind it), selection
-// dropped a row, and either fewer rows are left than the section cap, or a
-// behavioral row was among the dropped and fewer behavioral rows are left than
-// the floor.
-func passiveWindowNeedsRefill(windowLen int, rows []Candidate, losers []DroppedLoser, pol SlicePolicy, now time.Time) bool {
-	if windowLen < pol.OverFetch || len(losers) == 0 {
+// dropped or covered a row, and either fewer rows are left than the section cap,
+// or a behavioral row was among the dropped or covered and fewer behavioral rows
+// are left than the floor.
+func passiveWindowNeedsRefill(windowLen int, rows []Candidate, losers []DroppedLoser, covered []Memory, pol SlicePolicy, now time.Time) bool {
+	if windowLen < pol.OverFetch || (len(losers) == 0 && len(covered) == 0) {
 		return false
 	}
 	behavioral := make(map[string]bool, len(pol.BehaviorCategories))
@@ -442,7 +595,8 @@ func passiveWindowNeedsRefill(windowLen int, rows []Candidate, losers []DroppedL
 	if !pol.TwoPass || pol.BehaviorFloor <= 0 {
 		return false
 	}
-	if !slices.ContainsFunc(losers, func(l DroppedLoser) bool { return behavioral[l.Category] }) {
+	if !slices.ContainsFunc(losers, func(l DroppedLoser) bool { return behavioral[l.Category] }) &&
+		!slices.ContainsFunc(covered, func(m Memory) bool { return behavioral[m.Category] }) {
 		return false
 	}
 	return behavioralRows < pol.BehaviorFloor
