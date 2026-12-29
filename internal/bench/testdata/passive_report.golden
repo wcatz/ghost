@@ -43,6 +43,6 @@ project resource / recall_project (4 blocks)
   budget use             0.936 (131/140)   rows rendered / row caps
   budget cut             0.467 (115/246)   admissible rows left out
   duplicate rate         0.031 (4/131)   rendered beside the row they restate or replace
-  block size             mean 4166 B / 1042 tok, max 4388 B / 1097 tok
+  block size             mean 4306 B / 1077 tok, max 4528 B / 1132 tok
   header honesty         n/a    (this surface prints no count line)
 
