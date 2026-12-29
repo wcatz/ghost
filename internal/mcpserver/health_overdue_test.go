@@ -121,7 +121,7 @@ func TestHealthResolveOnlyIgnoresStandingCategoryRows(t *testing.T) {
 		t.Fatalf("EnsureProject: %v", err)
 	}
 	if _, err := store.Create(ctx, "standing-only", memory.Memory{
-		Category: "convention", Content: "always run the tests before committing", Importance: 0.5, Source: "mcp",
+		Category: "convention", Content: "always run the tests before committing; the old hook was removed", Importance: 0.5, Source: "mcp",
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}

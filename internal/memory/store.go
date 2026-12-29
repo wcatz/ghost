@@ -3033,10 +3033,11 @@ var resolveKeywords = []string{
 }
 
 // resolveKeywordSQL is the SQL form of HasResolutionKeyword's content match.
+// SQLite LIKE is ASCII case-insensitive and no keyword carries a wildcard.
 var resolveKeywordSQL = func() string {
 	parts := make([]string, len(resolveKeywords))
 	for i := range resolveKeywords {
-		parts[i] = "instr(lower(content), ?) > 0"
+		parts[i] = "content LIKE '%' || ? || '%'"
 	}
 	return "(" + strings.Join(parts, " OR ") + ")"
 }()
