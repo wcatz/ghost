@@ -373,6 +373,9 @@ func formatSessionContext(projectID, project string, asOf *time.Time, memories [
 			}
 		}
 		sb.WriteString(globalSection)
+		if notice := tally.cut.notice(); notice != "" {
+			sb.WriteString("\n" + notice)
+		}
 		return sb.String()
 	}
 
@@ -657,7 +660,7 @@ func renderSessionContext(cwd string, asOf *time.Time, host hostevent.Source) st
 
 	alert := lifecycleFailureAlert(projectID, project)
 
-	if projectID == "" && len(globals) == 0 && len(tasks) == 0 && tally.globals.WithheldNote() == "" && tally.globals.ByteCut == 0 {
+	if projectID == "" && len(globals) == 0 && len(tasks) == 0 && tally.globals.WithheldNote() == "" && tally.globals.ByteCut == 0 && tally.cut.notice() == "" {
 		return alert
 	}
 	block := formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally, cwd)
@@ -673,7 +676,7 @@ func renderSessionContext(cwd string, asOf *time.Time, host hostevent.Source) st
 func SessionBlockAt(dbPath, cwd string, cfg *config.Config, now time.Time) string {
 	projectID, project, memories, globals, learned, tasks, decisions, interactionCount, tally := loadSessionContextFrom(dbPath, cwd, cfg, func() time.Time { return now }, "", nil, "")
 
-	if projectID == "" && len(globals) == 0 && len(tasks) == 0 && tally.globals.WithheldNote() == "" && tally.globals.ByteCut == 0 {
+	if projectID == "" && len(globals) == 0 && len(tasks) == 0 && tally.globals.WithheldNote() == "" && tally.globals.ByteCut == 0 && tally.cut.notice() == "" {
 		return ""
 	}
 	return formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally, cwd)
@@ -1003,6 +1006,7 @@ func loadSessionContextFrom(dbPath, cwd string, cfg *config.Config, clock func()
 		frame := sessionFrame{covered: covered, tasks: tasks, budgetReserve: handoffReserve(handoff)}
 		_, globals, tally = loadSessionPassive(context.Background(), store, cfg, "", clock(), record, sessionID, &frame)
 		closeRecord()
+		learned, tasks, decisions = frame.learned, frame.tasks, frame.decisions
 		return
 	}
 

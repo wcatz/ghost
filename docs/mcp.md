@@ -338,7 +338,12 @@ The memory rows of the session-start block — the hook's own stdout injection,
 of a memory's text, 300 for a cross-project row, with an ellipsis where the text
 was cut, and the whole block is fitted to a 9,000-byte cap: the lowest-ranked
 rows are given up to keep it there, and the block's count line says how many
-were given up for size. The maintenance alert printed ahead of the block on the
+were given up for size. Fixed framing gives way before pinned rows are cut: the
+learned-context summary, recent decisions and open tasks — including the
+projectless block's cross-project task list — are dropped in that order when
+needed, and the block keeps the dropped section out and prints an omission
+notice naming the tool that reads it (`ghost_decisions_list` for decisions,
+`ghost_task_list` for tasks). The maintenance alert printed ahead of the block on the
 same stdout carries a cap of its own (900 bytes) — the room the block's own cap
 leaves under the host's 10,000-character limit. The stored text is untouched;
 `ghost_memories_list` reads it back whole. A historical read (`ghost context --as-of`) carries the same two
