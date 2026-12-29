@@ -3263,7 +3263,7 @@ func supersedeReassessReport(projectName string, res supersede.ReassessResult, a
 				_, sourceWithheld := memory.TokenGuardPlaceholder("id", e.SourceID)
 				_, targetWithheld := memory.TokenGuardPlaceholder("id", e.TargetID)
 				if sourceWithheld || targetWithheld {
-					fmt.Fprintf(&b, "      %s -> %s  [not nameable: a token-shaped id is withheld, so no --withdraw command and no tool call can carry it; rewrite the row under an id with no token before withdrawing this edge]\n",
+					fmt.Fprintf(&b, "      %s -> %s  [not nameable here: a token-shaped id is withheld from this report, so no --withdraw command and no tool call built from this report can carry it; the edge can still be withdrawn by supplying its full ids directly to the repair surface]\n",
 						shortID(e.SourceID), shortID(e.TargetID))
 					continue
 				}

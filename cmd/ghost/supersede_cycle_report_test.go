@@ -141,7 +141,7 @@ func TestSupersedeCycleBlockWithholdsTokenShapedEndpoint(t *testing.T) {
 	if strings.Contains(out, "ghost supersede myproj --withdraw") {
 		t.Fatalf("cycle report printed a --withdraw command for a token-shaped id:\n%s", out)
 	}
-	if !strings.Contains(out, "no --withdraw command and no tool call can carry it") {
+	if !strings.Contains(out, "no --withdraw command and no tool call built from this report can carry it") {
 		t.Fatalf("cycle report missing no-surface message:\n%s", out)
 	}
 }
