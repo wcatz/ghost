@@ -3260,6 +3260,13 @@ func supersedeReassessReport(projectName string, res supersede.ReassessResult, a
 					fmt.Fprintf(&b, "      %s\n", cmd)
 					continue
 				}
+				_, sourceWithheld := memory.TokenGuardPlaceholder("id", e.SourceID)
+				_, targetWithheld := memory.TokenGuardPlaceholder("id", e.TargetID)
+				if sourceWithheld || targetWithheld {
+					fmt.Fprintf(&b, "      %s -> %s  [not nameable: a token-shaped id is withheld, so no --withdraw command and no tool call can carry it; rewrite the row under an id with no token before withdrawing this edge]\n",
+						shortID(e.SourceID), shortID(e.TargetID))
+					continue
+				}
 				// The CLI cannot name this id: parseSupersedeArgs refuses a
 				// --withdraw operand that looks like a flag, and quoting does not
 				// change that. Printing the command anyway would print one that
@@ -3289,7 +3296,7 @@ func supersedeReassessReport(projectName string, res supersede.ReassessResult, a
 				// line, and the alternative is a project name that starts a line of
 				// its own.
 				fmt.Fprintf(&b, "      %s -> %s  [not nameable from the CLI: an id beginning with a dash is a flag to the\n"+
-					"       argument parser, and a token-shaped id is withheld, so no --withdraw command can carry it. Withdraw it with the MCP tool\n"+
+					"       argument parser, so no --withdraw command can carry it. Withdraw it with the MCP tool\n"+
 					"       ghost_link_withdraw, which parses no flags: project_id %s, source_id %s, target_id %s]\n",
 					shortID(e.SourceID), shortID(e.TargetID), lifecycleProjectLabel(projectName),
 					fullID(e.SourceID), fullID(e.TargetID))

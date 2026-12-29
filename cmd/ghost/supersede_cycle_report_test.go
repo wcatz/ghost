@@ -122,3 +122,26 @@ func TestSupersedeCycleBlockUsesTheFollowupCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestSupersedeCycleBlockWithholdsTokenShapedEndpoint(t *testing.T) {
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	other := "9876543210fedcba"
+	c := supersede.CyclicPair{
+		First:   supersede.CyclicEdge{SourceID: tokenID, TargetID: other},
+		Second:  supersede.CyclicEdge{SourceID: other, TargetID: tokenID},
+		Outcome: supersede.CycleUnoriented,
+	}
+	out := supersedeReassessReport("myproj", supersede.ReassessResult{Loaded: 2, Unclassified: 1, Cyclic: []supersede.CyclicPair{c}}, true, nil, 1, 0)
+	if strings.Contains(out, tokenID) || strings.Contains(out, tokenID[:8]) {
+		t.Fatalf("cycle report leaked token-shaped id or prefix:\n%s", out)
+	}
+	if strings.Contains(out, "ghost_link_withdraw") {
+		t.Fatalf("cycle report suggested ghost_link_withdraw with an unnameable token-shaped id:\n%s", out)
+	}
+	if strings.Contains(out, "ghost supersede myproj --withdraw") {
+		t.Fatalf("cycle report printed a --withdraw command for a token-shaped id:\n%s", out)
+	}
+	if !strings.Contains(out, "no --withdraw command and no tool call can carry it") {
+		t.Fatalf("cycle report missing no-surface message:\n%s", out)
+	}
+}
