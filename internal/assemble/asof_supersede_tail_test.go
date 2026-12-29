@@ -95,14 +95,19 @@ func TestAsOfSupersedeKeepsTargetInsideItemBudget(t *testing.T) {
 		pinned               bool
 		cutoff               float64
 		wantSuperseder       bool
+		wantItems            int
 	}{
-		{"superseder and target in window", 60, 0.85, false, 0, true},
-		{"pinned superseder past budget", 60, 0.1, true, 0, false},
-		{"unpinned superseder past budget", 60, 0.1, false, 0, false},
-		{"issue store with cutoff zero", 39, 0.1, true, 0, false},
+		{"superseder and target in window", 60, 0.85, false, 0, true, 0},
+		{"pinned superseder past budget", 60, 0.1, true, 0, false, 0},
+		{"unpinned superseder past budget", 60, 0.1, false, 0, false, 0},
+		{"issue store with cutoff zero", 39, 0.1, true, 0, false, 0},
+		{"tail superseder tight at item bound", 39, 0.1, true, 0.615, true, 40},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := runAsOfSupersedeFixture(t, tc.fillers, tc.supersederImportance, tc.pinned, tc.cutoff)
+			if tc.wantItems > 0 && len(f.res.Items) != tc.wantItems {
+				t.Fatalf("items = %d, want %d: %v", len(f.res.Items), tc.wantItems, itemIDs(f.res.Items))
+			}
 			targetPos, supersederPos := itemIndex(f.res, f.target), itemIndex(f.res, f.superseder)
 			if targetPos < 0 {
 				t.Fatalf("target missing from items=%v", itemIDs(f.res.Items))
@@ -117,5 +122,53 @@ func TestAsOfSupersedeKeepsTargetInsideItemBudget(t *testing.T) {
 				t.Errorf("target at %d ranks above its live superseder at %d in %v", targetPos, supersederPos, itemIDs(f.res.Items))
 			}
 		})
+	}
+}
+
+// TestWithoutCapsKeepsHistoricalSupersederAheadOfTarget: the comparison block
+// built for an as_of request with category caps must apply the same
+// historical superseder placement as the capped block, so the uncapped block
+// cannot render a target above its tail superseder.
+func TestWithoutCapsKeepsHistoricalSupersederAheadOfTarget(t *testing.T) {
+	rows := []memory.Candidate{
+		candidate("target", "proj", "fact", "database configuration old", 0.9),
+		candidate("superseder", "proj", "fact", "database configuration new", 0.8),
+		candidate("other", "proj", "fact", "database configuration other", 0.7),
+	}
+	rows[0].SupersededBy = []string{"superseder"}
+	items := make([]Item, len(rows))
+	for i, c := range rows {
+		items[i] = Item{ID: c.ID, ProjectID: c.ProjectID, Bucket: "proj", Content: c.Content, Bytes: len(c.Content)}
+	}
+	req := baseRequest()
+	at := time.Date(2027, 2, 1, 12, 0, 0, 0, time.UTC)
+	req.AsOf = &at
+	req.Budget = Budget{
+		MaxItems: 3,
+		Slices: []Slice{{
+			Bucket:       "proj",
+			MaxItems:     3,
+			CategoryCaps: map[string]int{"fact": 1},
+		}},
+	}
+	p := &pipeline{
+		req:            req,
+		trace:          newTrace(req, setOf(rows...)),
+		rows:           rows,
+		items:          items,
+		droppedBy:      map[string]int{},
+		droppedByBound: map[string]int{},
+		dropped:        map[string]string{},
+	}
+	runBudget(p)
+	if p.uncapped == nil {
+		t.Fatal("no uncapped comparison block was built for the capped selection")
+	}
+	var got []string
+	for _, it := range p.uncapped.items {
+		got = append(got, it.ID)
+	}
+	if want := []string{"superseder", "target", "other"}; !eq(got, want) {
+		t.Errorf("uncapped items = %v, want %v: the historical superseder must stay ahead of its target", got, want)
 	}
 }
