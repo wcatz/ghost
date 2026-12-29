@@ -176,6 +176,25 @@ CREATE INDEX IF NOT EXISTS idx_memories_project_source ON memories(project_id, s
 -- newest instant is not the last entry of a range SQLite can stop at.
 CREATE INDEX IF NOT EXISTS idx_memories_project_created ON memories(project_id, created_at DESC);
 
+-- The distinct stored scope strings of a project, with a row count (schema v33).
+-- A passive read with a scope filter uses this summary only to rule out a whole
+-- bucket: when none of its stored scopes satisfies the request, no row in the
+-- bucket can, so the threshold scan and the eligible count skip the bucket
+-- instead of evaluating ScopeMatchesSQL over every row of it. The summary is
+-- over EVERY row of the project (resolved and pinned included), so a match here
+-- never proves a row is eligible; the read still filters rows with
+-- ScopeMatchesSQL and its usual predicates. Scope is stored as COALESCE(scope,
+-- ''), which keeps the summary key NOT NULL and is exact because NULL and ''
+-- are both unscoped under ScopeMatchesSQL's scopeJSONExpr. The triggers that
+-- maintain it are installed after migrations (see scopeCountsTriggersSQL),
+-- because they name memories.scope and a pre-v12 database does not have it yet.
+CREATE TABLE IF NOT EXISTS memory_scope_counts (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    scope      TEXT NOT NULL,
+    n          INTEGER NOT NULL,
+    PRIMARY KEY (project_id, scope)
+);
+
 CREATE TABLE IF NOT EXISTS ghost_state (
     project_id          TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
     interaction_count   INTEGER NOT NULL DEFAULT 0,
@@ -987,6 +1006,30 @@ CREATE TRIGGER IF NOT EXISTS vector_epoch_mem_ai AFTER INSERT ON memories
 END;
 `
 
+const scopeCountsTriggersSQL = `
+CREATE TRIGGER IF NOT EXISTS memory_scope_counts_ai AFTER INSERT ON memories BEGIN
+    INSERT INTO memory_scope_counts(project_id, scope, n)
+    VALUES (new.project_id, COALESCE(new.scope, ''), 1)
+    ON CONFLICT(project_id, scope) DO UPDATE SET n = n + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS memory_scope_counts_ad AFTER DELETE ON memories BEGIN
+    UPDATE memory_scope_counts SET n = n - 1
+    WHERE project_id = old.project_id AND scope = COALESCE(old.scope, '');
+    DELETE FROM memory_scope_counts
+    WHERE project_id = old.project_id AND scope = COALESCE(old.scope, '') AND n <= 0;
+END;
+CREATE TRIGGER IF NOT EXISTS memory_scope_counts_au AFTER UPDATE OF project_id, scope ON memories
+    WHEN old.project_id IS NOT new.project_id OR old.scope IS NOT new.scope BEGIN
+    UPDATE memory_scope_counts SET n = n - 1
+    WHERE project_id = old.project_id AND scope = COALESCE(old.scope, '');
+    DELETE FROM memory_scope_counts
+    WHERE project_id = old.project_id AND scope = COALESCE(old.scope, '') AND n <= 0;
+    INSERT INTO memory_scope_counts(project_id, scope, n)
+    VALUES (new.project_id, COALESCE(new.scope, ''), 1)
+    ON CONFLICT(project_id, scope) DO UPDATE SET n = n + 1;
+END;
+`
+
 func ensurePostMigrationIndexes(db *sql.DB) error {
 	for _, stmt := range []struct{ name, ddl string }{
 		{"repository identity index", `
@@ -1001,6 +1044,7 @@ func ensurePostMigrationIndexes(db *sql.DB) error {
 			CREATE INDEX IF NOT EXISTS idx_memories_project_resolved
 			ON memories(project_id, resolved_at, pinned, category)
 		`},
+		{"scope counts triggers", scopeCountsTriggersSQL},
 		{"vector epoch", vectorEpochSQL},
 		{"full-text content view", memoriesFTSSourceSQL},
 	} {

@@ -456,6 +456,11 @@ var passiveKeyScanVisited atomic.Int64
 // passiveWindow is a policy's window: the top OverFetch rows under the policy's
 // own order, kept by a THRESHOLD SCAN rather than by sorting the bucket.
 func (s *Store) passiveWindow(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns) ([]Memory, error) {
+	scoped, ok := s.passiveScopedPolicy(ctx, pol, req, cols)
+	if !ok {
+		return nil, nil
+	}
+	pol = scoped
 	pinned, err := s.scanPassiveKeys(ctx, req, pol, cols, true, nil)
 	if err != nil {
 		return nil, err
@@ -746,6 +751,11 @@ func (s *Store) passiveReplacementsOfPinned(ctx context.Context, req CandidateRe
 	if len(pinnedIDs) == 0 {
 		return nil, nil
 	}
+	scoped, ok := s.passiveScopedPolicy(ctx, pol, req, cols)
+	if !ok {
+		return nil, nil
+	}
+	pol = scoped
 	// The unary plus keeps the project term off its index, so the id list below
 	// drives the read; on the index it walks every row of the bucket.
 	where, args := passivePopulationSQLWithProjectTerm(pol, req, cols, "+project_id")
@@ -786,11 +796,69 @@ func passivePopulationSQLWithProjectTerm(pol SlicePolicy, req CandidateRequest, 
 	return where, []any{pol.Bucket}
 }
 
+// passiveScopedPolicy narrows a policy to the buckets that hold at least one
+// stored scope compatible with req.Scope, using the per-project scope summary.
+// When a bucket has no compatible stored scope it cannot contribute a row, so
+// skipping it avoids evaluating ScopeMatchesSQL over every row of the bucket;
+// the remaining buckets still filter their rows with ScopeMatchesSQL. The
+// summary includes resolved and pinned rows, so it only ever rules a whole
+// bucket out and never admits a row itself. A store without the summary, an
+// older schema or a summary read failure leaves the policy unchanged so the
+// read stays exact.
+func (s *Store) passiveScopedPolicy(ctx context.Context, pol SlicePolicy, req CandidateRequest, cols passiveColumns) (SlicePolicy, bool) {
+	if !cols.HasScope || !cols.HasScopeIndex || len(req.Scope) == 0 {
+		return pol, true
+	}
+	projectMatches := s.bucketHasCompatibleScope(ctx, req.Scope, pol.Bucket)
+	if !pol.IncludeGlobal || pol.Bucket == GlobalProjectID {
+		return pol, projectMatches
+	}
+	globalMatches := s.bucketHasCompatibleScope(ctx, req.Scope, GlobalProjectID)
+	switch {
+	case !projectMatches && !globalMatches:
+		return SlicePolicy{}, false
+	case !projectMatches:
+		one := pol
+		one.Bucket = GlobalProjectID
+		one.IncludeGlobal = false
+		return one, true
+	case !globalMatches:
+		one := pol
+		one.IncludeGlobal = false
+		return one, true
+	default:
+		return pol, true
+	}
+}
+
+// bucketHasCompatibleScope reports whether any stored scope string in the
+// project satisfies ScopeMatchesSQL. A read failure answers true (keep reading
+// the bucket) rather than false, which would turn a summary problem into an
+// empty block.
+func (s *Store) bucketHasCompatibleScope(ctx context.Context, scope map[string]string, bucket string) bool {
+	var one int
+	err := s.queryDB().QueryRowContext(ctx,
+		`SELECT 1 FROM memory_scope_counts WHERE project_id = ? AND n > 0 AND `+ScopeMatchesSQL("scope", scope)+` LIMIT 1`,
+		bucket).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false
+	}
+	if err != nil {
+		s.logger.Debug("candidates: passive scope summary read failed, reading the bucket", "bucket", bucket, "error", err)
+		return true
+	}
+	return true
+}
+
 // passiveProjectHasRows reports whether one project's passive population
 // holds any unresolved row, including validity-excluded rows a capped census
 // sample may have missed.
 func (s *Store) passiveProjectHasRows(ctx context.Context, req CandidateRequest, project string, cols passiveColumns) (bool, error) {
-	where, args := passivePopulationSQL(SlicePolicy{Bucket: project}, req, cols)
+	pol, ok := s.passiveScopedPolicy(ctx, SlicePolicy{Bucket: project}, req, cols)
+	if !ok {
+		return false, nil
+	}
+	where, args := passivePopulationSQL(pol, req, cols)
 	var one int
 	err := s.queryDB().QueryRowContext(ctx, "SELECT 1 FROM memories WHERE "+where+" LIMIT 1", args...).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -806,6 +874,11 @@ func (s *Store) passivePinnedBeyond(ctx context.Context, req CandidateRequest, p
 	if len(window) < pol.OverFetch {
 		return nil, nil
 	}
+	scoped, ok := s.passiveScopedPolicy(ctx, pol, req, cols)
+	if !ok {
+		return nil, nil
+	}
+	pol = scoped
 	for _, m := range window {
 		if !m.Pinned {
 			return nil, nil
@@ -869,6 +942,11 @@ func (s *Store) PassiveEligibleCount(ctx context.Context, pol SlicePolicy, now t
 	if err != nil {
 		return 0, 0, false, err
 	}
+	scoped, ok := s.passiveScopedPolicy(ctx, pol, CandidateRequest{Scope: scope, Now: now}, cols)
+	if !ok {
+		return 0, 0, false, nil
+	}
+	pol = scoped
 	where, popArgs := passivePopulationSQL(pol, CandidateRequest{Scope: scope, Now: now}, cols)
 	if !cols.HasValidity {
 		query := "SELECT COUNT(*) FROM (SELECT 1 FROM memories WHERE " + where + " LIMIT ?)"
@@ -949,6 +1027,11 @@ func (s *Store) passiveValidityCensusByProject(ctx context.Context, where string
 // because it runs at session start; capped reports that it stopped there, where
 // a zero count no longer means the bucket holds no excluded row.
 func (s *Store) passiveValidityExcluded(ctx context.Context, req CandidateRequest, pol SlicePolicy, cols passiveColumns) (map[string]passiveBucketCensus, bool, error) {
+	scoped, ok := s.passiveScopedPolicy(ctx, pol, req, cols)
+	if !ok {
+		return map[string]passiveBucketCensus{}, false, nil
+	}
+	pol = scoped
 	where, popArgs := passivePopulationSQL(pol, req, cols)
 	_, _, byProject, capped, err := s.passiveValidityCensusByProject(ctx, where, popArgs, req.Now, cols.HasValidity)
 	if err != nil {
@@ -1480,6 +1563,10 @@ type passiveColumns struct {
 	HasTier     bool
 	HasScope    bool
 	HasValidity bool
+	// HasScopeIndex reports whether the store carries memory_scope_counts, the
+	// per-project summary a scope-filtered passive read uses to skip a bucket
+	// whose stored scopes all conflict with the request.
+	HasScopeIndex bool
 	// HasProvenance gates the evidence read: memory_provenance is a table added
 	// in a later migration, so an older store has no such column. That read fails
 	// loudly rather than degrading to "no evidence", which would drop the session
@@ -1493,16 +1580,18 @@ const (
 	passiveRetentionColumnFloor  = 19
 	passiveValidityColumnFloor   = 10
 	passiveProvenanceColumnFloor = 18
+	passiveScopeIndexFloor       = 33
 )
 
 func passiveColumnsFor(s *Store) (passiveColumns, error) {
-	var hasScope, hasTier, hasValidity, hasProvenance bool
+	var hasScope, hasScopeIndex, hasTier, hasValidity, hasProvenance bool
 	var versionKnown bool
 
 	version, versionErr := dbUserVersion(s.queryDB())
 	if versionErr == nil {
 		versionKnown = true
 		hasScope = version >= passiveScopeColumnFloor
+		hasScopeIndex = version >= passiveScopeIndexFloor
 		hasTier = version >= passiveRetentionColumnFloor
 		hasProvenance = version >= passiveProvenanceColumnFloor
 		hasValidity = version >= passiveValidityColumnFloor
@@ -1531,6 +1620,7 @@ func passiveColumnsFor(s *Store) (passiveColumns, error) {
 		list:            qualifyColumnsFrom(names, ""),
 		HasTier:         hasTier,
 		HasScope:        hasScope,
+		HasScopeIndex:   hasScopeIndex,
 		HasValidity:     hasValidity,
 		HasProvenance:   hasProvenance,
 		ProvenanceKnown: versionKnown,
