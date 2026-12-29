@@ -13,23 +13,23 @@ func guardLearnedContext(result *ReflectionResult, input ReflectionInput, logger
 	if proposed == "" {
 		return
 	}
-	refuse := func(reason, key string, found []string) {
+	refuse := func(reason, key, found string) {
 		logger.Warn("reflection dropped the learned context: it "+reason+"; keeping the previous one",
-			key, strings.Join(found, ","), "bytes", len(proposed))
+			key, found, "bytes", len(proposed))
 		result.LearnedContext = input.CurrentContext
 	}
 	if shas := unknownSHAs(proposed, knownSHAs(input)); len(shas) > 0 {
-		refuse("carries a fabricated commit SHA", "tokens", shas)
+		refuse("carries a fabricated commit SHA", "tokens", strings.Join(shas, ","))
 		return
 	}
 	if len(input.OtherProjectNames) > 0 {
 		if hit := foreignNamesIn(proposed, forbiddenProjectNames(input)); len(hit) > 0 {
-			refuse("names a project absent from the input", "projects", hit)
+			refuse("names a project absent from the input", "projects", refusalArgs("project", hit))
 			return
 		}
 	}
 	if unknown := unknownIdentifiers(proposed, learnedContextSources(input)); len(unknown) > 0 {
-		refuse("carries identifiers absent from the input", "identifiers", unknown)
+		refuse("carries identifiers absent from the input", "identifiers", refusalArgs("identifier", unknown))
 	}
 }
 

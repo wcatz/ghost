@@ -44,6 +44,43 @@ func TestDropForeignProjectMemories_DropsUnknownProject(t *testing.T) {
 	}
 }
 
+// TestDropForeignProjectMemoriesWithholdsTokenShapedProject: the dropped-memory
+// WARN names every foreign project it matched, and that list is a default-on
+// record that lands in lifecycle.log on the detached path. A token-shaped
+// project is withheld while an ordinary one stays readable on the same line.
+func TestDropForeignProjectMemoriesWithholdsTokenShapedProject(t *testing.T) {
+	token := tokenShapedFixture()
+	var buf bytes.Buffer
+	lg := slog.New(slog.NewTextHandler(&buf, nil))
+
+	result := &ReflectionResult{
+		Memories: []ReflectMemory{
+			{Category: "fact", Content: "zebraproj and " + token + " share the ledger", Importance: 0.7},
+		},
+	}
+	input := ReflectionInput{
+		ProjectName:       "ghost",
+		OtherProjectNames: []string{"zebraproj", token},
+		ExistingMemories:  []memory.Memory{{Content: "ghost ranking has two paths"}},
+	}
+
+	dropForeignProjectMemories(result, input, lg)
+
+	logged := buf.String()
+	if !strings.Contains(logged, "absent from the input") {
+		t.Fatalf("drop was not surfaced to the log: %q", logged)
+	}
+	if strings.Contains(logged, token) {
+		t.Errorf("the drop WARN echoed the token-shaped project:\n%s", logged)
+	}
+	if !strings.Contains(logged, "withheld") {
+		t.Errorf("the drop WARN did not name the withheld project:\n%s", logged)
+	}
+	if !strings.Contains(logged, "zebraproj") {
+		t.Errorf("the drop WARN lost the ordinary project beside the token-shaped one:\n%s", logged)
+	}
+}
+
 // TestDropForeignProjectMemories_AllowsTraceableNames: a foreign name that
 // already appears in the input corpus is a legitimate cross-reference, not
 // contamination.
