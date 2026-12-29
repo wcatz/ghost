@@ -5,19 +5,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/wcatz/ghost/internal/memory"
 )
-
-var resolveKeywords = []string{
-	"no-go", "resolved", "shipped", "retracted", "superseded", "abandoned",
-	"fixed in", "removed", "merged", "kill experiment", "root cause",
-	"concluded", "closed", "reverted", "deprecated", "landed in",
-	"cost estimate", "postmortem", "changelog:", "investigation note",
-	"pr locator", "reference only", "history only", "no follow-up",
-	"completed",
-}
 
 // Verdict is the classifier's answer for one memory. UNKNOWN means the reply
 // did not contain an explicit, parseable KEEP or RESOLVED verdict; it is kept
@@ -73,7 +63,7 @@ type resolveStore interface {
 	ResolveCandidates(ctx context.Context, projectID string) ([]memory.Memory, error)
 	GetByIDs(ctx context.Context, ids []string) ([]memory.Memory, error)
 	SetResolvedJustified(ctx context.Context, judged []memory.Memory, why map[string]memory.ResolveJustification) (stamped, stale []string, err error)
-	LinksByRelationSource(ctx context.Context, projectID, relation, source string) ([]memory.Link, error)
+	ConfirmingSupersedeLinks(ctx context.Context, projectID string) ([]memory.Link, error)
 	ResolveKeptHashes(ctx context.Context, projectID string) (map[string]string, error)
 	MarkResolveKept(ctx context.Context, projectID string, hashes map[string]string) error
 	FlagsByMemory(ctx context.Context, projectID string) (map[string]memory.FlagEvidence, error)
@@ -143,12 +133,8 @@ type Result struct {
 func Prefilter(mems []memory.Memory) []memory.Memory {
 	var out []memory.Memory
 	for _, m := range mems {
-		lc := strings.ToLower(m.Content)
-		for _, kw := range resolveKeywords {
-			if strings.Contains(lc, kw) {
-				out = append(out, m)
-				break
-			}
+		if memory.HasResolutionKeyword(m.Content) {
+			out = append(out, m)
 		}
 	}
 	return out
@@ -192,13 +178,9 @@ func Run(ctx context.Context, store resolveStore, cls Classifier, projectID stri
 		confirmed = append(confirmed, m)
 	}
 
-	links, err := store.LinksByRelationSource(ctx, projectID, "supersedes", "llm")
+	links, err := store.ConfirmingSupersedeLinks(ctx, projectID)
 	if err != nil {
 		return res, nil, fmt.Errorf("load supersedes links: %w", err)
-	}
-	links, err = scopeCompatibleSupersedes(ctx, store, links)
-	if err != nil {
-		return res, nil, err
 	}
 	why := make(map[string]memory.ResolveJustification)
 	for _, l := range links {

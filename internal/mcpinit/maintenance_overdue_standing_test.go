@@ -47,8 +47,8 @@ func seedStandingAndFactProjects(t *testing.T, store *memory.Store) {
 		t.Fatalf("EnsureProject standing-only: %v", err)
 	}
 	for _, row := range []memory.Memory{
-		{Category: "convention", Content: "always run the tests before committing", Importance: 0.5, Source: "mcp"},
-		{Category: "preference", Content: "prefer explicit error returns", Importance: 0.5, Source: "mcp"},
+		{Category: "convention", Content: "always run the tests before committing; the old hook was removed", Importance: 0.5, Source: "mcp"},
+		{Category: "preference", Content: "prefer explicit error returns; the old wrapper was removed", Importance: 0.5, Source: "mcp"},
 	} {
 		if _, err := store.Create(ctx, "standing-only", row); err != nil {
 			t.Fatalf("Create standing-only: %v", err)
@@ -58,8 +58,8 @@ func seedStandingAndFactProjects(t *testing.T, store *memory.Store) {
 		t.Fatalf("EnsureProject mixed-project: %v", err)
 	}
 	for _, row := range []memory.Memory{
-		{Category: "convention", Content: "always format the code before committing", Importance: 0.5, Source: "mcp"},
-		{Category: "fact", Content: "the server listens on port 4311", Importance: 0.5, Source: "mcp"},
+		{Category: "convention", Content: "always format the code before committing; the old formatter was removed", Importance: 0.5, Source: "mcp"},
+		{Category: "fact", Content: "the server listens on port 4311 after the old build was removed", Importance: 0.5, Source: "mcp"},
 	} {
 		if _, err := store.Create(ctx, "mixed-project", row); err != nil {
 			t.Fatalf("Create mixed-project: %v", err)
@@ -100,13 +100,15 @@ func TestOverdueResolveOnlySkipsProjectOverConsolidationLimit(t *testing.T) {
 	}
 	for i := 0; i <= reflection.MaxConsolidationInput; i++ {
 		category := "convention"
+		content := fmt.Sprintf("over-bound row %d", i)
 		if i == 0 {
 			category = "fact"
+			content = "over-bound row was removed"
 		}
 		if _, err := tx.Exec(
 			`INSERT INTO memories (project_id, category, content, source, importance, created_at, updated_at)
 			 VALUES (?, ?, ?, 'mcp', 0.6, datetime('now', '-1 hour'), datetime('now', '-1 hour'))`,
-			projectID, category, fmt.Sprintf("over-bound row %d", i)); err != nil {
+			projectID, category, content); err != nil {
 			_ = tx.Rollback()
 			t.Fatalf("insert row %d: %v", i, err)
 		}

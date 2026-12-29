@@ -509,6 +509,43 @@ func (s *Store) SupersedesWithin(ctx context.Context, ids []string) ([][2]string
 	return pairs, rows.Err()
 }
 
+// confirmingSupersedeLinkConditionSQL renders the predicate for a live
+// supersedes/llm link whose source sits in the target's project or _global and
+// whose endpoints have compatible scopes. ConfirmingSupersedeLinks and
+// ResolvableConsolidatableCounts share it so the overdue count and resolve.Run
+// select the same confirming links.
+func confirmingSupersedeLinkConditionSQL(link, src, target string) string {
+	return link + ".relation = 'supersedes'" +
+		" AND " + link + ".source = 'llm'" +
+		" AND " + link + ".invalidated_at IS NULL" +
+		" AND " + src + ".project_id IN (" + target + ".project_id, '_global')" +
+		" AND NOT " + scopesConflictSQL(target+".scope", src+".scope")
+}
+
+// ConfirmingSupersedeLinks returns the live supersedes/llm links to targets in
+// projectID whose source is in projectID or _global and whose endpoint scopes
+// are compatible. Run confirms these targets before its keyword prefilter.
+func (s *Store) ConfirmingSupersedeLinks(ctx context.Context, projectID string) ([]Link, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT l.source_id, l.target_id, l.relation, l.strength, l.source, l.created_at, l.invalidated_at
+		FROM memory_links l
+		JOIN memories src ON src.id = l.source_id
+		JOIN memories target ON target.id = l.target_id
+		WHERE target.project_id = ?
+		  AND src.project_id IN (?, ?)
+		  AND `+confirmingSupersedeLinkConditionSQL("l", "src", "target")+`
+		ORDER BY l.created_at, l.rowid
+	`, projectID, projectID, GlobalProjectID)
+	if err != nil {
+		return nil, fmt.Errorf("confirming supersede links: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	return scanLinks(rows)
+}
+
 // LinksByRelationSource returns live links for a project by relation and source.
 func (s *Store) LinksByRelationSource(ctx context.Context, projectID, relation, source string) ([]Link, error) {
 	s.mu.RLock()
