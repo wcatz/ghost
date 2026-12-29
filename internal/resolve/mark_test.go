@@ -326,14 +326,16 @@ func TestMarkRefusesAMemoryInAnotherProject(t *testing.T) {
 	}
 }
 
-type missingRowMarkStore struct{}
+type missingRowMarkStore struct {
+	mems []memory.Memory
+}
 
 func (missingRowMarkStore) MemoryIDsByIDPrefix(context.Context, string, string) ([]string, error) {
 	return nil, nil
 }
 
-func (missingRowMarkStore) GetByIDs(context.Context, []string) ([]memory.Memory, error) {
-	return nil, nil
+func (s missingRowMarkStore) GetByIDs(context.Context, []string) ([]memory.Memory, error) {
+	return s.mems, nil
 }
 
 func (missingRowMarkStore) MarkResolved(context.Context, string, []string, memory.Provenance) ([]string, error) {
@@ -356,5 +358,27 @@ func TestMarkMissingRowRefusalWithholdsTokenShapedIdAndProject(t *testing.T) {
 	}
 	if !strings.Contains(msg, memory.RefusalArg("project_id", tokenID)) {
 		t.Fatalf("missing-row refusal does not guard the project name: %s", msg)
+	}
+}
+
+func TestMarkCrossProjectRefusalWithholdsTokenShapedProjectOperands(t *testing.T) {
+	storedProject := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	namedProject := "ghp_Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
+	ordinaryID := "ordinary-memory-id-1234567890"
+	store := missingRowMarkStore{mems: []memory.Memory{{ID: ordinaryID, ProjectID: storedProject}}}
+	rows := []MarkedMemory{{ID: ordinaryID, Ref: "ordinary-ref"}}
+	err := attachMarkState(context.Background(), store, namedProject, rows)
+	if err == nil {
+		t.Fatal("attachMarkState accepted a memory in another project")
+	}
+	msg := err.Error()
+	for _, tok := range []string{storedProject, namedProject} {
+		if strings.Contains(msg, tok) || strings.Contains(msg, tok[:8]) {
+			t.Fatalf("cross-project refusal leaked a token-shaped project operand: %s", msg)
+		}
+	}
+	want := memory.RefusalArg("project_id", storedProject)
+	if strings.Count(msg, want) != 2 {
+		t.Fatalf("cross-project refusal guarded %d of 2 project operands: %s", strings.Count(msg, want), msg)
 	}
 }

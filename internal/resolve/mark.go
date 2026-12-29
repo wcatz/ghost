@@ -183,7 +183,7 @@ func attachMarkState(ctx context.Context, store MarkStore, projectID string, row
 		}
 		if m.ProjectID != projectID {
 			problems = append(problems, fmt.Sprintf("the id ref %s is memory %s, which belongs to %s and not to %s: only a memory in the project you named can be marked there",
-				memory.RefusalArg("id", rows[i].Ref), memref.Short(m.ID), m.ProjectID, projectID))
+				memory.RefusalArg("id", rows[i].Ref), memref.Short(m.ID), memory.RefusalArg("project_id", m.ProjectID), memory.RefusalArg("project_id", projectID)))
 			continue
 		}
 		rows[i].Content, rows[i].Category = m.Content, m.Category

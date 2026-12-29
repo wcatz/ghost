@@ -4418,8 +4418,8 @@ func toWithdrawPairs(pairs []supersedePair, relation string) []supersede.Withdra
 // The token guard reads the WHOLE id before the cut: an older store, a restored
 // snapshot or a hand edit can hold a token-shaped memory id, and its first eight
 // characters are a prefix of that value rather than a safe selector. Such an id
-// is withheld behind the guard placeholder, as every other report prints a
-// token-shaped stored id.
+// is withheld behind the guard placeholder, as the resolve and supersede report
+// lines this branch guards do for token-shaped stored ids.
 //
 // It CUTS FIRST AND QUOTES SECOND, and both halves are load-bearing in that
 // order. Quoting first would answer a different question — assemble.ShortID does
