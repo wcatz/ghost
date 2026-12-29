@@ -417,3 +417,57 @@ func TestMarkWriteFailureWithholdsTokenShapedProjectID(t *testing.T) {
 		t.Fatalf("write failure missing guarded project id: %s", msg)
 	}
 }
+
+type successfulMarkStore struct {
+	id  string
+	mem memory.Memory
+}
+
+func (s successfulMarkStore) MemoryIDsByIDPrefix(context.Context, string, string) ([]string, error) {
+	return []string{s.id}, nil
+}
+
+func (s successfulMarkStore) GetByIDs(context.Context, []string) ([]memory.Memory, error) {
+	return []memory.Memory{s.mem}, nil
+}
+
+func (s successfulMarkStore) MarkResolved(context.Context, string, []string, memory.Provenance) ([]string, error) {
+	return []string{s.id}, nil
+}
+
+func TestMarkProjectOperandRefusalsAreQuotedAndBounded(t *testing.T) {
+	id := "ordinary-memory-id-1234567890"
+	longProject := strings.Repeat("project-", 60)
+
+	_, err := Mark(context.Background(), failingWriteMarkStore{id: id, mem: memory.Memory{ID: id, ProjectID: longProject, Category: "fact"}},
+		MarkRequest{ProjectID: longProject, Refs: []string{id}, Apply: true}, markLogger())
+	if err == nil {
+		t.Fatal("Mark reported success when the write failed")
+	}
+	if strings.Contains(err.Error(), longProject) {
+		t.Fatalf("write failure echoed an unbounded project id: %s", err)
+	}
+	if !strings.Contains(err.Error(), memory.RefusalArg("project_id", longProject)) {
+		t.Fatalf("write failure did not bound the project id through RefusalArg: %s", err)
+	}
+
+	_, err = Mark(context.Background(), failingWriteMarkStore{id: id, mem: memory.Memory{ID: id, ProjectID: "p", Category: "fact"}},
+		MarkRequest{ProjectID: "p", Refs: []string{id}, Apply: true}, markLogger())
+	if err == nil || !strings.Contains(err.Error(), `mark resolved in "p"`) {
+		t.Fatalf("write failure did not quote the ordinary project id: %v", err)
+	}
+
+	var buf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	if _, err := Mark(context.Background(), successfulMarkStore{id: id, mem: memory.Memory{ID: id, ProjectID: longProject, Category: "fact"}},
+		MarkRequest{ProjectID: longProject, Refs: []string{id}, Apply: true}, logger); err != nil {
+		t.Fatalf("Mark: %v", err)
+	}
+	logged := buf.String()
+	if strings.Contains(logged, longProject) {
+		t.Fatalf("mark log echoed an unbounded project id: %s", logged)
+	}
+	if !strings.Contains(logged, "longer than the 256") {
+		t.Fatalf("mark log did not bound the project id through RefusalArg: %s", logged)
+	}
+}

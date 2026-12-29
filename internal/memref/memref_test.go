@@ -571,3 +571,23 @@ func TestNoMatchRefusalWithholdsTokenShapedProjectScope(t *testing.T) {
 		t.Fatalf("no-match refusal missing guarded project scope: %s", msg)
 	}
 }
+
+func TestProjectScopeRefusalsAreQuotedAndBounded(t *testing.T) {
+	if _, err := Resolve(context.Background(), &fakeStore{}, "p", "id", "abcdef12"); err == nil {
+		t.Fatal("Resolve accepted a ref with no matches")
+	} else if !strings.Contains(err.Error(), `in project "p"`) {
+		t.Fatalf("no-match refusal did not quote the ordinary project scope: %s", err)
+	}
+	longProject := strings.Repeat("project-", 60)
+	if _, err := Resolve(context.Background(), &fakeStore{}, longProject, "id", "abcdef12"); err == nil {
+		t.Fatal("Resolve accepted a ref with no matches")
+	} else {
+		msg := err.Error()
+		if strings.Contains(msg, longProject) {
+			t.Fatalf("no-match refusal echoed an unbounded project scope: %s", msg)
+		}
+		if !strings.Contains(msg, memory.RefusalArg("project_id", longProject)) {
+			t.Fatalf("no-match refusal did not bound the project scope through RefusalArg: %s", msg)
+		}
+	}
+}

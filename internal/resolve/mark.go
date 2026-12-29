@@ -120,7 +120,7 @@ func Mark(ctx context.Context, store MarkStore, req MarkRequest, logger *slog.Lo
 			rows[i].MarkFailed = true
 		}
 		res.Memories = rows
-		return res, fmt.Errorf("mark resolved in %s: %w", memory.GuardedText("project_id", req.ProjectID), err)
+		return res, fmt.Errorf("mark resolved in %s: %w", memory.RefusalArg("project_id", req.ProjectID), err)
 	}
 	written := make(map[string]bool, len(stamped))
 	for _, id := range stamped {
@@ -139,7 +139,7 @@ func Mark(ctx context.Context, store MarkStore, req MarkRequest, logger *slog.Lo
 	res.Declined = countMarked(rows, func(m *MarkedMemory) bool { return m.Declined })
 	if logger != nil {
 		logger.Info("resolve marked named memories",
-			"project", memory.GuardedText("project_id", req.ProjectID), "resolved", res.Resolved, "marked", res.Marked,
+			"project", memory.RefusalArg("project_id", req.ProjectID), "resolved", res.Resolved, "marked", res.Marked,
 			"already_resolved", res.AlreadyResolved, "pinned", res.Pinned, "exempt", res.ExemptCategory,
 			"persistent", res.PersistentTier,
 			"declined", res.Declined)

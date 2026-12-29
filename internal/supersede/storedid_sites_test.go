@@ -478,3 +478,23 @@ func TestWithdrawNoLiveLinkWithholdsTokenShapedProjectID(t *testing.T) {
 		t.Fatalf("no-live-link refusal missing guarded project id: %s", msg)
 	}
 }
+
+func TestWithdrawProjectOperandRefusalsAreQuotedAndBounded(t *testing.T) {
+	s := renderStoreWithPair()
+	_, err := Withdraw(context.Background(), s, "p", []WithdrawPair{{Source: ordinaryStoredID, Target: tokenShapedStoredID}}, true, nil)
+	if err == nil || !strings.Contains(err.Error(), `in project "p"`) {
+		t.Fatalf("no-live-link refusal did not quote the ordinary project id: %v", err)
+	}
+	longProject := strings.Repeat("project-", 60)
+	_, err = Withdraw(context.Background(), s, longProject, []WithdrawPair{{Source: ordinaryStoredID, Target: tokenShapedStoredID}}, true, nil)
+	if err == nil {
+		t.Fatal("Withdraw accepted a pair with no live link")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, longProject) {
+		t.Fatalf("no-live-link refusal echoed an unbounded project id: %s", msg)
+	}
+	if !strings.Contains(msg, memory.RefusalArg("project_id", longProject)) {
+		t.Fatalf("no-live-link refusal did not bound the project id through RefusalArg: %s", msg)
+	}
+}
