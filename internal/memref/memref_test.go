@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/wcatz/ghost/internal/memory"
 )
 
 // fakeStore answers one prefix query from a fixed id set, which is all Resolve
@@ -499,5 +501,26 @@ func TestAMissNeverEchoesATokenOrAnUnboundedRef(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAmbiguousRefusalWithholdsTokenShapedStoredID(t *testing.T) {
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	other := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F7"
+	ids := []string{other, tokenID}
+	_, err := ResolveIn(ids, "memory_id", "ghp_a1B2")
+	if err == nil {
+		t.Fatal("ResolveIn accepted an ambiguous prefix")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenID) || strings.Contains(msg, other) {
+		t.Fatalf("ambiguous refusal printed a token-shaped stored id: %s", msg)
+	}
+	placeholder, withheld := memory.TokenGuardPlaceholder("id", tokenID)
+	if !withheld {
+		t.Fatal("test token not recognized by guard")
+	}
+	if !strings.Contains(msg, placeholder) {
+		t.Fatalf("ambiguous refusal missing token guard placeholder: %s", msg)
 	}
 }

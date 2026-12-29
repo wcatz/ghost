@@ -493,3 +493,38 @@ func TestLinkWithdrawSaysNoSurfaceCanNameANewlineID(t *testing.T) {
 		t.Errorf("the result does not say what actually clears it: %q", msg)
 	}
 }
+
+func TestLinkWithdrawWithholdsTokenShapedMemoryID(t *testing.T) {
+	db, store, srv := newStoreWithDB(t)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, "test-project", "/tmp/test-project", "test-project"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	plantMemoryWithID(t, db, "test-project", tokenID, "fact", "token-shaped target")
+	newer, err := store.Create(ctx, "test-project", memory.Memory{
+		Category: "fact", Content: "newer note", Source: "mcp", Importance: 0.7,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := store.CreateLink(ctx, newer, tokenID, "supersedes", 0.95, "llm"); err != nil {
+		t.Fatalf("CreateLink: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	msg, err := srv.withdrawSupersedesLink(ctx, "test-project", newer, tokenID, "")
+	if err != nil {
+		t.Fatalf("withdrawSupersedesLink: %v", err)
+	}
+	if strings.Contains(msg, tokenID) || strings.Contains(msg, tokenID[:8]) {
+		t.Errorf("ghost_link_withdraw row printed a token-shaped id or its prefix:\n%s", msg)
+	}
+	placeholder, withheld := memory.TokenGuardPlaceholder("id", tokenID)
+	if !withheld {
+		t.Fatalf("test token not recognized by guard")
+	}
+	if !strings.Contains(msg, placeholder) {
+		t.Errorf("ghost_link_withdraw row missing token guard placeholder:\n%s", msg)
+	}
+}

@@ -88,9 +88,9 @@ func supersedeReassessFollowup(projectName string, ids []string, path string) st
 		b.WriteString(viaFileText)
 	}
 	if len(unnameable) > 0 {
-		fmt.Fprintf(&b, "  (%d id(s) hold a newline, which no --only or --only-file form can carry. No surface can\n"+
-			"   name them, so these stay resolved until the row is rewritten — delete and re-save the memory,\n"+
-			"   or re-import it under an id without a newline)\n", len(unnameable))
+		fmt.Fprintf(&b, "  (%d id(s) cannot be carried by --only or --only-file (a newline in the id, or an id the\n"+
+			"   token guard withholds). No surface can name them, so these stay resolved until the row is\n"+
+			"   rewritten — delete and re-save the memory, or re-import it under an id without a newline)\n", len(unnameable))
 		b.WriteString(unnameableText)
 	}
 	return b.String()
@@ -108,7 +108,7 @@ func writeReassessTargets(projectName string, ids []string, writtenBy string) (s
 	}
 	head, viaFileOnly, unnameable := resolveFollowupCommand(projectName, ids)
 	if len(unnameable) == len(ids) {
-		return "", fmt.Errorf("no id in this set is nameable through --only-file: all %d hold a newline", len(ids))
+		return "", fmt.Errorf("no id in this set is nameable through --only-file: all %d hold a newline or are token-shaped", len(ids))
 	}
 	var b strings.Builder
 	switch {
@@ -116,7 +116,7 @@ func writeReassessTargets(projectName string, ids []string, writtenBy string) (s
 		fmt.Fprintf(&b, "# %s\n", head)
 	default:
 		fmt.Fprintf(&b, "# No --only command can name some of these ids: %d hold a comma, which --only\n"+
-			"# splits on, and %d hold a newline, which no form can carry. The ids this file CAN name\n"+
+			"# splits on, and %d hold a newline or are token-shaped, which no form can carry. The ids this file CAN name\n"+
 			"# are below; run `ghost resolve <project> --reassess --only-file <this file> --apply`.\n",
 			len(viaFileOnly), len(unnameable))
 	}
@@ -130,10 +130,13 @@ func writeReassessTargets(projectName string, ids []string, writtenBy string) (s
 		if containsLineBreak(id) {
 			continue
 		}
+		if _, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+			continue
+		}
 		b.WriteString(id + "\n")
 	}
 	if len(unnameable) > 0 {
-		fmt.Fprintf(&b, "# (%d id(s) hold a newline, which no surface can carry, and are NOT below;\n"+
+		fmt.Fprintf(&b, "# (%d id(s) hold a newline or are token-shaped, which no surface can carry, and are NOT below;\n"+
 			"#  they are named in the command's own output and must be cleared by rewriting the row)\n", len(unnameable))
 	}
 	body := b.String()

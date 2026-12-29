@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/wcatz/ghost/internal/assemble"
 	"github.com/wcatz/ghost/internal/memory"
 )
 
@@ -74,11 +73,11 @@ type HeldMemory struct {
 // Reason is the sentence a report prints about what holds the row, and it is a
 // DISPLAY method rather than a fact about the graph: the holders are stored ids
 // (a supersedes source, a correction's paired row), so each one is rendered
-// through assemble.Token exactly as the id on the same line is. A holder that is
-// a pre-#791 import id, a restored snapshot row or a hand-edited row can hold a
-// newline, and because it is printed mid-line the text after that newline begins
-// a line of its own, outside every «» block. What the store holds is unchanged —
-// this is the one place the reason is built, and it has one caller.
+// through memory.GuardedToken exactly as the id on the same line is: an ordinary
+// id is tokenized, a token-shaped one is withheld, and a pre-#791 import id, a
+// restored snapshot row or a hand-edited row holding a newline cannot start a
+// line of its own mid-line, outside every «» block. What the store holds is
+// unchanged — this is the one place the reason is built, and it has one caller.
 func (h HeldMemory) Reason() string {
 	if len(h.Holds) == 0 {
 		return ""
@@ -89,9 +88,9 @@ func (h HeldMemory) Reason() string {
 	for _, k := range h.Holds {
 		switch k.Kind {
 		case HoldSupersedes:
-			supersedes = append(supersedes, string(k.Kind)+" "+assemble.Token(k.Holder))
+			supersedes = append(supersedes, string(k.Kind)+" "+memory.GuardedToken("id", k.Holder))
 		default:
-			corrections = append(corrections, string(k.Kind)+" "+assemble.Token(k.Holder))
+			corrections = append(corrections, string(k.Kind)+" "+memory.GuardedToken("id", k.Holder))
 		}
 	}
 	sort.Strings(supersedes)

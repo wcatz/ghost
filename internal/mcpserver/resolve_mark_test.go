@@ -557,3 +557,30 @@ func TestResolveMarkEscapesControlAndFormatCharacters(t *testing.T) {
 		t.Errorf("ghost_resolve_mark did not report mark: %q", out)
 	}
 }
+
+func TestResolveMarkWithholdsTokenShapedMemoryID(t *testing.T) {
+	db, store, srv := newStoreWithDB(t)
+	session := connectedClientNamed(t, srv, "claude-code")
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, "test-project", "/tmp/test-project", "test-project"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	plantMemoryWithID(t, db, "test-project", tokenID, "fact", "token-shaped id row")
+	t.Cleanup(func() { _ = db.Close() })
+
+	out := resultText(callTool(t, session, "ghost_resolve_mark", map[string]any{
+		"project_id": "test-project",
+		"memory_ids": []string{tokenID},
+	}))
+	if strings.Contains(out, tokenID) || strings.Contains(out, tokenID[:8]) {
+		t.Errorf("ghost_resolve_mark row printed a token-shaped id or its prefix:\n%s", out)
+	}
+	placeholder, withheld := memory.TokenGuardPlaceholder("id", tokenID)
+	if !withheld {
+		t.Fatalf("test token not recognized by guard")
+	}
+	if !strings.Contains(out, placeholder) {
+		t.Errorf("ghost_resolve_mark row missing token guard placeholder:\n%s", out)
+	}
+}

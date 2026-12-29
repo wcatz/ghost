@@ -64,7 +64,7 @@ func resolveIn(ids []string, scope, which, ref string) (string, error) {
 		return folded[0], nil
 	default:
 		return "", fmt.Errorf("the %s ref %q matches %d memories whose stored ids differ only in letter case (%s), and it is spelled as neither: ids are matched case-insensitively here, so this ref cannot address either of them",
-			which, ref, len(folded), strings.Join(folded, ", "))
+			which, ref, len(folded), renderIDs(folded))
 	}
 	if utf8.RuneCountInString(ref) < MinRefLen {
 
@@ -85,7 +85,7 @@ func resolveIn(ids []string, scope, which, ref string) (string, error) {
 		shown = shown[:MaxMatches]
 	}
 	return "", fmt.Errorf("the %s ref %q is ambiguous%s: %s%s — pass more characters of the id to choose one",
-		which, ref, inProject(scope), strings.Join(shown, ", "), suffix)
+		which, ref, inProject(scope), renderIDs(shown), suffix)
 }
 
 // ErrNoMatch indicates that no memory matches the ref.
@@ -96,6 +96,14 @@ func inProject(scope string) string {
 		return ""
 	}
 	return " in project " + scope
+}
+
+func renderIDs(ids []string) string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = memory.GuardedToken("id", id)
+	}
+	return strings.Join(out, ", ")
 }
 
 func hasPrefixFold(id, ref string) bool {

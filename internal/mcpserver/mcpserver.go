@@ -276,6 +276,9 @@ func (s *Server) sessionIDFor(req *mcp.CallToolRequest) string {
 }
 
 func shortID(id string) string {
+	if placeholder, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+		return placeholder
+	}
 	return assemble.ShortID(id)
 }
 
@@ -1183,7 +1186,7 @@ func (s *Server) markMemoriesResolved(ctx context.Context, req *mcp.CallToolRequ
 		sb.WriteString(viaFileText)
 	}
 	if len(unnameable) > 0 {
-		fmt.Fprintf(&sb, "\n%d id(s) can be named by NO surface — the id holds a newline, which both --only (it splits on\n"+
+		fmt.Fprintf(&sb, "\n%d id(s) can be named by NO surface — the id holds a newline or is token-shaped, which both --only (it splits on\n"+
 			"commas) and --only-file (one id per line) cannot carry. These memories stay resolved until the row is\n"+
 			"rewritten: delete and re-save the memory, or re-import it under an id with no newline.\n", len(unnameable))
 		sb.WriteString(unnameableText)
@@ -3909,7 +3912,7 @@ func repairInstructions(project string, targets []string) string {
 		sb.WriteString(viaFileText)
 	}
 	if len(unnameable) > 0 {
-		fmt.Fprintf(&sb, "\n%d id(s) can be named by NO surface — the id holds a newline, which both --only (it\n"+
+		fmt.Fprintf(&sb, "\n%d id(s) can be named by NO surface — the id holds a newline or is token-shaped, which both --only (it\n"+
 			"splits on commas) and --only-file (one id per line) cannot carry. These memories stay resolved\n"+
 			"until the row is rewritten: delete and re-save the memory, or re-import it under an id with no\n"+
 			"newline.\n", len(unnameable))
@@ -3946,7 +3949,7 @@ func capMaintenanceSection(text string) string {
 func joinTokens(ids []string) string {
 	out := make([]string, len(ids))
 	for i, id := range ids {
-		out[i] = assemble.Token(id)
+		out[i] = memory.GuardedToken("id", id)
 	}
 	return strings.Join(out, ", ")
 }

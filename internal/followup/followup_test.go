@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/wcatz/ghost/internal/assemble"
+	"github.com/wcatz/ghost/internal/memory"
 )
 
 // The ids are what the command judges, so they are never abbreviated: a prefix
@@ -248,6 +249,55 @@ func TestRenderUncarriedIDsQuotesEveryStoredIDItPrints(t *testing.T) {
 	// unconditionally rather than guarding each one.
 	if via, un := RenderUncarriedIDs(nil, nil); via != "" || un != "" {
 		t.Errorf("RenderUncarriedIDs(nil, nil) = %q, %q, want two empty strings", via, un)
+	}
+}
+
+func TestResolveCommandWithholdsTokenShapedIDs(t *testing.T) {
+	const token = "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	const ordinary = "aaaaaaaa1111111111111111111111"
+	placeholder, withheld := memory.TokenGuardPlaceholder("id", token)
+	if !withheld {
+		t.Fatal("fixture is not token-shaped to the guard")
+	}
+
+	cmd, viaFile, unnameable := ResolveCommand("myproj", []string{token, ordinary})
+	if strings.Contains(cmd, token) || strings.Contains(cmd, token[:8]) {
+		t.Errorf("ResolveCommand placed the token-shaped id in the command: %q", cmd)
+	}
+	if len(viaFile) != 0 {
+		t.Errorf("a token-shaped id landed in the via-file bucket: %v", viaFile)
+	}
+	if len(unnameable) != 1 || unnameable[0] != token {
+		t.Errorf("unnameable = %v, want the token-shaped id", unnameable)
+	}
+	if !strings.Contains(cmd, "'"+ordinary+"'") {
+		t.Errorf("the ordinary id was dropped from the command: %q", cmd)
+	}
+
+	if cmd, _, unnameable := ResolveCommand("myproj", []string{token}); cmd != "" || len(unnameable) != 1 {
+		t.Errorf("ResolveCommand(token) = %q, %v, want no command and the id uncarried", cmd, unnameable)
+	}
+
+	viaText, unText := RenderUncarriedIDs([]string{token}, []string{token})
+	for surface, text := range map[string]string{"via-file": viaText, "unnameable": unText} {
+		if strings.Contains(text, token) || strings.Contains(text, token[:8]) {
+			t.Errorf("%s bucket printed the token-shaped id: %q", surface, text)
+		}
+		if !strings.Contains(text, placeholder) {
+			t.Errorf("%s bucket did not print the guard placeholder: %q", surface, text)
+		}
+	}
+}
+
+func TestWithdrawCommandRefusesTokenShapedIDs(t *testing.T) {
+	const token = "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	for _, tc := range []struct{ source, target string }{
+		{token, "def456"},
+		{"abc123", token},
+	} {
+		if got, nameable := WithdrawCommand("myproj", tc.source, tc.target); nameable || got != "" {
+			t.Errorf("WithdrawCommand(%q, %q) = %q (nameable %v), want no command", tc.source, tc.target, got, nameable)
+		}
 	}
 }
 

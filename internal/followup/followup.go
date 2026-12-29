@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/wcatz/ghost/internal/assemble"
 	"github.com/wcatz/ghost/internal/memory"
 )
 
@@ -33,7 +32,13 @@ func WithdrawCommand(projectName, sourceID, targetID string) (cmd string, nameab
 }
 
 func withdrawOperandNameable(id string) bool {
-	return id != "" && !strings.HasPrefix(id, "-")
+	if id == "" || strings.HasPrefix(id, "-") {
+		return false
+	}
+	if _, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+		return false
+	}
+	return true
 }
 
 func projectArg(projectName string) string {
@@ -53,6 +58,10 @@ func ResolveCommand(projectName string, ids []string) (cmd string, viaFile, unna
 
 	quoted := make([]string, 0, len(ids))
 	for _, id := range ids {
+		if _, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+			unnameable = append(unnameable, id)
+			continue
+		}
 		switch {
 		case strings.ContainsAny(id, "\n\r"):
 			unnameable = append(unnameable, id)
@@ -79,7 +88,7 @@ func uncarriedIDLines(ids []string) string {
 	}
 	var b strings.Builder
 	for _, id := range ids {
-		fmt.Fprintf(&b, "    %s\n", assemble.Token(id))
+		fmt.Fprintf(&b, "    %s\n", memory.GuardedToken("id", id))
 	}
 	return b.String()
 }
