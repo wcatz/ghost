@@ -312,6 +312,40 @@ func projectContextPinnedLines(res assemble.Result, projectID string, own, globa
 	return ownLine, foldedOwn, globalLine
 }
 
+// asOfPinnedCutLine reports pinned rows the historical limit cut. The
+// present-tense pinned-cap sentence claims pinned rows alone exceed the cap and
+// that the shown rows are pinned, so it is used only when the bucket holds more
+// pinned rows than the limit and every shown row of its section is pinned.
+// Otherwise the notice states only that the limit cut pinned rows.
+func asOfPinnedCutLine(cut int, whose string, shown, shownPinned, totalPinned, limit int) string {
+	if cut <= 0 {
+		return ""
+	}
+	if totalPinned > limit && (shown == 0 || shownPinned == shown) {
+		return projectContextPinnedLine(cut, whose, shown)
+	}
+	if shown == 0 {
+		return fmt.Sprintf("(%d pinned %smemories cut by the limit, and none of them is in this block. Call ghost_memories_list to see them.)\n", cut, whose)
+	}
+	return fmt.Sprintf("(%d pinned %smemories cut by the limit. Call ghost_memories_list to see the rest.)\n", cut, whose)
+}
+
+func asOfPinnedCutLines(projectID string, pinnedCut, totalPinned map[string]int, own, globals []memory.AsOfRow, limit int) (ownLine, foldedOwn, globalLine string) {
+	ownCut := pinnedCut[projectID]
+	if projectID == memory.GlobalProjectID {
+		ownCut = 0
+	}
+	ownLine = asOfPinnedCutLine(ownCut, "", len(own), countAsOfPins(own), totalPinned[projectID], limit)
+	globalLine = asOfPinnedCutLine(pinnedCut[memory.GlobalProjectID], "global ", len(globals), countAsOfPins(globals), totalPinned[memory.GlobalProjectID], limit)
+	if len(own) == 0 {
+		foldedOwn, ownLine = "", ""
+		if ownCut > 0 {
+			foldedOwn = asOfPinnedCutLine(ownCut, "", 0, 0, totalPinned[projectID], limit)
+		}
+	}
+	return ownLine, foldedOwn, globalLine
+}
+
 func projectContextSplit(items []assemble.Item) (own, globals []assemble.Item) {
 	for _, it := range items {
 		if it.ProjectID == memory.GlobalProjectID {
@@ -340,6 +374,16 @@ func asOfPins(rows []memory.AsOfRow) []bool {
 		pins[i] = r.Pinned
 	}
 	return pins
+}
+
+func countAsOfPins(rows []memory.AsOfRow) int {
+	n := 0
+	for _, r := range rows {
+		if r.Pinned {
+			n++
+		}
+	}
+	return n
 }
 
 func projectContextSection(sb *strings.Builder, heading, body string) {

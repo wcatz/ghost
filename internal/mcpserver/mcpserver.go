@@ -1735,9 +1735,19 @@ func (s *Server) registerTools() {
 			inScope := set.Live()
 			live, decisions := partitionInvalidAt(inScope, *asOf)
 			withheldAtT := len(inScope) - len(live)
+			totalPinned := make(map[string]int)
+			for _, r := range live {
+				if r.Pinned {
+					totalPinned[r.ProjectID]++
+				}
+			}
 			var pinnedCut map[string]int
 			var limitDecisions []assemble.Decision
 			live, limitDecisions, pinnedCut = asOfLimitCutDecisions(live, args.Limit)
+			limitPinnedCut := make(map[string]int, len(pinnedCut))
+			for project, n := range pinnedCut {
+				limitPinnedCut[project] = n
+			}
 			decisions = append(decisions, limitDecisions...)
 			buildParts := func(rows []memory.AsOfRow) []responsePart {
 				out := []responsePart{{text: memory.AsOfSourceNote(*asOf)}}
@@ -1746,8 +1756,13 @@ func (s *Server) registerTools() {
 					out = append(out, responsePart{text: "\n\n" + dataDelimiterNote})
 					own, globals := splitAsOfRowsByProject(rows)
 					supersededBy := asOfSupersededBy(rows)
-					out = append(out, responseSection(responsePartsLen(out), memorySectionHeading, asOfMemoryLinesFromRows(own, asOf, supersededBy), asOfPins(own), "")...)
-					out = append(out, responseSection(responsePartsLen(out), globalSectionHeading, asOfMemoryLinesFromRows(globals, asOf, supersededBy), asOfPins(globals), "")...)
+					ownLine, foldedOwn, globalLine := asOfPinnedCutLines(args.ProjectID, limitPinnedCut, totalPinned, own, globals, args.Limit)
+					if len(globals) == 0 && globalLine != "" {
+						ownLine += globalLine
+						globalLine = ""
+					}
+					out = append(out, responseSection(responsePartsLen(out), memorySectionHeading, asOfMemoryLinesFromRows(own, asOf, supersededBy), asOfPins(own), ownLine)...)
+					out = append(out, responseSection(responsePartsLen(out), globalSectionHeading, asOfMemoryLinesFromRows(globals, asOf, supersededBy), asOfPins(globals), foldedOwn+globalLine)...)
 					ordered = append(append(ordered, own...), globals...)
 				}
 				if note := set.UnknownNote(); note != "" {
