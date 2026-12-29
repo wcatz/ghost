@@ -17,9 +17,13 @@ type AsOfRow struct {
 	VersionRecordedAt string
 	VersionPhase      string
 
-	// answering from a value the change log never recorded. The statement does not
-
-	SupersededBy string
+	// SupersededBy is the newest live supersede source at T whose current scope
+	// does not conflict with the row's, and empty when no such live edge claims
+	// it. SupersededByAll carries every compatible live source at T, newest
+	// first, so demotion and marking use any co-present edge rather than only
+	// the newest.
+	SupersededBy    string
+	SupersededByAll []string
 }
 
 // AsOfSet is one project's memory set as it stood at an instant.
@@ -123,17 +127,27 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 		),
 		live_claim AS (
 		    SELECT c.memory_id, c.related_id,
+		           COALESCE(sm.scope, '') AS source_scope,
 		           ROW_NUMBER() OVER (PARTITION BY c.memory_id
 		                               ORDER BY c.recorded_at DESC, c.history_rowid DESC) AS rn
 		    FROM claim c
+		    LEFT JOIN memories sm ON sm.id = c.related_id
 		    WHERE c.edge_rn = 1 AND c.phase = '`+phaseSupersede+`'
+		),
+		-- Every live source a target has at T, numbered newest first so the newest
+		-- is primary and any co-present source can still demote or mark the row.
+		live_claim_all AS (
+		    SELECT memory_id,
+		           json_group_array(json_object('rn', rn, 'id', related_id, 'scope', source_scope)) AS sources
+		    FROM live_claim
+		    GROUP BY memory_id
 		),
 		versioned AS (
 		    SELECT v.memory_id, v.project_id, v.recorded_at, v.phase, v.content,
 		           v.category, v.importance, v.resolved_at, v.source,
-		           c.related_id AS superseded_by
+		           c.sources AS superseded_by_all
 		    FROM newest v
-		    LEFT JOIN live_claim c ON c.memory_id = v.memory_id AND c.rn = 1
+		    LEFT JOIN live_claim_all c ON c.memory_id = v.memory_id
 		    WHERE v.rn = 1 AND v.phase <> '`+phaseDelete+`'
 		),
 		-- The unversioned rows: the in-scope memories that existed at T and have
@@ -194,14 +208,14 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 		    ) WHERE rn = 1
 		)
 		SELECT memory_id, project_id, known, phase, recorded_at, content, category,
-		       importance, resolved_at, source, superseded_by,
+		       importance, resolved_at, source, superseded_by_all,
 		       created_at, updated_at, tags, pinned, scope, valid_from, valid_until,
 		       verified_at, access_count, last_accessed, agent, session_id,
 		       source_ref, confidence
 		FROM (
 		    SELECT v.memory_id, v.project_id, 1 AS known, v.phase, v.recorded_at,
 		           v.content, v.category, v.importance, v.resolved_at, v.source,
-		           v.superseded_by,
+		           v.superseded_by_all,
 		           m.created_at, m.updated_at, m.tags, m.pinned, m.scope,
 		           m.valid_from, m.valid_until, m.verified_at, m.access_count,
 		           m.last_accessed, m.agent, m.session_id, m.source_ref, m.confidence
@@ -229,7 +243,7 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 			known                                        int
 			phase, recordedAt, content, category, source sql.NullString
 			importance                                   sql.NullFloat64
-			resolvedAt, supersededBy                     sql.NullString
+			resolvedAt, supersededByAll                  sql.NullString
 			createdAt, updatedAt, tagsJSON               sql.NullString
 			pinned                                       sql.NullInt64
 			scopeRaw, validFrom, validUntil, verifiedAt  sql.NullString
@@ -239,7 +253,7 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 		)
 		if err := rows.Scan(
 			&r.ID, &r.ProjectID, &known, &phase, &recordedAt, &content, &category,
-			&importance, &resolvedAt, &source, &supersededBy,
+			&importance, &resolvedAt, &source, &supersededByAll,
 			&createdAt, &updatedAt, &tagsJSON, &pinned, &scopeRaw,
 			&validFrom, &validUntil, &verifiedAt, &accessCount,
 			&lastAccessed, &agent, &sessionID, &sourceRef, &confidence,
@@ -250,7 +264,6 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 		r.CreatedAt = asOfCreatedAt(createdAt.String, recordedAt.String, t)
 		r.VersionPhase = phase.String
 		r.VersionRecordedAt = recordedAt.String
-		r.SupersededBy = supersededBy.String
 		r.UpdatedAt = updatedAt.String
 		r.Pinned = pinned.Int64 == 1
 		r.AccessCount = int(accessCount.Int64)
@@ -261,6 +274,10 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 			}
 		}
 		r.Scope = parseScope(scopeRaw)
+		r.SupersededByAll = parseAsOfSuperseders(supersededByAll, r.Scope)
+		if len(r.SupersededByAll) > 0 {
+			r.SupersededBy = r.SupersededByAll[0]
+		}
 		// --as-of opens the store read-only) must not name a column a store predating
 		r.Importance = float32(importance.Float64)
 		if confidence.Valid {
@@ -300,6 +317,35 @@ func ReadMemoriesAsOf(ctx context.Context, q Queryer, mode ProjectMode, projectI
 		return set.Unknown[i].ID < set.Unknown[j].ID
 	})
 	return set, nil
+}
+
+type asOfSuperseder struct {
+	RN    int    `json:"rn"`
+	ID    string `json:"id"`
+	Scope string `json:"scope"`
+}
+
+// parseAsOfSuperseders decodes every live supersede source carried for a row,
+// returned newest first with scope-conflicting edges dropped against the current
+// target scope. The SQL aggregate does not promise array order, so the stored
+// recency rank decides it rather than the aggregate's output order.
+func parseAsOfSuperseders(v sql.NullString, targetScope map[string]string) []string {
+	if !v.Valid || v.String == "" {
+		return nil
+	}
+	var entries []asOfSuperseder
+	if err := json.Unmarshal([]byte(v.String), &entries); err != nil {
+		return nil
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].RN < entries[j].RN })
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.ID == "" || ScopesConflict(parseScopeJSON([]byte(e.Scope)), targetScope) {
+			continue
+		}
+		out = append(out, e.ID)
+	}
+	return out
 }
 
 func asOfArgs(stamp string, scope []any) []any {

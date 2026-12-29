@@ -293,16 +293,20 @@ func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p S
 	return set, nil
 }
 
-// asOfSupersedeDemote moves a memory that a live `supersedes` claim named at T
-// below the memory that replaced it, when both are in the answer.
+// asOfSupersedeDemote moves a memory that any live `supersedes` claim named at T
+// below a memory that replaced it, when both are in the answer.
 func asOfSupersedeDemote(window []Memory, hits []asOfHit) []Memory {
 	if len(window) < 2 {
 		return window
 	}
-	claimedBy := make(map[string]string, len(hits))
+	claimedBy := make(map[string][]string, len(hits))
 	for _, h := range hits {
-		if h.row.SupersededBy != "" {
-			claimedBy[h.row.ID] = h.row.SupersededBy
+		sources := h.row.SupersededByAll
+		if len(sources) == 0 && h.row.SupersededBy != "" {
+			sources = []string{h.row.SupersededBy}
+		}
+		if len(sources) > 0 {
+			claimedBy[h.row.ID] = sources
 		}
 	}
 	present := make(map[string]bool, len(window))
@@ -311,8 +315,11 @@ func asOfSupersedeDemote(window []Memory, hits []asOfHit) []Memory {
 	}
 	penalty := map[string]int{}
 	for _, m := range window {
-		if superseder, ok := claimedBy[m.ID]; ok && present[superseder] {
-			penalty[m.ID] = 1
+		for _, superseder := range claimedBy[m.ID] {
+			if present[superseder] {
+				penalty[m.ID] = 1
+				break
+			}
 		}
 	}
 	if len(penalty) == 0 {

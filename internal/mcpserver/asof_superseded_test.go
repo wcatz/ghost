@@ -124,6 +124,66 @@ func TestProjectContextAsOfOmitsSupersederOutsideLimit(t *testing.T) {
 	}
 }
 
+func TestProjectContextAsOfMarksThroughCoPresentSupersederWhenNewestIsOutsideLimit(t *testing.T) {
+	srv, session := newCapSession(t)
+	target := saveMemoryID(t, session, "test-project", "old project fact kept by the limit", 0.9)
+	coPresent := saveMemoryID(t, session, "test-project", "project fact on the page", 0.5)
+	newest := saveMemoryID(t, session, "test-project", "newest superseder outside the limit", 0.1)
+	linkSupersedes(t, srv, coPresent, target)
+	linkSupersedes(t, srv, newest, target)
+
+	asOf := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "test-project",
+		"as_of":      asOf,
+		"limit":      2,
+	}))
+	if line := lineForID(out, newest); line != "" {
+		t.Fatalf("the newest superseder was rendered despite limit=2:\n%s", out)
+	}
+	line := lineForID(out, target)
+	if line == "" {
+		t.Fatalf("target missing from the limited answer:\n%s", out)
+	}
+	if !strings.Contains(line, "[superseded by a newer note]") || !strings.Contains(line, "superseded_by=`"+coPresent+"`") {
+		t.Errorf("co-present live superseder did not mark the target: %q", line)
+	}
+}
+
+func TestProjectContextAsOfIgnoresScopeConflictingSuperseder(t *testing.T) {
+	srv, session := newCapSession(t)
+	saveScoped := func(content string, importance float64, environment string) string {
+		res := callTool(t, session, "ghost_memory_save", map[string]any{
+			"project_id": "test-project", "content": content, "category": "fact",
+			"importance": importance, "scope": map[string]any{"environment": environment},
+		})
+		if res.IsError {
+			t.Fatalf("save: %s", resultText(res))
+		}
+		id, ok := extractID(resultText(res))
+		if !ok {
+			t.Fatalf("no id in %q", resultText(res))
+		}
+		return id
+	}
+	target := saveScoped("target fact in production", 0.9, "production")
+	dev := saveScoped("superseder fact in development", 0.5, "development")
+	linkSupersedes(t, srv, dev, target)
+
+	asOf := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "test-project",
+		"as_of":      asOf,
+	}))
+	line := lineForID(out, target)
+	if line == "" {
+		t.Fatalf("target missing from answer:\n%s", out)
+	}
+	if strings.Contains(line, "superseded_by=") || strings.Contains(line, "[superseded by a newer note]") {
+		t.Errorf("conflicting-scope superseder marked the target: %q", line)
+	}
+}
+
 func TestProjectContextAsOfTruncatedAnswerKeepsCutNotice(t *testing.T) {
 	srv, session := newCapSession(t)
 	srv.searchMaxBytes = 2500

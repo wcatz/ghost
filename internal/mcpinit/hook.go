@@ -908,7 +908,10 @@ func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[s
 			Agent:         row.Agent,
 			SourceRef:     row.SourceRef,
 		}
-		if row.SupersededBy != "" {
+		switch {
+		case len(row.SupersededByAll) > 0:
+			item.SupersededBy = append([]string(nil), row.SupersededByAll...)
+		case row.SupersededBy != "":
 			item.SupersededBy = []string{row.SupersededBy}
 		}
 		out = append(out, item)
