@@ -548,7 +548,7 @@ func reportReflectOverBound(w io.Writer, store *memory.Store) {
 		id    string
 		count int
 	}
-	var overs []over
+	var overs, standingOvers []over
 	for _, p := range projects {
 		n, err := store.CountConsolidatableMemories(ctx, p.ID)
 		if err != nil {
@@ -556,16 +556,35 @@ func reportReflectOverBound(w io.Writer, store *memory.Store) {
 			continue
 		}
 		if n > reflection.MaxConsolidationInput {
-			overs = append(overs, over{name: p.Name, id: p.ID, count: n})
+			standingCount, sErr := store.ConsolidatableStandingCount(ctx, p.ID)
+			if sErr != nil {
+				_, _ = fmt.Fprintf(w, "  ! reflect: project %s (%s) consolidatable count could not be read\n", maintenanceProjectLabel(p.Name), maintenanceProjectID(p.ID))
+				continue
+			}
+			o := over{name: p.Name, id: p.ID, count: n}
+			if standingCount > reflection.MaxConsolidationInput {
+				standingOvers = append(standingOvers, o)
+			} else {
+				overs = append(overs, o)
+			}
 		}
 	}
-	if len(overs) == 0 {
+	if len(overs) == 0 && len(standingOvers) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "  ! reflect: %d project(s) above the %d consolidatable-memory limit for a single consolidation and not consolidated automatically — to consolidate, bring to at most %d: `ghost resolve <project> --apply` or `ghost prune --project <project> --apply` (pinned, manual and persistent memories do not count). Then run `ghost reflect <project> --apply`.\n",
-		len(overs), reflection.MaxConsolidationInput, reflection.MaxConsolidationInput)
-	for _, o := range overs {
-		_, _ = fmt.Fprintf(w, "    - %s (%s): %d consolidatable memories\n", maintenanceProjectLabel(o.name), maintenanceProjectID(o.id), o.count)
+	if len(overs) > 0 {
+		_, _ = fmt.Fprintf(w, "  ! reflect: %d project(s) above the %d consolidatable-memory limit for a single consolidation and not consolidated automatically — to consolidate, bring to at most %d: `ghost resolve <project> --apply` or `ghost prune --project <project> --apply` (pinned, manual and persistent memories do not count). Then run `ghost reflect <project> --apply`.\n",
+			len(overs), reflection.MaxConsolidationInput, reflection.MaxConsolidationInput)
+		for _, o := range overs {
+			_, _ = fmt.Fprintf(w, "    - %s (%s): %d consolidatable memories\n", maintenanceProjectLabel(o.name), maintenanceProjectID(o.id), o.count)
+		}
+	}
+	if len(standingOvers) > 0 {
+		_, _ = fmt.Fprintf(w, "  ! reflect: %d project(s) above the %d consolidatable-memory limit for a single consolidation and not consolidated automatically — each contains more than %d standing-category rows (`convention`/`preference`) that the retirement and pruning passes leave alone; delete or pin memories manually to bring each to at most %d. Then run `ghost reflect <project> --apply`.\n",
+			len(standingOvers), reflection.MaxConsolidationInput, reflection.MaxConsolidationInput, reflection.MaxConsolidationInput)
+		for _, o := range standingOvers {
+			_, _ = fmt.Fprintf(w, "    - %s (%s): %d consolidatable memories\n", maintenanceProjectLabel(o.name), maintenanceProjectID(o.id), o.count)
+		}
 	}
 }
 
