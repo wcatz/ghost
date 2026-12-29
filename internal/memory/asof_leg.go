@@ -238,9 +238,14 @@ func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p S
 			statusDemotionFactor(allHits[i].row.ResolvedAt != nil, allHits[i].row.ProjectID, p.ProjectID)
 	}
 
+	var scopeExcluded int
 	var hits []asOfHit
 	var catMismatches []asOfHit
 	for _, h := range allHits {
+		if len(p.Scope) > 0 && !ScopeMatches(h.row.Scope, p.Scope) {
+			scopeExcluded++
+			continue
+		}
 		if req.Category != "" && h.row.Category != req.Category {
 			catMismatches = append(catMismatches, h)
 			continue
@@ -252,6 +257,9 @@ func (cand *Store) candidatesAsOf(ctx context.Context, req CandidateRequest, p S
 	// all_out_of_category rather than no_candidates.
 	if len(hits) == 0 && len(catMismatches) > 0 {
 		hits = catMismatches
+	}
+	if len(hits) == 0 && scopeExcluded > 0 {
+		set.ScopeExcluded = scopeExcluded
 	}
 
 	ftsStatus := LegStatus{
