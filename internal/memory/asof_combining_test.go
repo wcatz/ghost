@@ -38,7 +38,7 @@ func TestCandidatesAsOfKeepsCombiningMarksInHistoricalMatch(t *testing.T) {
 		}
 		ids := make([]string, 0, len(set.Rows))
 		for _, row := range set.Rows {
-			ids = append(ids, row.Memory.Content)
+			ids = append(ids, row.Content)
 		}
 		return ids
 	}
