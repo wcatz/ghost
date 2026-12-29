@@ -120,6 +120,67 @@ func TestMemorySearchRecordsAsOfAndTheRequestedLimit(t *testing.T) {
 	}
 }
 
+func TestMemorySearchRecordKeepsFractionalAsOf(t *testing.T) {
+	srv, store := newRecordingSearchSession(t, limitProbeRows(3))
+	session := connectedClient(t, srv)
+	res := callTool(t, session, "ghost_memory_search", map[string]any{
+		"project_id": "test-project",
+		"query":      "probe",
+		"as_of":      "2026-01-15T12:00:00.200Z",
+		"limit":      2,
+	})
+	if res.IsError {
+		t.Fatalf("search failed: %s", resultText(res))
+	}
+	rows := recordedSearches(t, store)
+	if len(rows) != 1 {
+		t.Fatalf("recorded %d searches, want 1", len(rows))
+	}
+	if rows[0].AsOf != "2026-01-15T12:00:00.2Z" {
+		t.Errorf("search record as_of = %q, want the fractional instant 2026-01-15T12:00:00.2Z", rows[0].AsOf)
+	}
+}
+
+// retrievalRecordingSearchStore embeds the real store so the assembler's
+// retrieval record sink is present while Candidates still returns a fixed set.
+type retrievalRecordingSearchStore struct {
+	*memory.Store
+	set *memory.CandidateSet
+}
+
+func (s retrievalRecordingSearchStore) Candidates(context.Context, memory.CandidateRequest) (*memory.CandidateSet, error) {
+	return s.set, nil
+}
+
+func TestMemorySearchRetrievalRecordKeepsFractionalAsOf(t *testing.T) {
+	real := testStore(t)
+	set := limitProbeRows(3)
+	for i := range set.Rows {
+		set.Rows[i].Memory.CreatedAt = "2026-01-01 00:00:00"
+	}
+	srv := New(retrievalRecordingSearchStore{Store: real, set: set}, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+	session := connectedClient(t, srv)
+	res := callTool(t, session, "ghost_memory_search", map[string]any{
+		"project_id": "test-project",
+		"query":      "probe",
+		"as_of":      "2026-01-15T12:00:00.200Z",
+		"limit":      2,
+	})
+	if res.IsError {
+		t.Fatalf("search failed: %s", resultText(res))
+	}
+	records, err := real.RetrievalRecords(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("RetrievalRecords: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("recorded %d retrieval rows, want 1", len(records))
+	}
+	if records[0].AsOf != "2026-01-15T12:00:00.2Z" {
+		t.Errorf("retrieval record as_of = %q, want the fractional instant 2026-01-15T12:00:00.2Z", records[0].AsOf)
+	}
+}
+
 func TestMemorySearchRecordingIsOptOut(t *testing.T) {
 	srv, store := newRecordingSearchSession(t, limitProbeRows(2))
 	srv.SetSearchRecording(false)

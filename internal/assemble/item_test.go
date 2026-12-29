@@ -86,6 +86,23 @@ func TestItemLineRendersValidityDatesAndTimes(t *testing.T) {
 			wants: []string{"verified 2026-09-20"},
 		},
 		{
+			name:  "fractional bounds keep their fraction",
+			item:  Item{ValidityState: validityValid, ValidFrom: stamp("2026-01-13 12:00:00"), ValidUntil: stamp("2026-01-15 12:00:00.5"), VerifiedAt: stamp("2026-01-15 11:00:00")},
+			wants: []string{"valid from 2026-01-13 12:00:00", "until 2026-01-15 12:00:00.5", "verified 2026-01-15 11:00:00"},
+		},
+		{
+			name:  "fractional midnight is not a whole-day boundary",
+			item:  Item{ValidityState: validityFuture, ValidFrom: stamp("2026-10-01 00:00:00.5")},
+			wants: []string{"valid from 2026-10-01 00:00:00.5"},
+		},
+		{
+			// The end-of-day collapse applies only to a whole second: a fractional
+			// second in the same position is not the end of the day.
+			name:  "fractional end of day is not a whole-day boundary",
+			item:  Item{ValidityState: validityValid, ValidUntil: stamp("2026-01-15 23:59:59.5")},
+			wants: []string{"until 2026-01-15 23:59:59.5"},
+		},
+		{
 			name:  "an open end only",
 			item:  Item{ValidityState: validityUnverified, ValidFrom: stamp("2026-01-15 00:00:00")},
 			wants: []string{"valid from 2026-01-15", "unverified"},

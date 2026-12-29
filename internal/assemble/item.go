@@ -249,15 +249,15 @@ func ConfidenceLabel(confidence *float64) string {
 }
 
 func stampText(t *time.Time, isEnd bool) string {
-	hour, minute, second := t.Hour(), t.Minute(), t.Second()
-	isBoundary := hour == 0 && minute == 0 && second == 0
+	hour, minute, second, frac := t.Hour(), t.Minute(), t.Second(), t.Nanosecond()
+	isBoundary := frac == 0 && hour == 0 && minute == 0 && second == 0
 	if isEnd {
-		isBoundary = hour == 23 && minute == 59 && second == 59
+		isBoundary = frac == 0 && hour == 23 && minute == 59 && second == 59
 	}
 	if isBoundary {
 		return t.Format(memory.DateStampLayout)
 	}
-	return t.Format(memory.StoredStampLayout)
+	return t.Format(memory.FractionalStampLayout)
 }
 
 func tokenEstimate(bytes int) int {

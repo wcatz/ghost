@@ -115,7 +115,7 @@ func newTrace(req Request, set *memory.CandidateSet) *Trace {
 		Floors:          floorsOf(req),
 	}
 	if req.AsOf != nil {
-		t.AsOf = req.AsOf.UTC().Format(time.RFC3339)
+		t.AsOf = memory.FormatAsOfInstant(*req.AsOf)
 	}
 	t.WindowExtra = set.WindowExtra
 	if len(set.EligibleRowsNotFetchedByProject) > 0 {
