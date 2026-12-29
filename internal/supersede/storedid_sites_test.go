@@ -216,6 +216,9 @@ func assertWithheld(t *testing.T, err error) {
 	if strings.Contains(err.Error(), tokenShapedStoredID) {
 		t.Errorf("the failure echoed a token-shaped stored id: %s", err)
 	}
+	if strings.Contains(err.Error(), tokenShapedStoredID[:8]) {
+		t.Errorf("the failure echoed a prefix of a token-shaped stored id: %s", err)
+	}
 	if !strings.Contains(err.Error(), "withheld") {
 		t.Errorf("the failure did not withhold the token-shaped id by its format: %s", err)
 	}
@@ -382,6 +385,24 @@ func TestStoredIDRenderingAcrossTheSupersedePackage(t *testing.T) {
 			run: func(t *testing.T) error {
 				s := renderStoreWithLiveSupersedes()
 				_, err := Withdraw(ctx, s, "p", []WithdrawPair{{Source: newer, Target: newer}}, true, nil)
+				return err
+			},
+		},
+		{
+			name: "withdraw no live link", site: "withdraw-no-live",
+			run: func(t *testing.T) error {
+				s := renderStoreWithPair()
+				_, err := Withdraw(ctx, s, "p", []WithdrawPair{{Source: newer, Target: older}}, true, nil)
+				return err
+			},
+		},
+		{
+			name: "withdraw names the other live edge into the target", site: "withdraw-into",
+			run: func(t *testing.T) error {
+				s := renderStoreWithLiveSupersedes()
+				third := "cccccccccccccccccccccccccccccccc"
+				s.mems = append(s.mems, renderMemory(third, "a third row", "2025-06-01 00:00:00"))
+				_, err := Withdraw(ctx, s, "p", []WithdrawPair{{Source: third, Target: older, Relation: string(RelationCauses)}}, true, nil)
 				return err
 			},
 		},

@@ -277,6 +277,29 @@ func TestMarkRefusesWithoutAUsableRequest(t *testing.T) {
 // project from burying a memory it does not own is this one. A `_global` row is
 // the case worth naming: it is reachable by ref from any project, and it is a row
 // every project shares.
+func TestMarkRefusesATokenShapedGlobalMemoryWithoutLeakingItsPrefix(t *testing.T) {
+	store, db := markSeed(t)
+	ctx := context.Background()
+	_ = markGlobal(t, store, "a promoted row to ensure _global exists")
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	pinMarkID(t, db, "_global", tokenID, "a _global row with a token-shaped id")
+	_, err := Mark(ctx, store, MarkRequest{ProjectID: "p", Refs: []string{tokenID}, Apply: true}, markLogger())
+	if err == nil {
+		t.Fatal("Mark accepted a token-shaped ref naming a _global memory")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tokenID) || strings.Contains(msg, tokenID[:8]) {
+		t.Fatalf("cross-project refusal leaked token-shaped id or prefix: %s", msg)
+	}
+	placeholder, withheld := memory.TokenGuardPlaceholder("id", tokenID)
+	if !withheld {
+		t.Fatal("test token not recognized by guard")
+	}
+	if !strings.Contains(msg, placeholder) {
+		t.Fatalf("cross-project refusal missing token guard placeholder: %s", msg)
+	}
+}
+
 func TestMarkRefusesAMemoryInAnotherProject(t *testing.T) {
 	store, db := markSeed(t)
 	ctx := context.Background()

@@ -114,8 +114,12 @@ func hasPrefixFold(id, ref string) bool {
 	return strings.EqualFold(string(ir[:len(rr)]), ref)
 }
 
-// Short returns the report form of an id.
+// Short returns the report form of an id: the token guard reads the whole id
+// before the cut, so a token-shaped stored id is withheld rather than shortened.
 func Short(id string) string {
+	if placeholder, withheld := memory.TokenGuardPlaceholder("id", id); withheld {
+		return placeholder
+	}
 	if n := utf8.RuneCountInString(id); n > MinRefLen {
 		return string([]rune(id)[:MinRefLen])
 	}

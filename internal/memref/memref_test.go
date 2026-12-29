@@ -504,6 +504,21 @@ func TestAMissNeverEchoesATokenOrAnUnboundedRef(t *testing.T) {
 	}
 }
 
+func TestShortWithholdsTokenShapedStoredID(t *testing.T) {
+	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
+	got := Short(tokenID)
+	if strings.Contains(got, tokenID) || strings.Contains(got, tokenID[:8]) {
+		t.Fatalf("Short leaked token-shaped id or prefix: %s", got)
+	}
+	placeholder, withheld := memory.TokenGuardPlaceholder("id", tokenID)
+	if !withheld {
+		t.Fatal("test token not recognized by guard")
+	}
+	if got != placeholder {
+		t.Fatalf("Short = %q, want guarded placeholder %q", got, placeholder)
+	}
+}
+
 func TestAmbiguousRefusalWithholdsTokenShapedStoredID(t *testing.T) {
 	tokenID := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6"
 	other := "ghp_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F7"
