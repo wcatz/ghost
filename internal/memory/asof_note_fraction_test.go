@@ -29,6 +29,59 @@ func TestAsOfNotesKeepFractionalInstant(t *testing.T) {
 	}
 }
 
+// TestReadMemoriesAsOfBoundaryKeepsFractionalInstants: the SQL bound for an
+// as_of read must keep the fractional part of the requested instant. A
+// second-precision bound excluded rows whose fractional stored stamp was inside
+// the same second but before T, from both the versioned and unknown halves.
+func TestReadMemoriesAsOfBoundaryKeepsFractionalInstants(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	beforeID, _, _, err := s.UpsertWithProvenance(ctx, testProject, "fact", "versioned inside the requested second", "mcp", 0.5, nil, Provenance{})
+	if err != nil {
+		t.Fatalf("save versioned row: %v", err)
+	}
+	afterID, _, _, err := s.UpsertWithProvenance(ctx, testProject, "fact", "versioned after the requested instant", "mcp", 0.5, nil, Provenance{})
+	if err != nil {
+		t.Fatalf("save later versioned row: %v", err)
+	}
+	unknownID, _, _, err := s.UpsertWithProvenance(ctx, testProject, "fact", "unrecorded inside the requested second", "mcp", 0.5, nil, Provenance{})
+	if err != nil {
+		t.Fatalf("save unrecorded row: %v", err)
+	}
+	dropHistory(t, s, unknownID)
+
+	for _, update := range []struct{ id, stamp string }{
+		{beforeID, "2026-01-15 12:00:00.100"},
+		{afterID, "2026-01-15 12:00:00.300"},
+		{unknownID, "2026-01-15 12:00:00.100"},
+	} {
+		if _, err := s.db.ExecContext(ctx, `UPDATE memories SET created_at = ?, updated_at = ? WHERE id = ?`, update.stamp, update.stamp, update.id); err != nil {
+			t.Fatalf("backdate %s: %v", update.id, err)
+		}
+	}
+	stampHistory(t, s, beforeID, "2026-01-15 12:00:00.100")
+	stampHistory(t, s, afterID, "2026-01-15 12:00:00.300")
+
+	at := time.Date(2026, 1, 15, 12, 0, 0, 200_000_000, time.UTC)
+	set, err := s.MemoriesAsOf(ctx, testProject, at)
+	if err != nil {
+		t.Fatalf("MemoriesAsOf: %v", err)
+	}
+	rows := asOfContentByID(t, set)
+	if row, ok := rows[beforeID]; !ok {
+		t.Errorf("versioned row recorded at .100 inside the requested second was dropped")
+	} else if row.CreatedAt != "2026-01-15 12:00:00.100" {
+		t.Errorf("versioned row CreatedAt = %q, want its fractional stamp preserved", row.CreatedAt)
+	}
+	if _, ok := rows[afterID]; ok {
+		t.Errorf("versioned row recorded at .300 after the requested .200 instant was included")
+	}
+	if len(set.Unknown) != 1 || set.Unknown[0].ID != unknownID {
+		t.Errorf("Unknown = %+v, want the unrecorded row created at .100 inside the requested second", set.Unknown)
+	}
+}
+
 // wrongShapeQueryer answers every query with its own SQL, so a ReadMemoriesAsOf
 // failure can be driven on a real database without a fake store method.
 type wrongShapeQueryer struct {

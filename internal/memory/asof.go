@@ -75,7 +75,10 @@ func (s *AsOfSet) Live() []AsOfRow {
 	return out
 }
 
-const asOfStampLayout = "2006-01-02 15:04:05"
+// asOfStampLayout is fixed-width so SQLite's lexical comparison against stored
+// stamps keeps time order whether a stored stamp carries no fraction, one
+// digit or all nine.
+const asOfStampLayout = StoredStampLayout + ".000000000"
 
 func asOfStamp(t time.Time) string { return t.UTC().Format(asOfStampLayout) }
 
