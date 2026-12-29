@@ -577,6 +577,7 @@ func (s *Server) projectContextOwnRowsNote(ctx context.Context, projectID string
 // cut, and is -1 when there is none.
 func (s *Server) projectContextParts(ctx context.Context, projectID string, limit int, learned string) (parts []responsePart, memories assemble.Result, summaryAt int, err error) {
 	summaryAt = -1
+	hasMemoryRows := false
 	if projectID != "" {
 		budget := projectContextBudget(projectID, limit)
 		budget.MaxBytes = projectContextFitCap(s.searchResponseCap())
@@ -592,14 +593,19 @@ func (s *Server) projectContextParts(ctx context.Context, projectID string, limi
 				globalLine = ""
 			}
 			var p []responsePart
-			if (len(own) > 0 || len(globals) > 0) && learned == "" {
+			hasMemoryRows := len(own) > 0 || len(globals) > 0
+			if hasMemoryRows {
 				p = append(p, responsePart{text: dataDelimiterNote})
 			}
 			p = append(p, responseItemSection(responsePartsLen(p), memorySectionHeading, own, ownLine)...)
 			p = append(p, responseItemSection(responsePartsLen(p), globalSectionHeading, globals, foldedOwn+globalLine)...)
 			var extraNotes string
 			if learned != "" {
-				head := "\n\n## Learned Context\n\n" + dataDelimiterNote + "\n\n"
+				note := dataDelimiterNote + "\n\n"
+				if hasMemoryRows {
+					note = ""
+				}
+				head := "\n\n## Learned Context\n\n" + note
 				body := quoteData(learned)
 				if len(body) > s.searchResponseCap()/projectLearnedCutShare {
 					extraNotes = projectLearnedCutNote
@@ -623,7 +629,8 @@ func (s *Server) projectContextParts(ctx context.Context, projectID string, limi
 			ownLine += projectContextGlobalNoneLine(memories.Trace.PinnedCut[memory.GlobalProjectID])
 			globalLine = ""
 		}
-		if (len(own) > 0 || len(globals) > 0) && learned == "" {
+		hasMemoryRows = len(own) > 0 || len(globals) > 0
+		if hasMemoryRows {
 			parts = append(parts, responsePart{text: dataDelimiterNote})
 		}
 		parts = append(parts, responseItemSection(responsePartsLen(parts), memorySectionHeading, own, ownLine)...)
@@ -631,7 +638,11 @@ func (s *Server) projectContextParts(ctx context.Context, projectID string, limi
 	}
 
 	if learned != "" {
-		head := "\n\n## Learned Context\n\n" + dataDelimiterNote + "\n\n"
+		note := dataDelimiterNote + "\n\n"
+		if hasMemoryRows {
+			note = ""
+		}
+		head := "\n\n## Learned Context\n\n" + note
 		body := quoteData(learned)
 		if len(body) > s.searchResponseCap()/projectLearnedCutShare {
 			summaryAt = len(parts) + 1
