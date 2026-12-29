@@ -255,6 +255,12 @@ func (r Request) convertsToError(res Result) bool {
 func candidateRequest(req Request) memory.CandidateRequest {
 	window := retrievalWindow(req)
 	depth := window * legDepthFactor
+	var covered func(memory.Memory) bool
+	if req.Covered != nil {
+		covered = func(m memory.Memory) bool {
+			return req.Covered(memory.Candidate{Memory: m})
+		}
+	}
 	return memory.CandidateRequest{
 		ProjectID: req.ProjectID,
 		Mode:      projectMode(req),
@@ -271,6 +277,7 @@ func candidateRequest(req Request) memory.CandidateRequest {
 		Explain:   req.Explain,
 		// Only a covered row can lead to the "every candidate" sentence.
 		CountValidityExcluded: req.Covered != nil,
+		Covered:               covered,
 	}
 }
 
