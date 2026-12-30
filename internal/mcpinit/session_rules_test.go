@@ -225,7 +225,19 @@ func TestSessionStartGlobalSliceHonoursBehaviorFloorZero(t *testing.T) {
 // not change when the reserve is turned off.
 func TestSessionStartGlobalShareKeepsBehaviorFloorZeroAtFourFacts(t *testing.T) {
 	dbPath, projDir := seedGlobalBehaviorFloorStore(t, []string{"fact"})
-	block := behaviorFloorZeroBlock(t, dbPath, projDir)
+
+	cfg := &config.Config{Injection: config.DefaultInjectionConfig()}
+	cfg.Injection.BehaviorFloor = 0
+	budget := sessionPassiveBudget(cfg, "p1")
+	if len(budget.Slices) < 2 {
+		t.Fatalf("want project and global slices, got %d", len(budget.Slices))
+	}
+	global := budget.Slices[1]
+	if global.TwoPass || global.BehaviorFloor != 0 {
+		t.Fatalf("behavior_floor: 0 must disable the global reserve, got twoPass=%v floor=%d", global.TwoPass, global.BehaviorFloor)
+	}
+
+	block := SessionBlockAt(dbPath, projDir, cfg, time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
 
 	if got := strings.Count(block, "`GFACT"); got != 4 {
 		t.Errorf("global facts shown = %d, want 4 from the per-category share:\n%s", got, block)
