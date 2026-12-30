@@ -139,6 +139,92 @@ func TestResolvableConsolidatableCountsAgreeWithHasResolutionKeyword(t *testing.
 	}
 }
 
+func TestResolvableConsolidatableCountsExcludeVetoKeepRows(t *testing.T) {
+	db, err := OpenDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := NewStore(db, nil)
+	ctx := context.Background()
+	for _, project := range []string{"veto-only", "clearable", "vetoed-linked"} {
+		if err := store.EnsureProject(ctx, project, "/tmp/"+project, project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add := func(projectID, content string) string {
+		t.Helper()
+		id, err := store.Create(ctx, projectID, Memory{
+			Category: "fact", Content: content, Source: "mcp", Importance: 0.5,
+		})
+		if err != nil {
+			t.Fatalf("Create %s: %v", projectID, err)
+		}
+		return id
+	}
+	add("veto-only", "resolved: never run migrations without a backup")
+	add("veto-only", "Fixed in commit abc1234: the cache was removed from the build")
+	add("clearable", "the cache was removed from the build")
+	vetoedTarget := add("vetoed-linked", "resolved: never run migrations without a backup")
+	newer := add("vetoed-linked", "the bay colour note was rewritten")
+	if err := store.CreateLink(ctx, newer, vetoedTarget, "supersedes", 0.95, "llm"); err != nil {
+		t.Fatalf("CreateLink: %v", err)
+	}
+
+	resolvable, err := store.ResolvableConsolidatableCounts(ctx)
+	if err != nil {
+		t.Fatalf("ResolvableConsolidatableCounts: %v", err)
+	}
+	if resolvable["veto-only"] != 0 {
+		t.Errorf("ResolvableConsolidatableCounts[veto-only] = %d, want 0 (the KEEP veto settles every row)", resolvable["veto-only"])
+	}
+	if resolvable["clearable"] != 1 {
+		t.Errorf("ResolvableConsolidatableCounts[clearable] = %d, want 1", resolvable["clearable"])
+	}
+	if resolvable["vetoed-linked"] != 1 {
+		t.Errorf("ResolvableConsolidatableCounts[vetoed-linked] = %d, want 1 (the supersedes link retires its older endpoint)", resolvable["vetoed-linked"])
+	}
+}
+
+func TestResolvableConsolidatableCountsIncludeCorrectionConfirmedVetoedRow(t *testing.T) {
+	db, err := OpenDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := NewStore(db, nil)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, "correction", "/tmp/correction", "correction"); err != nil {
+		t.Fatal(err)
+	}
+	targetID, err := store.Create(ctx, "correction", Memory{
+		Category: "fact", Content: "resolved: never restart mithril-sync without backup", Source: "mcp", Importance: 0.5,
+	})
+	if err != nil {
+		t.Fatalf("Create target: %v", err)
+	}
+	correctionID, err := store.Create(ctx, "correction", Memory{
+		Category: "gotcha", Content: "correction: mithril-sync restart backup note retired", Source: "mcp", Importance: 0.5,
+	})
+	if err != nil {
+		t.Fatalf("Create correction: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE memories SET updated_at = '2026-01-01 00:00:00' WHERE id = ?`, targetID); err != nil {
+		t.Fatalf("stamp target: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE memories SET updated_at = '2026-01-02 00:00:00' WHERE id = ?`, correctionID); err != nil {
+		t.Fatalf("stamp correction: %v", err)
+	}
+
+	resolvable, err := store.ResolvableConsolidatableCounts(ctx)
+	if err != nil {
+		t.Fatalf("ResolvableConsolidatableCounts: %v", err)
+	}
+	if resolvable["correction"] != 1 {
+		t.Errorf("ResolvableConsolidatableCounts[correction] = %d, want 1 (the correction pairing confirms the vetoed older row)", resolvable["correction"])
+	}
+}
+
 func TestResolvableConsolidatableCountsFilterSupersedeLinks(t *testing.T) {
 	db, err := OpenDB(":memory:")
 	if err != nil {

@@ -3038,8 +3038,11 @@ func StandingNotSessionRetained(category, retention string) bool {
 func (s *Store) ResolveCandidates(ctx context.Context, projectID string) ([]Memory, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.resolveCandidates(ctx, s.db, projectID)
+}
 
-	rows, err := s.db.QueryContext(ctx, `
+func (s *Store) resolveCandidates(ctx context.Context, q Queryer, projectID string) ([]Memory, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT `+memoryColumns+`
 		FROM memories
 		WHERE project_id = ?
@@ -5934,19 +5937,53 @@ func (s *Store) ConsolidatableCounts(ctx context.Context) (map[string]int, error
 
 // ResolvableConsolidatableCounts is ConsolidatableCounts narrowed to the rows
 // resolve may confirm: ResolveCandidates excludes standing categories
-// (convention and preference), and resolve's keyword prefilter drops rows
-// without a resolution keyword — except the older endpoint of a live
+// (convention and preference), resolve's keyword prefilter drops rows without a
+// resolution keyword, and its deterministic KEEP veto settles vetoed rows
+// without a classifier call — except the older endpoint of a live
 // supersedes/llm link with scope-compatible endpoints, which Run confirms
-// before Prefilter. On a resolve-only lifecycle the other rows never leave the
-// consolidatable set.
+// before Prefilter and the veto, and an older row a newer correction-marked
+// memory pairs with, which Run confirms before the veto loop. On a resolve-only
+// lifecycle the other rows never leave the consolidatable set.
 func (s *Store) ResolvableConsolidatableCounts(ctx context.Context) (map[string]int, error) {
-	return s.consolidatableCounts(ctx, false)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	counts, err := s.consolidatableCountsLocked(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	missed, err := s.vetoedUnlinkedResolvableRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for projectID, targets := range missed {
+		loaded, err := s.resolveCandidates(ctx, s.queryDB(), projectID)
+		if err != nil {
+			return nil, err
+		}
+		cands := make([]Memory, 0, len(loaded))
+		for _, m := range loaded {
+			if HasResolutionKeyword(m.Content) {
+				cands = append(cands, m)
+			}
+		}
+		for _, p := range CorrectionPairingsFrom(loaded, cands, loaded) {
+			if targets[p.Target.ID] {
+				counts[projectID]++
+				delete(targets, p.Target.ID)
+			}
+		}
+	}
+	return counts, nil
 }
 
 func (s *Store) consolidatableCounts(ctx context.Context, includeStanding bool) (map[string]int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.consolidatableCountsLocked(ctx, includeStanding)
+}
 
+func (s *Store) consolidatableCountsLocked(ctx context.Context, includeStanding bool) (map[string]int, error) {
 	q := `
 		SELECT m.project_id, COUNT(*)
 		FROM memories m
@@ -5958,7 +5995,7 @@ func (s *Store) consolidatableCounts(ctx context.Context, includeStanding bool) 
 	if !includeStanding {
 		q += `
 		  AND m.category NOT IN (` + standingCategoriesSQL + `)
-		  AND (` + resolveKeywordSQL("m.content") + ` = 1 OR EXISTS (
+		  AND ((` + resolveKeywordSQL("m.content") + ` = 1 AND ` + keepVetoSQL("m.content") + ` = 0) OR EXISTS (
 			SELECT 1
 			FROM memory_links l
 			JOIN memories src ON src.id = l.source_id
@@ -5983,6 +6020,49 @@ func (s *Store) consolidatableCounts(ctx context.Context, includeStanding bool) 
 			return nil, err
 		}
 		out[id] = n
+	}
+	return out, rows.Err()
+}
+
+// vetoedUnlinkedResolvableRows returns, per project, the consolidatable rows
+// resolve's keyword prefilter keeps but the deterministic veto settles KEEP
+// and no confirming supersede link retires. Only these rows can still be
+// confirmed by correction pairing, so the count loads full candidate pools
+// only for projects that hold one.
+func (s *Store) vetoedUnlinkedResolvableRows(ctx context.Context) (map[string]map[string]bool, error) {
+	rows, err := s.queryDB().QueryContext(ctx, `
+		SELECT m.project_id, m.id
+		FROM memories m
+		WHERE m.project_id != '_global'
+		  AND m.pinned = 0
+		  AND m.source NOT IN ('manual', 'builtin')
+		  AND m.retention != 'persistent'
+		  AND m.resolved_at IS NULL
+		  AND m.category NOT IN (`+standingCategoriesSQL+`)
+		  AND `+resolveKeywordSQL("m.content")+` = 1
+		  AND `+keepVetoSQL("m.content")+` = 1
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM memory_links l
+			JOIN memories src ON src.id = l.source_id
+			WHERE l.target_id = m.id
+			  AND `+confirmingSupersedeLinkConditionSQL("l", "src", "m")+`
+		  )`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[string]map[string]bool)
+	for rows.Next() {
+		var projectID, id string
+		if err := rows.Scan(&projectID, &id); err != nil {
+			return nil, err
+		}
+		if out[projectID] == nil {
+			out[projectID] = make(map[string]bool)
+		}
+		out[projectID][id] = true
 	}
 	return out, rows.Err()
 }
