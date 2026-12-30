@@ -596,3 +596,111 @@ func TestAnEmissionWithNoOtherSourcesLeavesTheReusedRowAlone(t *testing.T) {
 		t.Errorf("expires_at moved from %q to %q: nothing re-asserted this row", *was.ExpiresAt, *got.ExpiresAt)
 	}
 }
+
+func TestReplaceNonManualReuseInheritsKeptLiveSourceRetention(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	const cContent = "the quasar relay pinpoints the secret vault door"
+	const bContent = "the nebula worker restarts when config changes"
+	cID, _, _, err := s.UpsertWithOptions(ctx, testProject, "fact", cContent, "mcp", 0.5, nil, UpsertOptions{Retention: RetentionProject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bID, _, _, err := s.UpsertWithOptions(ctx, testProject, "fact", bContent, "mcp", 0.5, nil, UpsertOptions{Retention: RetentionSession})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emissions := []Memory{
+		{Category: "fact", Content: cContent, Importance: 0.5, RestatesID: cID},
+		{Category: "fact", Content: bContent, Importance: 0.5, ReplacesIDs: []string{cID}},
+	}
+	_, _, _, _, err = s.ReplaceNonManual(ctx, testProject, emissions, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rowExists(t, s, cID) {
+		t.Fatal("precondition: kept-live source was removed")
+	}
+	b := getOne(t, s, bID)
+	if b.Retention != RetentionProject {
+		t.Errorf("reused successor retention = %q, want %q (inherited from kept-live source)", b.Retention, RetentionProject)
+	}
+	if b.ExpiresAt != nil {
+		t.Errorf("reused successor expires_at = %q, want nil for project retention", *b.ExpiresAt)
+	}
+}
+
+func TestReplaceNonManualReuseInheritsKeptLiveSourceRetentionMixed(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	const cContent = "the quasar relay pinpoints the secret vault door"
+	const dContent = "the aurora cable routes around the broken switch"
+	const bContent = "the nebula worker restarts when config changes"
+	cID, _, _, err := s.UpsertWithOptions(ctx, testProject, "fact", cContent, "mcp", 0.5, nil, UpsertOptions{Retention: RetentionProject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dID, _, _, err := s.UpsertWithOptions(ctx, testProject, "fact", dContent, "mcp", 0.5, nil, UpsertOptions{Retention: RetentionSession})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bID, _, _, err := s.UpsertWithOptions(ctx, testProject, "fact", bContent, "mcp", 0.5, nil, UpsertOptions{Retention: RetentionSession})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emissions := []Memory{
+		{Category: "fact", Content: cContent, Importance: 0.5, RestatesID: cID},
+		{Category: "fact", Content: bContent, Importance: 0.5, ReplacesIDs: []string{cID, dID}},
+	}
+	_, _, _, _, err = s.ReplaceNonManual(ctx, testProject, emissions, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rowExists(t, s, cID) {
+		t.Fatal("precondition: kept-live source was removed")
+	}
+	b := getOne(t, s, bID)
+	if b.Retention != RetentionProject {
+		t.Errorf("reused successor retention = %q, want %q (inherited from kept-live source)", b.Retention, RetentionProject)
+	}
+	if b.ExpiresAt != nil {
+		t.Errorf("reused successor expires_at = %q, want nil for project retention", *b.ExpiresAt)
+	}
+}
+
+func TestReplaceNonManualFreshInsertInheritsKeptLiveSourceRetentionMixed(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	const cContent = "the quasar relay pinpoints the secret vault door"
+	const dContent = "the aurora cable routes around the broken switch"
+	cID, _, _, err := s.UpsertWithOptions(ctx, testProject, "fact", cContent, "mcp", 0.5, nil, UpsertOptions{Retention: RetentionProject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dID, _, _, err := s.UpsertWithOptions(ctx, testProject, "fact", dContent, "mcp", 0.5, nil, UpsertOptions{Retention: RetentionSession})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emissions := []Memory{
+		{Category: "fact", Content: cContent, Importance: 0.5, RestatesID: cID},
+		{Category: "fact", Content: "fresh merged successor content", Importance: 0.5, ReplacesIDs: []string{cID, dID}},
+	}
+	_, _, _, _, err = s.ReplaceNonManual(ctx, testProject, emissions, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rowExists(t, s, cID) {
+		t.Fatal("precondition: kept-live source was removed")
+	}
+	var id string
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM memories WHERE project_id = ? AND content = ?`, testProject, "fresh merged successor content").Scan(&id); err != nil {
+		t.Fatalf("find fresh successor: %v", err)
+	}
+	got := getOne(t, s, id)
+	if got.Retention != RetentionProject {
+		t.Errorf("fresh successor retention = %q, want %q (inherited from kept-live source)", got.Retention, RetentionProject)
+	}
+	if got.ExpiresAt != nil {
+		t.Errorf("fresh successor expires_at = %q, want nil for project retention", *got.ExpiresAt)
+	}
+}
