@@ -7,6 +7,13 @@ import (
 	"github.com/wcatz/ghost/internal/memory"
 )
 
+// Reason strings for category/retention filter mismatches — defined once to avoid
+// duplication between the drop-code cases and the RankFacts check in explainReason.
+const (
+	reasonCategoryMismatch  = "withheld by the category filter: the memory's category is not %s"
+	reasonRetentionMismatch = "withheld by the retention filter: the memory's tier is not %s"
+)
+
 func (p *pipeline) explainProjection(res Result) *memory.SearchExplain {
 	req := p.req
 	ex := &memory.SearchExplain{
@@ -183,9 +190,9 @@ func (p *pipeline) explainReason(id string, row memory.ExplainRow, rows map[stri
 		case validityFuture:
 			return "withheld by the validity stage: the memory's validity window has not opened yet (validity_state future)"
 		case "category_mismatch":
-			return fmt.Sprintf("withheld by the category filter: the memory's category is not %s", Token(p.req.Category))
+			return fmt.Sprintf(reasonCategoryMismatch, Token(p.req.Category))
 		case "retention_mismatch":
-			return fmt.Sprintf("withheld by the retention filter: the memory's tier is not %s", Token(p.req.Retention))
+			return fmt.Sprintf(reasonRetentionMismatch, Token(p.req.Retention))
 		case reasonNearDuplicate:
 			return fmt.Sprintf("removed as a near-duplicate: the retriever dropped it in favour of %s", strings.Join(tokens(memory.ClampAttribution(p.losers[id].LostTo)), ", "))
 		case reasonContradictionSeparated:
@@ -228,6 +235,14 @@ func (p *pipeline) explainReason(id string, row memory.ExplainRow, rows map[stri
 			return fmt.Sprintf("dropped to fit the %d-byte response cap: rows are cut from the bottom of the ranking until the response fits", p.req.Budget.MaxBytes)
 		}
 		return "withheld by the " + code + " rule"
+	}
+	if f, ok := p.set.RankFacts[id]; ok && f != nil {
+		if p.req.Category != "" && f.CategoryMismatch {
+			return fmt.Sprintf(reasonCategoryMismatch, Token(p.req.Category))
+		}
+		if p.req.Retention != "" && f.RetentionMismatch {
+			return fmt.Sprintf(reasonRetentionMismatch, Token(p.req.Retention))
+		}
 	}
 	switch {
 	case row.FloorDropped && row.FTSRank < 0:

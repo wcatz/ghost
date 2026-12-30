@@ -368,14 +368,30 @@ func stampVectorFloor(trace *searchTrace, raw, kept []ScoredMemory, searchProjec
 	}
 }
 
-func (s *Store) demoteSuperseded(ctx context.Context, results []Memory, p SearchParams) []Memory {
-	if !p.SupersedeDemote || len(results) < 2 {
+func (s *Store) demoteSuperseded(ctx context.Context, results []Memory, p SearchParams, extraSuperseders ...Memory) []Memory {
+	if !p.SupersedeDemote || len(results) == 0 {
 		return results
 	}
-	ids := make([]string, len(results))
-	protected := make(map[string]bool, len(results))
-	for i, m := range results {
-		ids[i] = m.ID
+	if len(results)+len(extraSuperseders) < 2 {
+		return results
+	}
+	ids := make([]string, 0, len(results)+len(extraSuperseders))
+	protected := make(map[string]bool, len(results)+len(extraSuperseders))
+	seen := make(map[string]bool, len(results)+len(extraSuperseders))
+	for _, m := range results {
+		if seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		ids = append(ids, m.ID)
+		protected[m.ID] = RetentionExempt(m)
+	}
+	for _, m := range extraSuperseders {
+		if seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		ids = append(ids, m.ID)
 		protected[m.ID] = RetentionExempt(m)
 	}
 	s.mu.RLock()

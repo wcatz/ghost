@@ -327,15 +327,17 @@ func TestSearchExplainMembershipMatchesFormattedAnswer(t *testing.T) {
 	t.Run("category filter", func(t *testing.T) {
 		assertMembershipMatchesListing(t, session, "cache warmer", map[string]any{"category": "fact"})
 		rows := explainRows(t, session, "cache warmer", map[string]any{"category": "fact"})
-		if row := rows[gotcha]; row.Included || row.Category != "gotcha" {
-			t.Errorf("gotcha row = included=%v category=%q, want excluded with its stored category", row.Included, row.Category)
+		want := "withheld by the category filter: the memory's category is not fact"
+		if row := rows[gotcha]; row.Included || row.Category != "gotcha" || row.Reason != want {
+			t.Errorf("gotcha row = included=%v category=%q reason=%q, want excluded with its stored category and reason %q", row.Included, row.Category, row.Reason, want)
 		}
 	})
 	t.Run("retention filter", func(t *testing.T) {
 		assertMembershipMatchesListing(t, session, "cache warmer", map[string]any{"retention": "project"})
 		rows := explainRows(t, session, "cache warmer", map[string]any{"retention": "project"})
-		if row := rows[sessionTier]; row.Included || row.Retention != memory.RetentionSession {
-			t.Errorf("session-tier row = included=%v retention=%q, want excluded with its stored tier", row.Included, row.Retention)
+		want := "withheld by the retention filter: the memory's tier is not project"
+		if row := rows[sessionTier]; row.Included || row.Retention != memory.RetentionSession || row.Reason != want {
+			t.Errorf("session-tier row = included=%v retention=%q reason=%q, want excluded with its stored tier and reason %q", row.Included, row.Retention, row.Reason, want)
 		}
 	})
 	t.Run("scope filter", func(t *testing.T) {
@@ -345,6 +347,7 @@ func TestSearchExplainMembershipMatchesFormattedAnswer(t *testing.T) {
 		assertMembershipMatchesListing(t, session, "cache warmer", map[string]any{"limit": 2})
 	})
 }
+
 func explainPayload(t *testing.T, session *mcp.ClientSession, args map[string]any) (memory.SearchExplain, string) {
 	t.Helper()
 	call := map[string]any{"project_id": "test-project", "explain": true}
