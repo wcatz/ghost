@@ -3,6 +3,7 @@ package memory
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strconv"
 )
 
 // ContentHashVersion is the prefix mixed into every content hash. Bumping it
@@ -18,4 +19,15 @@ const ContentHashVersion = "v3"
 func ContentHash(content string) string {
 	sum := sha256.Sum256([]byte(ContentHashVersion + "\x00" + content))
 	return hex.EncodeToString(sum[:])
+}
+
+// KeepStamp is the KEEP-cache key for one judged KEEP: the content hash,
+// plus the flag count when any flag is active. It matches the stamp resolve
+// records and compares.
+func KeepStamp(content string, flagged int) string {
+	base := ContentHash(content)
+	if flagged > 0 {
+		return base + ":" + strconv.Itoa(flagged)
+	}
+	return base
 }

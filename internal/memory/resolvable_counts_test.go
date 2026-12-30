@@ -287,3 +287,92 @@ func TestResolvableConsolidatableCountsFilterSupersedeLinks(t *testing.T) {
 		t.Errorf("ResolvableConsolidatableCounts[global-source] = %d, want 1", resolvable["global-source"])
 	}
 }
+
+func TestResolvableConsolidatableCountsExcludeCachedKeepRows(t *testing.T) {
+	db, err := OpenDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := NewStore(db, nil)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, "cached", "/tmp/cached", "cached"); err != nil {
+		t.Fatal(err)
+	}
+	content := "The cache was removed from the build in 2025"
+	id, err := store.Create(ctx, "cached", Memory{
+		Category: "fact", Content: content, Source: "mcp", Importance: 0.5,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	resolvable, err := store.ResolvableConsolidatableCounts(ctx)
+	if err != nil {
+		t.Fatalf("ResolvableConsolidatableCounts before cache: %v", err)
+	}
+	if resolvable["cached"] != 1 {
+		t.Fatalf("before cache: got %d, want 1", resolvable["cached"])
+	}
+	if err := store.MarkResolveKept(ctx, "cached", map[string]string{id: ContentHash(content)}); err != nil {
+		t.Fatalf("MarkResolveKept: %v", err)
+	}
+	resolvable, err = store.ResolvableConsolidatableCounts(ctx)
+	if err != nil {
+		t.Fatalf("ResolvableConsolidatableCounts after cache: %v", err)
+	}
+	if resolvable["cached"] != 0 {
+		t.Errorf("after cached KEEP: got %d, want 0 (resolve skips this row)", resolvable["cached"])
+	}
+}
+
+func TestResolvableConsolidatableCountsCountCachedKeepCorrectionTarget(t *testing.T) {
+	db, err := OpenDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := NewStore(db, nil)
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, "correction-cached", "/tmp/correction-cached", "correction-cached"); err != nil {
+		t.Fatal(err)
+	}
+	targetContent := "resolved: mithril-sync restart backup note stands"
+	targetID, err := store.Create(ctx, "correction-cached", Memory{
+		Category: "fact", Content: targetContent, Source: "mcp", Importance: 0.5,
+	})
+	if err != nil {
+		t.Fatalf("Create target: %v", err)
+	}
+	correctionID, err := store.Create(ctx, "correction-cached", Memory{
+		Category: "gotcha", Content: "correction: mithril-sync restart backup note retired", Source: "mcp", Importance: 0.5,
+	})
+	if err != nil {
+		t.Fatalf("Create correction: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE memories SET updated_at = '2026-01-01 00:00:00' WHERE id = ?`, targetID); err != nil {
+		t.Fatalf("stamp target: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE memories SET updated_at = '2026-01-02 00:00:00' WHERE id = ?`, correctionID); err != nil {
+		t.Fatalf("stamp correction: %v", err)
+	}
+
+	resolvable, err := store.ResolvableConsolidatableCounts(ctx)
+	if err != nil {
+		t.Fatalf("ResolvableConsolidatableCounts before cache: %v", err)
+	}
+	if resolvable["correction-cached"] != 1 {
+		t.Fatalf("before cached KEEP: got %d, want 1", resolvable["correction-cached"])
+	}
+	// The correction pairing confirms the target before resolve reaches the
+	// cache match, so a matching cached KEEP stamp must not subtract it.
+	if err := store.MarkResolveKept(ctx, "correction-cached", map[string]string{targetID: ContentHash(targetContent)}); err != nil {
+		t.Fatalf("MarkResolveKept: %v", err)
+	}
+	resolvable, err = store.ResolvableConsolidatableCounts(ctx)
+	if err != nil {
+		t.Fatalf("ResolvableConsolidatableCounts after cache: %v", err)
+	}
+	if resolvable["correction-cached"] != 1 {
+		t.Errorf("cached KEEP on a correction target: got %d, want 1 (resolve confirms the pairing before the cache match)", resolvable["correction-cached"])
+	}
+}
