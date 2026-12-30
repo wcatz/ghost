@@ -546,15 +546,14 @@ superseded row is still sunk below its superseder by the search demotion as befo
 keep-forever one is marked and not moved), and
 with `explain: true` every row's `rank` stays its relevance rank.
 
-The project context block is the one surface where the explanation is conditional,
-and it is worth saying why rather than leaving it to be discovered: its memory
-rows were quoted before this existed, and the block's exact recorded shape is a
-parity baseline, so the explanation joins the first section that carries free text
-below the memories — a decision or a learned summary — and is absent from a block
-that has neither. A surface that answers with a *listing of rows* rather than a
-record — `ghost_memory_search`, `ghost_memories_list`, `ghost_task_list` — delimits
-each line and does not print the explanation; the convention there is this
-paragraph and the server instructions every session loads.
+The project context surfaces print the explanation once whenever they render a
+delimited row. When memory rows are rendered, the note comes before them, so
+cutting a large learned summary along with its heading cannot remove the note.
+When only decisions or a learned summary are rendered, the note comes with that
+section. A surface that answers with a *listing of rows* rather than a record —
+`ghost_memory_search`, `ghost_memories_list`, `ghost_task_list` — delimits each
+line and does not print the explanation; the convention there is this paragraph
+and the server instructions every session loads.
 
 **2. Outside them, through a safe renderer.** A handful of values are printed
 outside `«...»` because they are keys and labels rather than prose, and a reader
