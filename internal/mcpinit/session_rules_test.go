@@ -107,8 +107,9 @@ func TestSessionStartReservesGlobalRuleSlots(t *testing.T) {
 	}
 }
 
-// The reserve numbers in docs/mcp.md are written by hand; the code derives
-// them, so the doc must state exactly what the constants say.
+// The reserve numbers in docs/mcp.md and docs/configuration.md are written by
+// hand; the code derives them, so both docs must state exactly what the
+// constants say.
 func TestDocumentedRuleReserveMatchesCode(t *testing.T) {
 	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "mcp.md"))
 	if err != nil {
@@ -119,14 +120,22 @@ func TestDocumentedRuleReserveMatchesCode(t *testing.T) {
 	if !strings.Contains(string(doc), want) {
 		t.Fatalf("docs/mcp.md must say %q", want)
 	}
+	configDoc, err := os.ReadFile(filepath.Join("..", "..", "docs", "configuration.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantConfig := fmt.Sprintf("reserves %d of its %d slots", globalsRuleReserve, globalsCap)
+	if !strings.Contains(string(configDoc), wantConfig) {
+		t.Fatalf("docs/configuration.md must say %q", wantConfig)
+	}
 }
 
-// TestSessionStartGlobalSliceHonoursBehaviorFloorZero pins rank-only selection
-// in the _global bucket when injection.behavior_floor is 0: low-importance
-// rule rows must not displace higher-importance facts under a fixed reserve.
-// The facts span three non-rule categories so the diversity share does not
-// mask the floor by itself capping one category at half the bucket.
-func TestSessionStartGlobalSliceHonoursBehaviorFloorZero(t *testing.T) {
+// seedGlobalBehaviorFloorStore writes a project p1 and the global bucket with
+// 12 high-importance GFACT rows (categorized from factCats) and 8
+// low-importance GRULE rows across the three rule categories. It returns the
+// database path and the project directory.
+func seedGlobalBehaviorFloorStore(t *testing.T, factCats []string) (string, string) {
+	t.Helper()
 	xdgHome := t.TempDir()
 	ghostDir := filepath.Join(xdgHome, "ghost")
 	if err := os.MkdirAll(ghostDir, 0o700); err != nil {
@@ -156,44 +165,45 @@ func TestSessionStartGlobalSliceHonoursBehaviorFloorZero(t *testing.T) {
 	stamp := "2026-12-29 12:00:00"
 	ruleCats := []string{"gotcha", "convention", "preference"}
 	seq := 0
-	insert := func(project, prefix, label string, n int, importance float64, category string) {
-		t.Helper()
-		for i := 0; i < n; i++ {
-			id := fmt.Sprintf("%s%02d", prefix, i)
-			text := fmt.Sprintf("%s %02d %s %s", label, i, fixtureWords[seq%len(fixtureWords)], fixtureWords[(seq*5+1)%len(fixtureWords)])
-			cat := category
-			if cat == "rule" {
-				cat = ruleCats[i%len(ruleCats)]
-			}
-			seq++
-			exec(`INSERT INTO memories (id, project_id, category, content, source, importance, created_at, updated_at)
-				VALUES (?, ?, ?, ?, 'manual', ?, ?, ?)`,
-				id, project, cat, text, importance, stamp, stamp)
-		}
+	for i := 0; i < 12; i++ {
+		id := fmt.Sprintf("GFACT%02d", i)
+		text := fmt.Sprintf("global fact %02d %s %s", i, fixtureWords[seq%len(fixtureWords)], fixtureWords[(seq*5+1)%len(fixtureWords)])
+		seq++
+		exec(`INSERT INTO memories (id, project_id, category, content, source, importance, created_at, updated_at)
+			VALUES (?, '_global', ?, ?, 'manual', 0.95, ?, ?)`,
+			id, factCats[i%len(factCats)], text, stamp, stamp)
 	}
-	factCats := []string{"fact", "architecture", "decision"}
-	insertFact := func(n int) {
-		t.Helper()
-		for i := 0; i < n; i++ {
-			id := fmt.Sprintf("GFACT%02d", i)
-			text := fmt.Sprintf("global fact %02d %s %s", i, fixtureWords[seq%len(fixtureWords)], fixtureWords[(seq*5+1)%len(fixtureWords)])
-			seq++
-			exec(`INSERT INTO memories (id, project_id, category, content, source, importance, created_at, updated_at)
-				VALUES (?, '_global', ?, ?, 'manual', 0.95, ?, ?)`,
-				id, factCats[i%len(factCats)], text, stamp, stamp)
-		}
+	for i := 0; i < 8; i++ {
+		id := fmt.Sprintf("GRULE%02d", i)
+		text := fmt.Sprintf("global rule %02d %s %s", i, fixtureWords[seq%len(fixtureWords)], fixtureWords[(seq*5+1)%len(fixtureWords)])
+		seq++
+		exec(`INSERT INTO memories (id, project_id, category, content, source, importance, created_at, updated_at)
+			VALUES (?, '_global', ?, ?, 'manual', 0.10, ?, ?)`,
+			id, ruleCats[i%len(ruleCats)], text, stamp, stamp)
 	}
-	insertFact(12)
-	insert("_global", "GRULE", "global rule", 8, 0.10, "rule")
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_DATA_HOME", xdgHome)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	return dbPath, projDir
+}
 
+func behaviorFloorZeroBlock(t *testing.T, dbPath, projDir string) string {
+	t.Helper()
 	cfg := &config.Config{Injection: config.DefaultInjectionConfig()}
 	cfg.Injection.BehaviorFloor = 0
-	block := SessionBlockAt(dbPath, projDir, cfg, time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
+	return SessionBlockAt(dbPath, projDir, cfg, time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
+}
+
+// TestSessionStartGlobalSliceHonoursBehaviorFloorZero pins that
+// injection.behavior_floor: 0 turns off the _global two-pass rule reserve:
+// with the facts spread across three non-rule categories so the per-category
+// share admits them, low-importance rule rows do not displace the
+// higher-importance facts.
+func TestSessionStartGlobalSliceHonoursBehaviorFloorZero(t *testing.T) {
+	dbPath, projDir := seedGlobalBehaviorFloorStore(t, []string{"fact", "architecture", "decision"})
+	block := behaviorFloorZeroBlock(t, dbPath, projDir)
 
 	if !strings.Contains(block, "8 shown of 20 total") {
 		t.Errorf("global section should show the 8 highest-ranked facts of 20, got:\n%s", block)
@@ -203,5 +213,34 @@ func TestSessionStartGlobalSliceHonoursBehaviorFloorZero(t *testing.T) {
 	}
 	if got := strings.Count(block, "`GRULE"); got != 0 {
 		t.Errorf("low-importance global rules shown = %d, want 0 under behavior_floor: 0:\n%s", got, block)
+	}
+}
+
+// TestSessionStartGlobalShareKeepsBehaviorFloorZeroAtFourFacts pins the
+// issue's fact-only dataset: behavior_floor: 0 disables the reserves, not the
+// assembler's per-category share. The share admits at most half of the
+// eight-slot global section from the fact category, so only the four
+// highest-ranked facts fit and the next-ranked other categories are four
+// low-importance rule rows. The 4+4 result comes from that share; the rows do
+// not change when the reserve is turned off.
+func TestSessionStartGlobalShareKeepsBehaviorFloorZeroAtFourFacts(t *testing.T) {
+	dbPath, projDir := seedGlobalBehaviorFloorStore(t, []string{"fact"})
+	block := behaviorFloorZeroBlock(t, dbPath, projDir)
+
+	if got := strings.Count(block, "`GFACT"); got != 4 {
+		t.Errorf("global facts shown = %d, want 4 from the per-category share:\n%s", got, block)
+	}
+	if got := strings.Count(block, "`GRULE"); got != 4 {
+		t.Errorf("global rules shown = %d, want 4 backfilled beyond the fact category share:\n%s", got, block)
+	}
+	for _, id := range []string{"GFACT00", "GFACT01", "GFACT02", "GFACT03", "GRULE00", "GRULE01", "GRULE02", "GRULE03"} {
+		if !strings.Contains(block, "`"+id+"`") {
+			t.Errorf("row %s is missing from the share-limited block:\n%s", id, block)
+		}
+	}
+	for _, id := range []string{"GFACT04", "GRULE04"} {
+		if strings.Contains(block, "`"+id+"`") {
+			t.Errorf("row %s should be below the eight shown rows:\n%s", id, block)
+		}
 	}
 }
