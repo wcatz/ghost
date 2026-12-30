@@ -281,8 +281,17 @@ func TestSessionPassiveBudgetHonoursInjectionKnobs(t *testing.T) {
 		t.Fatalf("a cap on another behavior category must still apply, got %v", s.CategoryCaps)
 	}
 	cfg.Injection.BehaviorFloor = 0
-	if s := sessionPassiveBudget(cfg, "p1").Slices[0]; s.TwoPass || s.BehaviorFloor != 0 {
-		t.Fatalf("behavior_floor: 0 must switch the bias off, got twoPass=%v floor=%d", s.TwoPass, s.BehaviorFloor)
+	for _, s := range sessionPassiveBudget(cfg, "p1").Slices {
+		if s.TwoPass || s.BehaviorFloor != 0 {
+			t.Fatalf("behavior_floor: 0 must switch the bias off for %s, got twoPass=%v floor=%d", s.Bucket, s.TwoPass, s.BehaviorFloor)
+		}
+	}
+	cfg.Injection.BehaviorFloor = 1
+	if s := sessionPassiveBudget(cfg, "p1").Slices[0]; !s.TwoPass || s.BehaviorFloor != sessionRuleReserve {
+		t.Fatalf("a small positive floor must raise the project slice to the rule reserve, got twoPass=%v floor=%d", s.TwoPass, s.BehaviorFloor)
+	}
+	if g := sessionPassiveBudget(cfg, "p1").Slices[1]; !g.TwoPass || g.BehaviorFloor != globalsRuleReserve {
+		t.Fatalf("a small positive floor must keep the global rule reserve, got twoPass=%v floor=%d", g.TwoPass, g.BehaviorFloor)
 	}
 	cfg.Injection.BehaviorFloor = 1000
 	cfg.Injection.BehaviorCategories = []string{"decision"}
@@ -293,6 +302,9 @@ func TestSessionPassiveBudgetHonoursInjectionKnobs(t *testing.T) {
 	}
 	if got := strings.Join(s.BehaviorCategories, ","); got != "gotcha,convention,preference" {
 		t.Fatalf("session start keeps its fixed rule categories, got %s", got)
+	}
+	if g := sessionPassiveBudget(cfg, "p1").Slices[1]; !g.TwoPass || g.BehaviorFloor != globalsRuleReserve {
+		t.Fatalf("a large positive floor must keep the global rule reserve, got twoPass=%v floor=%d", g.TwoPass, g.BehaviorFloor)
 	}
 }
 
