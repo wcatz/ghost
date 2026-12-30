@@ -148,6 +148,7 @@ func sessionPassiveBudget(cfg *config.Config, projectID string) assemble.Budget 
 		OverFetch: memory.SessionGlobalOverFetch,
 		Order:     memory.OrderPinnedImportanceUpdated, TwoPass: globalFloor > 0,
 		BehaviorFloor: globalFloor, BehaviorCategories: sessionRuleBehaviorCategories(),
+		CategoryWeights:   inj.CategoryWeights,
 		DemotionThreshold: globalsDemotionThreshold,
 		DropDemotedLosers: true,
 	})
