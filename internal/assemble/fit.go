@@ -1,5 +1,7 @@
 package assemble
 
+import "github.com/wcatz/ghost/internal/memory"
+
 // FitOutcome describes how the fit rule settled.
 type FitOutcome int
 
@@ -99,7 +101,13 @@ func reserveTiers(items []Item, budget Budget) []reserves {
 }
 
 func preferredReserve(reserve, preferred map[string]int) map[string]int {
-	if len(reserve) == 0 || len(preferred) == 0 {
+	if len(reserve) == 0 {
+		return nil
+	}
+	if len(preferred) == 0 {
+		if v, ok := reserve[memory.GlobalProjectID]; ok {
+			return map[string]int{memory.GlobalProjectID: v}
+		}
 		return nil
 	}
 	out := make(map[string]int)
