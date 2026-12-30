@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"time"
 )
 
 // TestReplaceNonManualRewriteCarriesMemoryLinks pins that a rewrite's fresh
@@ -334,6 +335,75 @@ func TestReplaceNonManualCapsRelatedDegreeAfterMovingLinks(t *testing.T) {
 	}
 }
 
+func TestReplaceNonManualMovedSupersedeEdgeRecordsHistory(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	mk := func(content string) string {
+		id, err := s.Create(ctx, testProject, Memory{Category: "fact", Content: content, Source: "reflection", Importance: 0.5, Tags: []string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	aID := mk("alpha relay note")
+	bID := mk("beta relay note")
+	cID := mk("gamma relay note")
+	for id, stamp := range map[string]string{
+		aID: "2026-01-01 00:00:00",
+		bID: "2026-01-02 00:00:00",
+		cID: "2026-01-03 00:00:00",
+	} {
+		if _, err := s.db.ExecContext(ctx, `UPDATE memories SET created_at=?, updated_at=? WHERE id=?`, stamp, stamp, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.CreateLinkJudged(ctx, cID, bID, "supersedes", 0.9, "llm", "2026-02-01 00:00:00"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _, err := s.ReplaceNonManual(ctx, testProject, []Memory{
+		{Category: "fact", Content: "alpha relay note", Importance: 0.5, RestatesID: aID, ReplacesIDs: []string{bID}},
+		{Category: "fact", Content: "gamma relay note", Importance: 0.5, RestatesID: cID},
+	}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	links, err := s.GetLinks(ctx, aID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(links) != 1 || links[0].SourceID != cID || links[0].TargetID != aID || links[0].Relation != "supersedes" {
+		t.Fatalf("GetLinks(aID) = %+v, want moved supersedes %s->%s", links, cID, aID)
+	}
+
+	hist, err := s.MemoryHistory(ctx, aID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasSupersede := false
+	for _, h := range hist {
+		if h.Phase == "supersede" && h.RelatedID == cID {
+			hasSupersede = true
+		}
+	}
+	if !hasSupersede {
+		t.Fatalf("history for moved target missing supersede row for %s->%s: %+v", cID, aID, hist)
+	}
+
+	asOf, err := s.MemoriesAsOf(ctx, testProject, time.Now().UTC().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range asOf.Rows {
+		if r.ID == aID {
+			if r.SupersededBy != cID {
+				t.Fatalf("as_of superseded_by = %q, want %q (all=%v)", r.SupersededBy, cID, r.SupersededByAll)
+			}
+			return
+		}
+	}
+	t.Fatalf("as_of missing row for moved target %s", aID)
+}
 func memoryIDWithContent(t *testing.T, s *Store, content string) string {
 	t.Helper()
 	all, err := s.GetAll(context.Background(), testProject, -1)

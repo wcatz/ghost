@@ -286,6 +286,14 @@ func moveLinksToSuccessorTx(ctx context.Context, tx *sql.Tx, oldID, successorID 
 		if l.Relation == "supersedes" || l.Relation == "causes" {
 			createdAt = ""
 		}
+		activeSupersede := false
+		if l.Relation == "supersedes" {
+			var err error
+			activeSupersede, err = linkIsActive(ctx, tx, sourceID, targetID, l.Relation)
+			if err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO memory_links (source_id, target_id, relation, strength, source, created_at)
 			VALUES (?, ?, ?, ?, ?, ?)
@@ -294,6 +302,14 @@ func moveLinksToSuccessorTx(ctx context.Context, tx *sql.Tx, oldID, successorID 
 				invalidated_at = NULL
 		`, sourceID, targetID, l.Relation, l.Strength, l.Source, createdAt); err != nil {
 			return fmt.Errorf("move link of %s: %w", RefusalArg("memory_id", oldID), err)
+		}
+		if l.Relation == "supersedes" && !activeSupersede {
+			if err := appendHistoryEventsTx(ctx, tx, []historyEvent{{
+				phase:     phaseSupersede,
+				relatedID: sourceID,
+			}}, []string{targetID}); err != nil {
+				return err
+			}
 		}
 	}
 	if err := capRelatedDegreeTx(ctx, tx, successorID); err != nil {
