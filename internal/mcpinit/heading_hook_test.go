@@ -99,7 +99,9 @@ func TestSessionStartHookPrintsTheSessionDirectory(t *testing.T) {
 // same project_id line the block prints, or a long directory path is added on
 // top of a block already filled to the cap.
 func TestSessionBlockByteCapMeasuresThePrintedDirectory(t *testing.T) {
-	long := make([]string, 12)
+	// The directory handle has to print, so it stays under the 600-byte clamp,
+	// but it still spends hundreds of bytes of the block's framing.
+	long := make([]string, 2)
 	for i := range long {
 		long[i] = strings.Repeat("d", 200)
 	}
@@ -116,6 +118,11 @@ func TestSessionBlockByteCapMeasuresThePrintedDirectory(t *testing.T) {
 				t.Fatalf("Create: %v", err)
 			}
 		}
+	}
+	if _, err := db.Exec(`INSERT INTO ghost_state (project_id, learned_context) VALUES (?, ?)
+		ON CONFLICT(project_id) DO UPDATE SET learned_context = excluded.learned_context`,
+		token, strings.Repeat("l", sessionLearnedBytes)); err != nil {
+		t.Fatalf("insert learned context: %v", err)
 	}
 	var path string
 	if err := db.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&path); err != nil {
