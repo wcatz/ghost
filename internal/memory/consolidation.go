@@ -53,8 +53,6 @@ type GlobalConsolidationDiagnostics struct {
 	Truncated                bool
 }
 
-const reflectionConsolidatableRowSQL = `source = 'reflection' AND ` + replaceableRowSQL
-
 // GlobalConsolidationDiagnostics reads the _global diagnostic figures without
 // loading every row: the counts are one aggregate and the planner sees at most
 // MaxConsolidationInput rows, both through queryDB so a diagnostic view keeps
