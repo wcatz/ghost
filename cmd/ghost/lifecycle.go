@@ -4150,15 +4150,19 @@ func supersedePairLines(apply bool, classified []supersede.Classified) string {
 	var b strings.Builder
 	for _, c := range classified {
 		// A pair this run judged and did NOT write, because the pair's opposite
-		// direction was already live when the write was attempted (#806). The row
-		// is still here — a verdict was reached, and the operator is owed the
-		// finding — and the marker says on the row itself that no edge came of
-		// it, because a line reading as a link the pass created is the one false
-		// claim this report may not make. The summary line above carries the
-		// count and the repair.
+		// direction was already live when the write was attempted (#806), or an
+		// endpoint was replaced by a concurrent pass between the classify and the
+		// write. The row is still here — a verdict was reached, and the operator
+		// is owed the finding — and the marker says on the row itself that no
+		// edge came of it, because a line reading as a link the pass created is
+		// the one false claim this report may not make. The summary line above
+		// carries the count and the repair.
 		notWritten := ""
-		if c.OpposedLive {
+		switch {
+		case c.OpposedLive:
 			notWritten = "  [not written: the pair's reverse direction is already live — a concurrent pass wrote it first]"
+		case c.StaleAtWrite:
+			notWritten = "  [not written: an endpoint was replaced by a concurrent pass before the write]"
 		}
 		// The pair's live claim moved: the verdict came back as something OTHER
 		// than the relation the edge carried, OR it came back as that relation
@@ -4184,12 +4188,13 @@ func supersedePairLines(apply bool, classified []supersede.Classified) string {
 		if c.Reclassified && (c.Relation != c.ReclassifiedFrom || c.CausesDropped > 0 || c.CausesDroppable > 0) {
 			// The markers, spelled as supersedeReassessReport spells them and padded
 			// as it pads them, so a reader moving between the two reports reads one
-			// vocabulary rather than two. A refused write is its own marker rather
-			// than a withdrawal this run did not make, and it is tested first so a
-			// row that wrote nothing is never dressed as a withdrawal.
+			// vocabulary rather than two. A refused or skipped write is its own
+			// marker rather than a withdrawal this run did not make, and it is
+			// tested first so a row that wrote nothing is never dressed as a
+			// withdrawal.
 			marker := "would withdraw"
 			switch {
-			case c.OpposedLive:
+			case c.OpposedLive, c.StaleAtWrite:
 				marker = "not written"
 			case c.WithdrawSuppressed:
 				// The marker's own value, unchanged, and that is the point: what
@@ -4235,14 +4240,15 @@ func supersedePairLines(apply bool, classified []supersede.Classified) string {
 			// supersedeReassessReport puts on its own rows for the same reason.
 			extra := ""
 			switch {
-			case c.OpposedLive:
+			case c.OpposedLive, c.StaleAtWrite:
 				// No re-link clause, and saying so is the point: it would claim a
-				// graph row this run declined to write, which is the same false
-				// claim the marker above it exists to prevent. Only an affirmative
-				// verdict carries the flag (see the pass), and a row that
-				// somehow does is held to the same rule rather than to whatever
-				// it happens to hold. The DROPPED clause below is unaffected: it
-				// is about the other relation, not about the refused write.
+				// graph row this run declined or did not get to write, which is the
+				// same false claim the marker above it exists to prevent. Only an
+				// affirmative verdict carries the opposed flag (see the pass), and a
+				// row that somehow does is held to the same rule rather than to
+				// whatever it happens to hold. The DROPPED clause below is
+				// unaffected: it is about the other relation, not about the refused
+				// write.
 			case c.Relation == supersede.RelationCauses, c.Relation == supersede.RelationSupersedes:
 				// What the pass WROTE, and the verb distinguishes the THREE
 				// things writing it can be. A relation CHANGE is a re-link, and

@@ -455,3 +455,117 @@ func TestSupersedePairLinesSaysKeptWhenTheEdgeItIsAboutSurvived(t *testing.T) {
 		t.Errorf("an edge this run did not remove is not reported as already gone:\n%s", out)
 	}
 }
+
+type staleAtWriteClassifier struct {
+	store   *memory.Store
+	delete  string
+	verdict supersede.Relation
+}
+
+func (c *staleAtWriteClassifier) ClassifyBatch(_ context.Context, pairs []supersede.Candidate) ([]supersede.Relation, error) {
+	if err := c.store.Delete(context.Background(), c.delete); err != nil {
+		return nil, err
+	}
+	out := make([]supersede.Relation, len(pairs))
+	for i := range out {
+		out[i] = c.verdict
+	}
+	return out, nil
+}
+
+func TestSupersedePairLinesMarksStaleAtWriteRowNotWritten(t *testing.T) {
+	ctx := context.Background()
+	db, err := memory.OpenDB(filepath.Join(t.TempDir(), "stale.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	store := memory.NewStore(db, nil)
+	if err := store.EnsureProject(ctx, "p", "/p", "p"); err != nil {
+		t.Fatal(err)
+	}
+	olderID, err := store.Create(ctx, "p", memory.Memory{Category: "fact", Content: "the relay port is 22", Source: "mcp", Importance: 0.6})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newerID, err := store.Create(ctx, "p", memory.Memory{Category: "fact", Content: "the relay port is now 2222", Source: "mcp", Importance: 0.6})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, stamp := range map[string]string{olderID: "2026-01-01 00:00:00", newerID: "2026-01-02 00:00:00"} {
+		if _, err := db.ExecContext(ctx, `UPDATE memories SET created_at=?, updated_at=? WHERE id=?`, stamp, stamp, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.StoreEmbedding(ctx, id, []float32{1, 0, 0}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cls := &staleAtWriteClassifier{store: store, delete: olderID, verdict: supersede.RelationSupersedes}
+	res, classified, err := supersede.RunWith(ctx, store, cls, "p", supersede.Options{Threshold: 0.8, Apply: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := supersedePairLines(true, classified)
+	if res.StaleAtWrite != 1 || len(classified) != 1 {
+		t.Fatalf("fixture did not reach stale-at-write: StaleAtWrite=%d classified=%d", res.StaleAtWrite, len(classified))
+	}
+	if !strings.Contains(rows, "not written") {
+		t.Errorf("stale-at-write row missing not-written marker: %q", rows)
+	}
+	if !strings.Contains(rows, "supersedes") {
+		t.Errorf("stale-at-write row lost the relation: %q", rows)
+	}
+}
+
+func TestSupersedePairLinesMarksReclassifiedStaleAtWriteRowNotWritten(t *testing.T) {
+	ctx := context.Background()
+	db, err := memory.OpenDB(filepath.Join(t.TempDir(), "stale-reclass.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	store := memory.NewStore(db, nil)
+	if err := store.EnsureProject(ctx, "p", "/p", "p"); err != nil {
+		t.Fatal(err)
+	}
+	olderID, err := store.Create(ctx, "p", memory.Memory{Category: "fact", Content: "the relay port is 22", Source: "mcp", Importance: 0.6})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newerID, err := store.Create(ctx, "p", memory.Memory{Category: "fact", Content: "the relay port is now 2222", Source: "mcp", Importance: 0.6})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, stamp := range map[string]string{olderID: "2026-01-01 00:00:00", newerID: "2026-01-02 00:00:00"} {
+		if _, err := db.ExecContext(ctx, `UPDATE memories SET created_at=?, updated_at=? WHERE id=?`, stamp, stamp, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.StoreEmbedding(ctx, id, []float32{1, 0, 0}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.CreateLinkUnopposed(ctx, newerID, olderID, string(supersede.RelationSupersedes), 1.0, "llm", "2025-12-31 00:00:00"); err != nil {
+		t.Fatal(err)
+	}
+	cls := &staleAtWriteClassifier{store: store, delete: olderID, verdict: supersede.RelationNeither}
+	res, classified, err := supersede.RunWith(ctx, store, cls, "p", supersede.Options{Threshold: 0.8, Apply: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := supersedePairLines(true, classified)
+	if res.StaleAtWrite != 1 || len(classified) != 1 {
+		t.Fatalf("fixture did not reach stale-at-write: StaleAtWrite=%d classified=%d", res.StaleAtWrite, len(classified))
+	}
+	if !strings.Contains(rows, "not written") {
+		t.Errorf("stale-at-write row missing not-written marker: %q", rows)
+	}
+	if strings.Contains(rows, "re-linked") {
+		t.Errorf("stale-at-write row claims a re-link: %q", rows)
+	}
+	if strings.Contains(rows, "would withdraw") || strings.Contains(rows, "withdrew") {
+		t.Errorf("stale-at-write row claims a withdrawal: %q", rows)
+	}
+	if strings.Contains(rows, "STILL LIVE") {
+		t.Errorf("stale-at-write row claims a live edge: %q", rows)
+	}
+}

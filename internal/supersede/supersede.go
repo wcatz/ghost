@@ -439,6 +439,7 @@ type Classified struct {
 	Withdrawn          bool
 	WithdrawSuppressed bool
 	OpposedLive        bool
+	StaleAtWrite       bool
 	TargetProjectID    string
 	CausesDropped      int
 	CausesDroppable    int
@@ -1142,6 +1143,7 @@ func RunWith(ctx context.Context, store vectorStore, cls Classifier, projectID s
 			}
 			if !pairAlive {
 				res.StaleAtWrite++
+				c.StaleAtWrite = true
 				if c.WithdrawSuppressed {
 					c.WithdrawSuppressed = false
 					res.WithdrawSuppressed--
