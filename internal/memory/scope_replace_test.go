@@ -708,7 +708,7 @@ func TestReplaceNonManualReuseDisagreeingScope(t *testing.T) {
 // broken value has no such meaning, and counting it as a drop would make one
 // corrupt row a silent refusal that recurs on every later run under a reason
 // that describes a concurrent edit. The replace must fail the way
-// inheritedClaims and inheritedRetention do.
+// inheritedClaims does.
 func TestReplaceNonManualScopeReadErrorAbortsReplace(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()

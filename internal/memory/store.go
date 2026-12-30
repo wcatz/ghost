@@ -4283,17 +4283,6 @@ func inheritedClaims(ctx context.Context, tx *sql.Tx, projectID string, m Memory
 	return claims, nil
 }
 
-func inheritedRetention(ctx context.Context, tx *sql.Tx, projectID string, m Memory) (string, error) {
-	merged, ok, err := sourceRetentionTx(ctx, tx, projectID, claimedSourceIDs(m))
-	if err != nil {
-		return "", err
-	}
-	if ok {
-		return merged, nil
-	}
-	return NormalizeRetention(m.Retention)
-}
-
 func foldedRetention(ctx context.Context, tx *sql.Tx, projectID string, m, folded Memory) (string, error) {
 	tier, found, err := sourceRetentionTx(ctx, tx, projectID, claimedSourceIDs(folded))
 	if err != nil {
