@@ -479,7 +479,7 @@ func TestSupersedePairLinesMarksStaleAtWriteRowNotWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	store := memory.NewStore(db, nil)
 	if err := store.EnsureProject(ctx, "p", "/p", "p"); err != nil {
 		t.Fatal(err)
@@ -523,7 +523,7 @@ func TestSupersedePairLinesMarksReclassifiedStaleAtWriteRowNotWritten(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	store := memory.NewStore(db, nil)
 	if err := store.EnsureProject(ctx, "p", "/p", "p"); err != nil {
 		t.Fatal(err)
