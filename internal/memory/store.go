@@ -3417,8 +3417,11 @@ func (s *Store) MarkResolved(ctx context.Context, projectID string, ids []string
 func (s *Store) ResolveKeptHashes(ctx context.Context, projectID string) (map[string]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.resolveKeptHashesLocked(ctx, projectID)
+}
 
-	rows, err := s.db.QueryContext(ctx, `
+func (s *Store) resolveKeptHashesLocked(ctx context.Context, projectID string) (map[string]string, error) {
+	rows, err := s.queryDB().QueryContext(ctx, `
 		SELECT id, resolve_kept_hash
 		FROM memories
 		WHERE project_id = ? AND resolve_kept_hash != ''
@@ -5938,11 +5941,12 @@ func (s *Store) ConsolidatableCounts(ctx context.Context) (map[string]int, error
 // ResolvableConsolidatableCounts is ConsolidatableCounts narrowed to the rows
 // resolve may confirm: ResolveCandidates excludes standing categories
 // (convention and preference), resolve's keyword prefilter drops rows without a
-// resolution keyword, and its deterministic KEEP veto settles vetoed rows
-// without a classifier call — except the older endpoint of a live
-// supersedes/llm link with scope-compatible endpoints, which Run confirms
-// before Prefilter and the veto, and an older row a newer correction-marked
-// memory pairs with, which Run confirms before the veto loop. On a resolve-only
+// resolution keyword, its deterministic KEEP veto settles vetoed rows without a
+// classifier call, and a row whose cached KEEP stamp still matches its content
+// and flag evidence is skipped by resolve — except the older endpoint of a live
+// supersedes/llm link with scope-compatible endpoints, which Run confirms before
+// Prefilter and the veto, and an older row a newer correction-marked memory
+// pairs with, which Run confirms before the veto loop. On a resolve-only
 // lifecycle the other rows never leave the consolidatable set.
 func (s *Store) ResolvableConsolidatableCounts(ctx context.Context) (map[string]int, error) {
 	s.mu.RLock()
@@ -5956,7 +5960,18 @@ func (s *Store) ResolvableConsolidatableCounts(ctx context.Context) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	for projectID, targets := range missed {
+	cachedKeep, err := s.cachedKeepResolvableRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	needsLoad := make(map[string]struct{}, len(missed)+len(cachedKeep))
+	for p := range missed {
+		needsLoad[p] = struct{}{}
+	}
+	for p := range cachedKeep {
+		needsLoad[p] = struct{}{}
+	}
+	for projectID := range needsLoad {
 		loaded, err := s.resolveCandidates(ctx, s.queryDB(), projectID)
 		if err != nil {
 			return nil, err
@@ -5967,10 +5982,46 @@ func (s *Store) ResolvableConsolidatableCounts(ctx context.Context) (map[string]
 				cands = append(cands, m)
 			}
 		}
-		for _, p := range CorrectionPairingsFrom(loaded, cands, loaded) {
-			if targets[p.Target.ID] {
-				counts[projectID]++
-				delete(targets, p.Target.ID)
+		pairs := CorrectionPairingsFrom(loaded, cands, loaded)
+		if targets := missed[projectID]; len(targets) > 0 {
+			for _, p := range pairs {
+				if targets[p.Target.ID] {
+					counts[projectID]++
+					delete(targets, p.Target.ID)
+				}
+			}
+		}
+		if keepIDs := cachedKeep[projectID]; len(keepIDs) > 0 {
+			keptHashes, err := s.resolveKeptHashesLocked(ctx, projectID)
+			if err != nil {
+				return nil, err
+			}
+			// resolve.Run treats an unreadable flag-evidence read as no
+			// evidence and proceeds; the count does the same so a transient
+			// read failure cannot make the overdue diagnostic unreadable. A
+			// stamp carrying a flag count then fails to match the bare hash
+			// this fallback compares against, exactly as it does in Run, so
+			// the row stays counted and the project stays listed — resolve
+			// will re-ask rather than skip it.
+			evidence, err := s.FlagsByMemory(ctx, projectID)
+			if err != nil {
+				s.logger.Warn("resolvable count flag evidence unavailable",
+					"project_id", RefusalArg("project_id", projectID), "error", err)
+				evidence = nil
+			}
+			correctionConfirmed := make(map[string]bool, len(pairs))
+			for _, p := range pairs {
+				correctionConfirmed[p.Target.ID] = true
+			}
+			for _, m := range cands {
+				if !keepIDs[m.ID] || correctionConfirmed[m.ID] {
+					continue
+				}
+				if keptHashes[m.ID] == KeepStamp(m.Content, evidence[m.ID].Flagged) {
+					if counts[projectID] > 0 {
+						counts[projectID]--
+					}
+				}
 			}
 		}
 	}
@@ -6041,6 +6092,49 @@ func (s *Store) vetoedUnlinkedResolvableRows(ctx context.Context) (map[string]ma
 		  AND m.category NOT IN (`+standingCategoriesSQL+`)
 		  AND `+resolveKeywordSQL("m.content")+` = 1
 		  AND `+keepVetoSQL("m.content")+` = 1
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM memory_links l
+			JOIN memories src ON src.id = l.source_id
+			WHERE l.target_id = m.id
+			  AND `+confirmingSupersedeLinkConditionSQL("l", "src", "m")+`
+		  )`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[string]map[string]bool)
+	for rows.Next() {
+		var projectID, id string
+		if err := rows.Scan(&projectID, &id); err != nil {
+			return nil, err
+		}
+		if out[projectID] == nil {
+			out[projectID] = make(map[string]bool)
+		}
+		out[projectID][id] = true
+	}
+	return out, rows.Err()
+}
+
+// cachedKeepResolvableRows returns, per project, the resolvable branch-A rows
+// (keyword match, not vetoed, no confirming supersede link) that carry a cached
+// resolve KEEP stamp. Only these can be overcounted when the cached stamp still
+// matches the row's content and flag evidence.
+func (s *Store) cachedKeepResolvableRows(ctx context.Context) (map[string]map[string]bool, error) {
+	rows, err := s.queryDB().QueryContext(ctx, `
+		SELECT m.project_id, m.id
+		FROM memories m
+		WHERE m.project_id != '_global'
+		  AND m.pinned = 0
+		  AND m.source NOT IN ('manual', 'builtin')
+		  AND m.retention != 'persistent'
+		  AND m.resolved_at IS NULL
+		  AND m.category NOT IN (`+standingCategoriesSQL+`)
+		  AND `+resolveKeywordSQL("m.content")+` = 1
+		  AND `+keepVetoSQL("m.content")+` = 0
+		  AND m.resolve_kept_hash != ''
 		  AND NOT EXISTS (
 			SELECT 1
 			FROM memory_links l

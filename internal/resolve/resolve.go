@@ -44,11 +44,7 @@ func ContentHash(content string) string {
 // halves of the question the gate asks (#880): has this content been judged,
 // and has anything doubted it since?
 func KeepStamp(content string, ev memory.FlagEvidence) string {
-	base := ContentHash(content)
-	if ev.Flagged > 0 {
-		return fmt.Sprintf("%s:%d", base, ev.Flagged)
-	}
-	return base
+	return memory.KeepStamp(content, ev.Flagged)
 }
 
 func askedWithEvidence(mems []memory.Memory, evidence map[string]memory.FlagEvidence) []Note {
