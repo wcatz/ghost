@@ -4295,10 +4295,24 @@ func inheritedRetention(ctx context.Context, tx *sql.Tx, projectID string, m Mem
 }
 
 func foldedRetention(ctx context.Context, tx *sql.Tx, projectID string, m, folded Memory) (string, error) {
-	if tier, ok, err := sourceRetentionTx(ctx, tx, projectID, claimedSourceIDs(folded)); err != nil || ok {
-		return tier, err
+	tier, found, err := sourceRetentionTx(ctx, tx, projectID, claimedSourceIDs(folded))
+	if err != nil {
+		return "", err
 	}
-	return inheritedRetention(ctx, tx, projectID, m)
+	origTier, origFound, err := sourceRetentionTx(ctx, tx, projectID, claimedSourceIDs(m))
+	if err != nil {
+		return "", err
+	}
+	if found && origFound {
+		return mergeRetention(tier, origTier), nil
+	}
+	if found {
+		return tier, nil
+	}
+	if origFound {
+		return origTier, nil
+	}
+	return NormalizeRetention(m.Retention)
 }
 
 var errScopeConflict = errors.New("scope conflict")
@@ -4424,22 +4438,37 @@ func sourceRetentionTx(ctx context.Context, tx *sql.Tx, projectID string, ids []
 	return tier, found, nil
 }
 
-func raiseReusedRetentionTx(ctx context.Context, tx *sql.Tx, projectID, id string, m Memory) (bool, error) {
+func raiseReusedRetentionTx(ctx context.Context, tx *sql.Tx, projectID, id string, original, folded Memory) (bool, error) {
 	var current string
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COALESCE(retention, 'project') FROM memories WHERE id = ?`, id,
 	).Scan(&current); err != nil {
 		return false, fmt.Errorf("read the reused memory's retention: %w", err)
 	}
-	others := make([]string, 0, len(claimedSourceIDs(m)))
-	for _, replaced := range claimedSourceIDs(m) {
-		if replaced != id {
-			others = append(others, replaced)
+	others := func(m Memory) []string {
+		out := make([]string, 0, len(claimedSourceIDs(m)))
+		for _, replaced := range claimedSourceIDs(m) {
+			if replaced != id {
+				out = append(out, replaced)
+			}
 		}
+		return out
 	}
-	inherited, found, err := sourceRetentionTx(ctx, tx, projectID, others)
+	inherited, found, err := sourceRetentionTx(ctx, tx, projectID, others(folded))
 	if err != nil {
 		return false, err
+	}
+	origInherited, origFound, err := sourceRetentionTx(ctx, tx, projectID, others(original))
+	if err != nil {
+		return false, err
+	}
+	if origFound {
+		if found {
+			inherited = mergeRetention(inherited, origInherited)
+		} else {
+			inherited = origInherited
+			found = true
+		}
 	}
 	if !found {
 		return false, nil
@@ -4734,7 +4763,7 @@ func reuseReflectionRowTx(ctx context.Context, tx *sql.Tx, projectID string, sto
 			return false, false, fmt.Errorf("update reused memory: %w", err)
 		}
 	}
-	raised, err := raiseReusedRetentionTx(ctx, tx, projectID, id, folded)
+	raised, err := raiseReusedRetentionTx(ctx, tx, projectID, id, m, folded)
 	if err != nil {
 		return false, false, err
 	}
