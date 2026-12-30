@@ -279,13 +279,20 @@ func moveLinksToSuccessorTx(ctx context.Context, tx *sql.Tx, oldID, successorID 
 		if ScopesConflict(successorScope, otherScope) {
 			continue
 		}
+		// A moved edge was judged against the old endpoint pair; keep its
+		// strength but reset the judgment stamp for relations the supersede
+		// pass re-judges so the new pair is evaluated against the successor.
+		createdAt := l.CreatedAt
+		if l.Relation == "supersedes" || l.Relation == "causes" {
+			createdAt = ""
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO memory_links (source_id, target_id, relation, strength, source, created_at)
 			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(source_id, target_id, relation) DO UPDATE SET
 				strength = MAX(strength, excluded.strength),
 				invalidated_at = NULL
-		`, sourceID, targetID, l.Relation, l.Strength, l.Source, l.CreatedAt); err != nil {
+		`, sourceID, targetID, l.Relation, l.Strength, l.Source, createdAt); err != nil {
 			return fmt.Errorf("move link of %s: %w", RefusalArg("memory_id", oldID), err)
 		}
 	}
