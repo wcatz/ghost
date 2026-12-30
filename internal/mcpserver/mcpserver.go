@@ -313,20 +313,6 @@ func healthProjectIDFull(id string) string {
 	return assemble.Token(id)
 }
 
-func globalConsolidatable(mems []memory.Memory) []memory.Memory {
-	out := make([]memory.Memory, 0, len(mems))
-	for _, m := range mems {
-		if m.ResolvedAt != nil || m.Pinned || memory.RetentionExempt(m) || m.Source == "manual" || m.Source == "builtin" {
-			continue
-		}
-		if m.Source != "reflection" {
-			continue
-		}
-		out = append(out, m)
-	}
-	return out
-}
-
 const tagMaxLen = 64
 
 const tagMaxCount = 10
@@ -2880,35 +2866,35 @@ func (s *Server) registerTools() {
 			}
 		}
 
-		if all, err := read.reader.GetAll(ctx, memory.GlobalProjectID, -1); err != nil {
+		if diag, err := read.reader.GlobalConsolidationDiagnostics(ctx); err != nil {
 			fmt.Fprintf(&sb, "**_global:** could not be read: %v\n", err)
 		} else {
-			live := globalConsolidatable(all)
-			clusters, truncated := reflection.PlanGlobalFoldBounded(live)
+			clusters, _ := reflection.PlanGlobalFoldBounded(diag.Rows)
+			live := diag.ReflectionConsolidatable
 			switch {
-			case len(live) == 0:
+			case live == 0:
 				if len(clusters) == 0 {
-					fmt.Fprintf(&sb, "**_global:** %d memories, 0 reflection-written consolidatable\n", len(all))
+					fmt.Fprintf(&sb, "**_global:** %d memories, 0 reflection-written consolidatable\n", diag.TotalMemories)
 				} else {
 					folded := 0
 					for _, c := range clusters {
 						folded += len(c.Folded)
 					}
-					fmt.Fprintf(&sb, "**_global:** %d memories, %d reflection-written consolidatable, %d near-duplicate cluster(s) covering %d rows\n", len(all), len(live), len(clusters), folded+len(clusters))
+					fmt.Fprintf(&sb, "**_global:** %d memories, %d reflection-written consolidatable, %d near-duplicate cluster(s) covering %d rows\n", diag.TotalMemories, live, len(clusters), folded+len(clusters))
 					fmt.Fprintf(&sb, "  ⚠ %d cluster(s) — run `ghost maintenance consolidate-global --apply` to fold\n", len(clusters))
 				}
 			case len(clusters) == 0:
-				fmt.Fprintf(&sb, "**_global:** %d memories, %d reflection-written consolidatable — nothing to fold\n", len(all), len(live))
+				fmt.Fprintf(&sb, "**_global:** %d memories, %d reflection-written consolidatable — nothing to fold\n", diag.TotalMemories, live)
 			default:
 				folded := 0
 				for _, c := range clusters {
 					folded += len(c.Folded)
 				}
-				fmt.Fprintf(&sb, "**_global:** %d memories, %d reflection-written consolidatable, %d near-duplicate cluster(s) covering %d rows\n", len(all), len(live), len(clusters), folded+len(clusters))
+				fmt.Fprintf(&sb, "**_global:** %d memories, %d reflection-written consolidatable, %d near-duplicate cluster(s) covering %d rows\n", diag.TotalMemories, live, len(clusters), folded+len(clusters))
 				fmt.Fprintf(&sb, "  ⚠ %d cluster(s) — run `ghost maintenance consolidate-global --apply` to fold\n", len(clusters))
 			}
-			if truncated {
-				fmt.Fprintf(&sb, "  _global planning considered the first %d of %d reflection-written consolidatable rows; rows past the bound were not planned here (`ghost maintenance consolidate-global` plans every row)\n", reflection.MaxConsolidationInput, len(live))
+			if diag.Truncated {
+				fmt.Fprintf(&sb, "  _global planning considered the first %d of %d reflection-written consolidatable rows; rows past the bound were not planned here (`ghost maintenance consolidate-global` plans every row)\n", reflection.MaxConsolidationInput, live)
 			}
 		}
 

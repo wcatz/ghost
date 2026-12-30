@@ -362,3 +362,50 @@ func TestHealthReportsGlobalTruncatedPlan(t *testing.T) {
 		t.Fatalf("missing truncation line %q:\n%s", want, text)
 	}
 }
+
+// A diagnostic read applies the 2,000-row bound in SQL: an _global row past
+// the bound whose columns the memory scanner cannot read must not break
+// ghost_health.
+func TestHealthGlobalPlanDoesNotDecodeRowsPastTheBound(t *testing.T) {
+	store, dbPath := testStoreWithPath(t)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	srv := New(store, logger, "test")
+	if err := store.EnsureProject(context.Background(), memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		t.Fatalf("EnsureProject _global: %v", err)
+	}
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	defer db.Close() //nolint:errcheck
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < reflection.MaxConsolidationInput+1; i++ {
+		stamp := base.Add(time.Duration(i) * time.Second).Format("2006-01-02 15:04:05")
+		var confidence any
+		if i == 0 {
+			confidence = "not-a-number"
+		}
+		if _, err := tx.Exec(`INSERT INTO memories (project_id, category, content, source, importance, created_at, updated_at, confidence) VALUES (?,?,?,?,?,?,?,?)`,
+			memory.GlobalProjectID, "preference", fmt.Sprintf("reflection row %04d", i), "reflection", 0.9, stamp, stamp, confidence); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	text := ghostHealthText(t, srv)
+	if strings.Contains(text, "**_global:** could not be read") {
+		t.Fatalf("ghost_health read decoded a row past the bound:\n%s", text)
+	}
+	want := fmt.Sprintf("_global planning considered the first %d of %d reflection-written consolidatable rows",
+		reflection.MaxConsolidationInput, reflection.MaxConsolidationInput+1)
+	if !strings.Contains(text, want) {
+		t.Fatalf("missing truncation line %q:\n%s", want, text)
+	}
+}

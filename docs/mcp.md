@@ -167,9 +167,12 @@ from the same scan as a `! Near duplicates:` line naming `ghost reflect
 _global --apply`. The same line and the same warning appear in `ghost mcp
 status`, so a terminal and an agent reading one store are told the same thing
 about it; a capped scan names its bound even when it finds no pair in the
-scanned prefix (the pair line itself is then absent). The plan these two reads make is bounded to
-2000 reflection-written consolidatable rows and says so when that bound cuts the
-input; `ghost maintenance consolidate-global` plans every row.
+scanned prefix (the pair line itself is then absent). Both diagnostics read through `Store.GlobalConsolidationDiagnostics`: the total
+and reflection-written consolidatable counts are aggregate queries and the
+planner's rows are fetched with `LIMIT 2000` in SQL, so rows past the bound are
+never returned to the scanner or decoded, and the read says so when the full
+count shows that bound cut the input; `ghost maintenance consolidate-global`
+plans every row.
 
 `ghost_health` also reports **maintenance overdue:** projects that hold
 consolidatable memories and have not had lifecycle maintenance within
