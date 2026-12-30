@@ -13,6 +13,8 @@ type RankFact struct {
 	ProjectMatch         bool
 	RowProject           string
 	ScopeMatched         bool
+	CategoryMismatch     bool
+	RetentionMismatch    bool
 	KeywordReserved      bool
 	TookSlotFrom         string
 	DisplacedBy          string

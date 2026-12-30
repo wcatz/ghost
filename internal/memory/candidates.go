@@ -46,6 +46,7 @@ type CandidateRequest struct {
 	QueryVec  []float32
 	Scope     map[string]string
 	Category  string
+	Retention string
 	Condition Condition
 	Params    SearchParams
 	Now       time.Time
@@ -370,6 +371,27 @@ func (s *Store) Candidates(ctx context.Context, req CandidateRequest) (*Candidat
 		}
 		return set, nil
 	}
+	preFilterPool := pool
+	pool, err = cand.filterPoolByPredicates(ctx, pool, req, p)
+	if err != nil {
+		return nil, err
+	}
+	var extraSuperseders []Memory
+	if len(pool) != len(preFilterPool) {
+		keptIDs := make(map[string]bool, len(pool))
+		for _, c := range pool {
+			keptIDs[c.id] = true
+		}
+		// Superseders filtered out by category/retention must still demote rows
+		// they supersede (issue #2461). Consider only filtered-out rows that
+		// would have been in the window before narrowing.
+		preWindow := selectWindow(preFilterPool, req.Fetch.Limit, p)
+		for _, id := range preWindow.IDs {
+			if !keptIDs[id] {
+				extraSuperseders = append(extraSuperseders, Memory{ID: id})
+			}
+		}
+	}
 
 	scores := make(map[string]float64, len(pool))
 	for _, c := range pool {
@@ -384,7 +406,7 @@ func (s *Store) Candidates(ctx context.Context, req CandidateRequest) (*Candidat
 	}
 	selected := selectHydratedWindow(hydrated, window, poolIDsOf(pool))
 	selected = decayRank(selected, scores, p, req.Fetch.Limit, req.Now)
-	selected = cand.demoteSuperseded(ctx, selected, p)
+	selected = cand.demoteSuperseded(ctx, selected, p, extraSuperseders...)
 	kept, removed, lostTo, standIns := cand.dropNearDuplicates(ctx, selected, p, req.Now)
 	selected = kept
 	droppedIDs := make([]string, len(removed))
@@ -770,6 +792,80 @@ func poolIDsOf(pool []*hybridCandidate) []string {
 		ids[i] = c.id
 	}
 	return ids
+}
+
+// filterPoolByPredicates narrows the fused pool to the rows matching the
+// request's category and retention filters before the window is selected, so a
+// matching row ranked below the cut takes a slot and near-duplicate removal
+// cannot discard it on behalf of a row the filter excludes. When no candidate
+// matches, the pool is left intact so the assembler's predicate stage can still
+// report all_out_of_category or all_out_of_retention rather than no_candidates.
+func (s *Store) filterPoolByPredicates(ctx context.Context, pool []*hybridCandidate, req CandidateRequest, p SearchParams) ([]*hybridCandidate, error) {
+	if (req.Category == "" && req.Retention == "") || len(pool) == 0 {
+		return pool, nil
+	}
+	meta, err := s.candidateFilterMeta(ctx, poolIDsOf(pool))
+	if err != nil {
+		return nil, err
+	}
+	matched := make([]*hybridCandidate, 0, len(pool))
+	for _, c := range pool {
+		m, ok := meta[c.id]
+		catOK := req.Category == "" || (ok && m.category == req.Category)
+		retOK := req.Retention == "" || (ok && m.retention == req.Retention)
+		if catOK && retOK {
+			matched = append(matched, c)
+			continue
+		}
+		if p.trace != nil {
+			t := p.trace.row(c.id)
+			t.CategoryMismatch = !catOK
+			t.RetentionMismatch = !retOK
+		}
+	}
+	if len(matched) == 0 {
+		return pool, nil
+	}
+	return matched, nil
+}
+
+type candidateFilterRow struct {
+	category, retention string
+}
+
+func (s *Store) candidateFilterMeta(ctx context.Context, ids []string) (map[string]candidateFilterRow, error) {
+	out := make(map[string]candidateFilterRow, len(ids))
+	for start := 0; start < len(ids); start += edgeChunkIDs {
+		end := min(start+edgeChunkIDs, len(ids))
+		chunk := ids[start:end]
+		ph := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			ph[i] = "?"
+			args[i] = id
+		}
+		rows, err := s.queryDB().QueryContext(ctx,
+			`SELECT id, category, COALESCE(retention, '`+RetentionProject+`') FROM memories WHERE id IN (`+strings.Join(ph, ",")+`)`,
+			args...)
+		if err != nil {
+			return nil, fmt.Errorf("candidates: filter metadata: %w", err)
+		}
+		for rows.Next() {
+			var id string
+			var m candidateFilterRow
+			if err := rows.Scan(&id, &m.category, &m.retention); err != nil {
+				rows.Close() //nolint:errcheck
+				return nil, fmt.Errorf("candidates: filter metadata: %w", err)
+			}
+			out[id] = m
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close() //nolint:errcheck
+			return nil, fmt.Errorf("candidates: filter metadata: %w", err)
+		}
+		rows.Close() //nolint:errcheck
+	}
+	return out, nil
 }
 
 // fillExplain builds the explain-only fields on a candidate set the caller

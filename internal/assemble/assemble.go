@@ -268,6 +268,7 @@ func candidateRequest(req Request) memory.CandidateRequest {
 		QueryVec:  req.QueryVec,
 		Scope:     req.Scope,
 		Category:  req.Category,
+		Retention: req.Retention,
 		Condition: req.Condition,
 		Params:    resolvedParams(req),
 		Now:       req.Now,
