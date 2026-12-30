@@ -345,7 +345,11 @@ learned-context summary, recent decisions and open tasks — including the
 projectless block's cross-project task list — are dropped in that order when
 needed, and the block keeps the dropped section out and prints an omission
 notice naming the tool that reads it (`ghost_decisions_list` for decisions,
-`ghost_task_list` for tasks). The maintenance alert printed ahead of the block on the
+`ghost_task_list` for tasks). A stored project name too long to leave room for
+rows, or a printed `project_id` handle over its clamp, is clamped on every
+session-start block, ordinary and compact alike, including `ghost context` and
+the opencode plugin's copy, so the fixed framing stays inside the 9,000-byte cap
+and rows can still be given up to meet it. The maintenance alert printed ahead of the block on the
 same stdout carries a cap of its own (900 bytes) — the room the block's own cap
 leaves under the host's 10,000-character limit. The stored text is untouched;
 `ghost_memories_list` reads it back whole. A historical read (`ghost context --as-of`) carries the same two

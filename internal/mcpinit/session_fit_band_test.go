@@ -1,6 +1,7 @@
 package mcpinit
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -89,22 +90,34 @@ func seedFitBandStoreWith(t *testing.T, nameBytes int, pinned bool) (dbPath, pro
 	return dbPath, projectPath
 }
 
-// bandFramings renders the fixture the way the hook does, and returns the block
-// beside the two framings the fit pass compares.
+// bandFramings renders the fixture through the passive fit with the project
+// name left unclamped. Ordinary session start clamps a long name before the fit
+// (TestNormalSessionStartClampsLongProjectName), so the band is reached here
+// only by handing the fit a frame directly.
 func bandFramings(t *testing.T, dbPath, projectPath string) (block string, noCut, allCut int) {
 	t.Helper()
 	cfg := mustHookConfig(t)
 	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
-	projectID, project, memories, globals, learned, tasks, decisions, interactionCount, tally :=
+	projectID, project, _, _, learned, tasks, decisions, interactionCount, _ :=
 		loadSessionContextFrom(dbPath, projectPath, cfg, func() time.Time { return now }, "", nil, "")
-	block = formatSessionContext(projectID, project, nil, memories, learned, tasks, decisions, interactionCount, globals, tally, "")
+	db, err := memory.OpenReadDB(dbPath)
+	if err != nil {
+		t.Fatalf("OpenReadDB: %v", err)
+	}
+	defer db.Close() //nolint:errcheck
+	frame := &sessionFrame{
+		project: project, cwd: projectPath, learned: learned,
+		tasks: tasks, decisions: decisions, interactionCount: interactionCount,
+	}
+	memories, globals, tally := loadSessionPassive(context.Background(), sessionStore(db), cfg, projectID, now, nil, "", frame)
+	block = formatSessionContext(projectID, project, nil, memories, frame.learned, frame.tasks, frame.decisions, interactionCount, globals, tally, projectPath)
 
 	render := func(tr *assemble.Trace) int {
-		return len(formatSessionContext(projectID, project, nil, nil, learned, tasks, decisions, interactionCount, nil,
+		return len(formatSessionContext(projectID, project, nil, nil, frame.learned, frame.tasks, frame.decisions, interactionCount, nil,
 			sessionTally{
 				project: assemble.CountsFor(tr, projectID, 0),
 				globals: assemble.CountsFor(tr, memory.GlobalProjectID, 0),
-			}, ""))
+			}, projectPath))
 	}
 	noCut = render(&assemble.Trace{})
 
@@ -229,12 +242,10 @@ func recordedResponseFitCuts(t *testing.T, dbPath string) int {
 // host limit. The count line must also not blame a size cut on the row cap.
 func TestSessionStartFitPassStaysUnderTheHostLimitWithPinnedRows(t *testing.T) {
 	const sizeCut = "cut to keep this block under the host's output limit"
-	cfg := mustHookConfig(t)
-	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	pinnedCuts := 0
 	for nameBytes := 2500; nameBytes <= 3200; nameBytes += 25 {
 		dbPath, projectPath := seedFitBandStoreWith(t, nameBytes, true)
-		block := SessionBlockAt(dbPath, projectPath, cfg, now)
+		block, _, _ := bandFramings(t, dbPath, projectPath)
 		if !strings.Contains(block, sizeCut) {
 			continue
 		}

@@ -59,13 +59,11 @@ func clampedProjectHeading(projectID, project, cwd string) (name, arg string) {
 	return name, ""
 }
 
-// fitFraming shrinks the frame's fixed text for a block that follows a handoff.
-// A long name is clamped when the framing would leave no room for rows; whole
-// sections go only when the framing alone would break the host's limit.
+// fitFraming shrinks the frame's fixed text on every session-start block,
+// including one with no handoff. A long name or printed handle is clamped when
+// the framing would leave no room for rows; whole sections go only when the
+// framing alone would break the host's limit.
 func fitFraming(projectID string, frame *sessionFrame) {
-	if frame.budgetReserve == 0 {
-		return
-	}
 	worst := assemble.BucketTally{Withheld: 99999, RankedOut: 99999, ByteCut: 99999, PinnedCut: 99999}
 	framing := func() int {
 		tally := sessionTally{project: worst, globals: worst, cut: frame.cut}
