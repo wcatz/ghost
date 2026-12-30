@@ -217,9 +217,12 @@ read prints `! Near duplicates: _global could not be read: …` rather than
 nothing. No `! Near duplicates:` pair line prints when no live pair is found
 in the scanned prefix, but a capped scan still prints its `!` bound warning —
 the pair may sit past the bound. The same line and the same warning appear in `ghost_health`, so
-a terminal and an agent reading one store are told the same thing about it. The plan these two reads make is bounded
-to 2000 reflection-written consolidatable rows and says so when that bound cuts
-the input; `ghost maintenance consolidate-global` plans every row.
+a terminal and an agent reading one store are told the same thing about it. Both diagnostics read through `Store.GlobalConsolidationDiagnostics`: the total
+and reflection-written consolidatable counts are aggregate queries and the
+planner's rows are fetched with `LIMIT 2000` in SQL, so rows past the bound are
+never returned to the scanner or decoded, and the read says so when the full
+count shows that bound cut the input; `ghost maintenance consolidate-global`
+plans every row.
 
 Status also reports, per project, the share of live rows reflect cannot consolidate and why:
 

@@ -41,6 +41,54 @@ type ReflectionExclusionStats struct {
 	Resolved       int
 }
 
+// GlobalConsolidationDiagnostics is the bounded read behind the _global
+// consolidation diagnostics: the project's total row count, the count of
+// reflection-written consolidatable rows, and at most MaxConsolidationInput of
+// those rows in GetAll order. Truncated reports whether the count exceeds the
+// rows returned.
+type GlobalConsolidationDiagnostics struct {
+	TotalMemories            int
+	ReflectionConsolidatable int
+	Rows                     []Memory
+	Truncated                bool
+}
+
+const reflectionConsolidatableRowSQL = `source = 'reflection' AND ` + replaceableRowSQL
+
+// GlobalConsolidationDiagnostics reads the _global diagnostic figures without
+// loading every row: the counts are one aggregate and the planner sees at most
+// MaxConsolidationInput rows, both through queryDB so a diagnostic view keeps
+// them in one snapshot.
+func (s *Store) GlobalConsolidationDiagnostics(ctx context.Context) (GlobalConsolidationDiagnostics, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var out GlobalConsolidationDiagnostics
+	counts := `SELECT COUNT(*), COUNT(CASE WHEN source = 'reflection' AND ` + replaceableRowSQL + `
+		THEN 1 END) FROM memories WHERE project_id = ?`
+	if err := s.queryDB().QueryRowContext(ctx, counts, GlobalProjectID).Scan(&out.TotalMemories, &out.ReflectionConsolidatable); err != nil {
+		return GlobalConsolidationDiagnostics{}, fmt.Errorf("count global consolidation diagnostics: %w", err)
+	}
+
+	rows, err := s.queryDB().QueryContext(ctx, `
+		SELECT `+memoryColumns+`
+		FROM memories
+		WHERE project_id = ? AND source = 'reflection' AND `+replaceableRowSQL+`
+		ORDER BY importance DESC, created_at DESC
+		LIMIT ?
+	`, GlobalProjectID, MaxConsolidationInput)
+	if err != nil {
+		return GlobalConsolidationDiagnostics{}, fmt.Errorf("read global consolidation rows: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out.Rows, err = scanMemories(rows)
+	if err != nil {
+		return GlobalConsolidationDiagnostics{}, fmt.Errorf("read global consolidation rows: %w", err)
+	}
+	out.Truncated = out.ReflectionConsolidatable > MaxConsolidationInput
+	return out, nil
+}
+
 // ReflectionExclusionStats returns the per-project exclusion breakdown.
 // It reads through queryDB so a diagnostic transaction sees one snapshot.
 func (s *Store) ReflectionExclusionStats(ctx context.Context, projectID string) (ReflectionExclusionStats, error) {

@@ -18,6 +18,7 @@ type diagnosticReader interface {
 	PinnedRowsWithContradictions(ctx context.Context, limit int) ([]memory.PinnedContradictedRow, int, error)
 	HistoryGrowth(ctx context.Context) (memory.HistoryGrowthResult, error)
 	GetAll(ctx context.Context, projectID string, limit int) ([]memory.Memory, error)
+	GlobalConsolidationDiagnostics(ctx context.Context) (memory.GlobalConsolidationDiagnostics, error)
 }
 
 type diagnosticRead struct {
@@ -68,4 +69,8 @@ func (d diagnosticStore) CountConsolidatableMemories(ctx context.Context, projec
 
 func (d diagnosticStore) ConsolidatableStandingCount(ctx context.Context, projectID string) (int, error) {
 	return 0, fmt.Errorf("consolidatable count could not be read: store is not a *memory.Store")
+}
+
+func (d diagnosticStore) GlobalConsolidationDiagnostics(context.Context) (memory.GlobalConsolidationDiagnostics, error) {
+	return memory.GlobalConsolidationDiagnostics{}, fmt.Errorf("store is not a *memory.Store")
 }

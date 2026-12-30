@@ -407,3 +407,70 @@ func TestStatusReportsGlobalTruncatedPlan(t *testing.T) {
 		t.Fatalf("missing truncation line:\n%s", text)
 	}
 }
+
+// A diagnostic read applies the 2,000-row bound in SQL: an _global row past
+// the bound whose columns the memory scanner cannot read must not break the
+// report.
+func TestStatusGlobalPlanDoesNotDecodeRowsPastTheBound(t *testing.T) {
+	statusEnv(t)
+	root := t.TempDir()
+	dataHome := filepath.Join(root, "data")
+	dataDir := filepath.Join(dataHome, "ghost")
+	dbPath := storeAt(t, dataDir)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+
+	db, err := memory.OpenDB(dbPath)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	store := memory.NewStore(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx := context.Background()
+	if err := store.EnsureProject(ctx, memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		_ = db.Close()
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("begin: %v", err)
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < reflection.MaxConsolidationInput+1; i++ {
+		stamp := base.Add(time.Duration(i) * time.Second).Format("2006-01-02 15:04:05")
+		var confidence any
+		if i == 0 {
+			confidence = "not-a-number"
+		}
+		if _, err := tx.Exec(`INSERT INTO memories (project_id, category, content, source, importance, created_at, updated_at, confidence) VALUES (?,?,?,?,?,?,?,?)`,
+			memory.GlobalProjectID, "preference", fmt.Sprintf("reflection row %04d", i), "reflection", 0.9, stamp, stamp, confidence); err != nil {
+			_ = tx.Rollback()
+			_ = db.Close()
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		_ = db.Close()
+		t.Fatalf("commit: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	db, err = memory.OpenReadDB(dbPath)
+	if err != nil {
+		t.Fatalf("open read db: %v", err)
+	}
+	store = memory.NewStore(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer store.Close() //nolint:errcheck
+
+	var out bytes.Buffer
+	reportGlobalConsolidation(&out, store)
+	text := out.String()
+	if strings.Contains(text, "! _global: could not be read") {
+		t.Fatalf("status read decoded a row past the bound:\n%s", text)
+	}
+	want := fmt.Sprintf("planning considered the first %d of %d reflection-written consolidatable rows", reflection.MaxConsolidationInput, reflection.MaxConsolidationInput+1)
+	if !strings.Contains(text, want) {
+		t.Fatalf("missing truncation line %q:\n%s", want, text)
+	}
+}
