@@ -286,6 +286,14 @@ func moveLinksToSuccessorTx(ctx context.Context, tx *sql.Tx, oldID, successorID 
 		if l.Relation == "supersedes" || l.Relation == "causes" {
 			createdAt = ""
 		}
+		// A mechanical rewrite must not undo an explicit withdrawal.
+		withdrawn, err := linkIsWithdrawn(ctx, tx, sourceID, targetID, l.Relation)
+		if err != nil {
+			return err
+		}
+		if withdrawn {
+			continue
+		}
 		activeSupersede := false
 		if l.Relation == "supersedes" {
 			var err error
@@ -343,6 +351,21 @@ func linkIsActive(ctx context.Context, tx *sql.Tx, sourceID, targetID, relation 
 		return false, fmt.Errorf("read existing link: %w", err)
 	}
 	return live == 1, nil
+}
+
+func linkIsWithdrawn(ctx context.Context, tx *sql.Tx, sourceID, targetID, relation string) (bool, error) {
+	var withdrawn int
+	err := tx.QueryRowContext(ctx, `
+		SELECT 1 FROM memory_links
+		WHERE source_id = ? AND target_id = ? AND relation = ? AND invalidated_at IS NOT NULL
+	`, sourceID, targetID, relation).Scan(&withdrawn)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read withdrawn link: %w", err)
+	}
+	return withdrawn == 1, nil
 }
 
 // GetLinks returns live links touching a memory.
