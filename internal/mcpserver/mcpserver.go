@@ -1748,8 +1748,8 @@ func (s *Server) registerTools() {
 						ownLine += globalLine
 						globalLine = ""
 					}
-					out = append(out, responseSection(responsePartsLen(out), memorySectionHeading, asOfMemoryLinesFromRows(own, asOf, supersededBy), asOfPins(own), ownLine)...)
-					out = append(out, responseSection(responsePartsLen(out), globalSectionHeading, asOfMemoryLinesFromRows(globals, asOf, supersededBy), asOfPins(globals), foldedOwn+globalLine)...)
+					out = append(out, responseSection(responsePartsLen(out), memorySectionHeading, asOfMemoryLinesFromRows(own, asOf, supersededBy), asOfPins(own), false, ownLine)...)
+					out = append(out, responseSection(responsePartsLen(out), globalSectionHeading, asOfMemoryLinesFromRows(globals, asOf, supersededBy), asOfPins(globals), true, foldedOwn+globalLine)...)
 					ordered = append(append(ordered, own...), globals...)
 				}
 				if note := set.UnknownNote(); note != "" {
@@ -1800,21 +1800,7 @@ func (s *Server) registerTools() {
 					break
 				}
 				cutIDs := cutResponseItemIDs(parts, cutSet)
-				pick := -1
-				for i := len(rendered) - 1; i >= 0; i-- {
-					if !rendered[i].Pinned && cutIDs[rendered[i].ID] {
-						pick = i
-						break
-					}
-				}
-				if pick < 0 {
-					for i := len(rendered) - 1; i >= 0; i-- {
-						if cutIDs[rendered[i].ID] {
-							pick = i
-							break
-						}
-					}
-				}
+				pick := asOfCutPick(rendered, cutIDs)
 				if pick < 0 {
 					break
 				}

@@ -367,6 +367,94 @@ func TestProjectContextOversizedLearnedOnlyStaysInsideBudget(t *testing.T) {
 	}
 }
 
+func TestCapResponsePartsTrackedCutsOutOfCapPinsBeforeInCap(t *testing.T) {
+	// Regression guard: fails on this branch's earlier broken cap split (447514d68
+	// pre-fix shape), not on origin/main. Out-of-cap pins must be cut before
+	// in-cap pins.
+	// 20 pinned project rows: indices 0-14 in-cap (PinnedProjectCap=15), 15-19 out-of-cap.
+	{
+		parts := make([]responsePart, 0, 20)
+		for i := 0; i < 20; i++ {
+			parts = append(parts, responsePart{
+				text:     fmt.Sprintf("[pp%02d %s]\n", i, strings.Repeat("x", 180)),
+				cuttable: true, pinned: true, global: false,
+			})
+		}
+		budget := 2200
+		out, cut, cutSet, _ := capResponsePartsTrackedWithNotice(parts, budget, "Advise.", 0, 0, 0)
+		if len(out) > budget {
+			t.Fatalf("output %d bytes exceeds budget %d", len(out), budget)
+		}
+		if cut == 0 {
+			t.Fatalf("expected cuts, got 0")
+		}
+		for i := 0; i < 20; i++ {
+			id := fmt.Sprintf("pp%02d", i)
+			kept := strings.Contains(out, id)
+			wasCut := i < len(cutSet) && cutSet[i]
+			if kept == wasCut {
+				t.Fatalf("row %s: kept=%v cutSet=%v (inconsistent)", id, kept, wasCut)
+			}
+		}
+		for j := memory.PinnedProjectCap; j < 20; j++ {
+			outCap := fmt.Sprintf("pp%02d", j)
+			if !strings.Contains(out, outCap) {
+				continue
+			}
+			for i := 0; i < memory.PinnedProjectCap; i++ {
+				inCap := fmt.Sprintf("pp%02d", i)
+				if !strings.Contains(out, inCap) {
+					t.Fatalf("out-of-cap project pin %s survived while in-cap %s was cut\nout:\n%s", outCap, inCap, out)
+				}
+			}
+		}
+	}
+
+	// 3 in-cap project pins + 10 global pins (8 in-cap, 2 out-of-cap).
+	// Out-of-cap globals (gp08,gp09) must be cut before in-cap project pins.
+	{
+		parts := make([]responsePart, 0, 13)
+		for i := 0; i < 3; i++ {
+			parts = append(parts, responsePart{text: fmt.Sprintf("[pp%02d %s]\n", i, strings.Repeat("p", 480)), cuttable: true, pinned: true, global: false})
+		}
+		for i := 0; i < 10; i++ {
+			parts = append(parts, responsePart{text: fmt.Sprintf("[gp%02d %s]\n", i, strings.Repeat("g", 480)), cuttable: true, pinned: true, global: true})
+		}
+		budget := 5500
+		out, _, cutSet, _ := capResponsePartsTrackedWithNotice(parts, budget, "Advise.", 0, 0, 0)
+		if len(out) > budget {
+			t.Fatalf("output %d bytes exceeds budget %d", len(out), budget)
+		}
+		for i, p := range parts {
+			id := strings.TrimSpace(strings.SplitN(strings.TrimPrefix(p.text, "["), " ", 2)[0])
+			t.Logf("part[%d] id=%s cut=%v global=%v pinned=%v", i, id, i < len(cutSet) && cutSet[i], p.global, p.pinned)
+		}
+		for j := memory.PinnedGlobalCap; j < 10; j++ {
+			gid := fmt.Sprintf("gp%02d", j)
+			if !strings.Contains(out, gid) {
+				continue
+			}
+			for i := 0; i < 3; i++ {
+				id := fmt.Sprintf("pp%02d", i)
+				if !strings.Contains(out, id) {
+					t.Fatalf("out-of-cap global %s survived while in-cap project pin %s was cut\nout:\n%s", gid, id, out)
+				}
+			}
+		}
+		// At least one in-cap project pin must survive (budget allows it) and no
+		// out-of-cap global may survive while an in-cap project pin was cut.
+		keptProject := 0
+		for i := 0; i < 3; i++ {
+			if strings.Contains(out, fmt.Sprintf("pp%02d", i)) {
+				keptProject++
+			}
+		}
+		if keptProject == 0 {
+			t.Fatalf("all in-cap project pins were cut\nout:\n%s", out)
+		}
+	}
+}
+
 func TestCapResponsePartsAdvisesByWhatWasCut(t *testing.T) {
 	const budget = 1000
 	const advice, note, lower = "Browse the rest.", "(The summary was cut.)\n", "A lower limit can help."
