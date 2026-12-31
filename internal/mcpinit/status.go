@@ -644,23 +644,22 @@ func reportGlobalConsolidation(w io.Writer, store *memory.Store) {
 const maxStatusGlobalNearDuplicatePairs = 5
 
 func reportGlobalNearDuplicates(w io.Writer, store *memory.Store) {
-	pairs, capped, err := store.NearDuplicatePairsForProject(context.Background(), memory.GlobalProjectID)
+	pairs, total, capped, err := store.NearDuplicatePairsForProjectLimited(context.Background(), memory.GlobalProjectID, maxStatusGlobalNearDuplicatePairs)
 	if err != nil {
 		_, _ = fmt.Fprintf(w, "  ! Near duplicates: _global could not be read: %v\n", err)
 		return
 	}
-	if len(pairs) > 0 {
+	if total > 0 {
 		sample := pairs
-		more := 0
-		if len(sample) > maxStatusGlobalNearDuplicatePairs {
-			more = len(sample) - maxStatusGlobalNearDuplicatePairs
-			sample = sample[:maxStatusGlobalNearDuplicatePairs]
+		more := total - len(sample)
+		if more < 0 {
+			more = 0
 		}
 		var parts []string
 		for _, pr := range sample {
 			parts = append(parts, fmt.Sprintf("%s and %s", memory.RefusalArg("memory_id", pr[0]), memory.RefusalArg("memory_id", pr[1])))
 		}
-		line := fmt.Sprintf("  ! Near duplicates: %d live near-duplicate pair(s) in _global: %s", len(pairs), strings.Join(parts, ", "))
+		line := fmt.Sprintf("  ! Near duplicates: %d live near-duplicate pair(s) in _global: %s", total, strings.Join(parts, ", "))
 		if more > 0 {
 			line += fmt.Sprintf(" ... and %d more", more)
 		}
