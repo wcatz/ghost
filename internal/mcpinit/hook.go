@@ -720,6 +720,8 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 		projectRankedOut int
 
 		globalsRankedOut int
+
+		validityNotes []string
 	)
 	scope := config.LoadForHook().Injection.SessionScope
 
@@ -732,8 +734,10 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 			readErr = historyUnreadableSentence(err)
 		default:
 			var w int
-			projectItems, w, projectRankedOut = historicalSessionItems(set.Live(), projectID, scope, sessionMemoriesCap, asOf)
+			var notes []string
+			projectItems, w, projectRankedOut, notes = historicalSessionItems(set.Live(), projectID, scope, sessionMemoriesCap, asOf)
 			withheldAtT += w
+			validityNotes = append(validityNotes, notes...)
 			gapNote = set.UnknownNote()
 		}
 	}
@@ -754,9 +758,10 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 		}
 	default:
 		var w int
-
-		globalItems, w, globalsRankedOut = historicalSessionItems(gset.Live(), memory.GlobalProjectID, scope, globalsCap, asOf)
+		var notes []string
+		globalItems, w, globalsRankedOut, notes = historicalSessionItems(gset.Live(), memory.GlobalProjectID, scope, globalsCap, asOf)
 		withheldAtT += w
+		validityNotes = append(validityNotes, notes...)
 		if projectID == "" || projectID == memory.GlobalProjectID {
 			// A project-scoped read already includes _global rows in its
 			// Unknown count; this separate global read is the only gap
@@ -788,6 +793,9 @@ func renderHistoricalSessionContext(cwd string, asOf time.Time) string {
 		}
 		if gapNote != "" {
 			block += "\n\n" + gapNote
+		}
+		for _, note := range validityNotes {
+			block += "\n\n" + note
 		}
 		return block
 	}
@@ -841,9 +849,10 @@ func historicalSessionFitBudget(projectID string) assemble.Budget {
 	}
 }
 
-func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[string]string, cap int, asOf time.Time) ([]assemble.Item, int, int) {
+func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[string]string, cap int, asOf time.Time) ([]assemble.Item, int, int, []string) {
 	withheld, rankedOut := 0, 0
 	out := make([]assemble.Item, 0, min(len(rows), cap))
+	var notes []string
 	for _, row := range rows {
 		if row.ProjectID != projectID {
 			continue
@@ -852,7 +861,11 @@ func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[s
 			continue
 		}
 
-		if _, outOfWindow := memory.ValidityAt(row.ValidFrom, row.ValidUntil, row.VerifiedAt, asOf); outOfWindow {
+		state, unreadable := memory.ValidityState(row.ValidFrom, row.ValidUntil, row.VerifiedAt, asOf)
+		for _, raw := range unreadable {
+			notes = append(notes, fmt.Sprintf("validity_unparseable: row %s has a validity value Ghost cannot read (%s), treated as unset", assemble.ShortID(row.ID), assemble.Data(raw)))
+		}
+		if memory.ValidityWithheld(state) {
 			withheld++
 			continue
 		}
@@ -921,7 +934,7 @@ func historicalSessionItems(rows []memory.AsOfRow, projectID string, scope map[s
 		}
 		out = append(out, item)
 	}
-	return out, withheld, rankedOut
+	return out, withheld, rankedOut, notes
 }
 
 const globalsCap = memory.SessionGlobalCap
