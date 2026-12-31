@@ -5,13 +5,18 @@ import (
 	"strings"
 
 	"github.com/wcatz/ghost/internal/assemble"
+	"github.com/wcatz/ghost/internal/memory"
 )
 
 type responsePart struct {
 	text     string
 	cuttable bool
 	pinned   bool
-	section  int
+	// global marks a `_global` row. The render cap cuts in-cap pinned globals
+	// after in-cap pinned project rows, but cuts out-of-cap pinned globals (beyond
+	// memory.PinnedGlobalCap) before in-cap pinned project rows so per-bucket caps win.
+	global  bool
+	section int
 	// cutNote follows the cut notice when this part is cut, and is measured
 	// with it. While every cut part carries one, the caller's advice about
 	// listing rows is left out.
@@ -92,9 +97,9 @@ func compactCutNotice(cut, pinnedCut, budget int, withBudget bool, cutNotes, adv
 func compactKeptRowNotice(cut, pinnedCut, budget int, withBudget bool, cutNotes, advice string) string {
 	var b strings.Builder
 	if withBudget {
-		fmt.Fprintf(&b, "\n(%d %s cut; the first row is kept within the %d-byte response budget", cut, cutNoticeVerb(cut), budget)
+		fmt.Fprintf(&b, "\n(%d %s cut; one row is kept within the %d-byte response budget", cut, cutNoticeVerb(cut), budget)
 	} else {
-		fmt.Fprintf(&b, "\n(%d %s cut; the first row is kept", cut, cutNoticeVerb(cut))
+		fmt.Fprintf(&b, "\n(%d %s cut; one row is kept", cut, cutNoticeVerb(cut))
 	}
 	writeNoticeAdvice(&b, advice)
 	if pinnedCut > 0 {
@@ -117,21 +122,108 @@ func capResponsePartsTracked(parts []responsePart, budget int, advice string, ex
 	return text, cut, cutSet
 }
 
+func splitPinnedByCap(pinned []int, cap int) (inCap, outCap []int) {
+	if len(pinned) > cap {
+		return pinned[:cap], pinned[cap:]
+	}
+	return pinned, nil
+}
+
+// responseCapCutOrder returns cuttable part indices in the order they should be
+// cut: unpinned, then out-of-cap project pins, then out-of-cap global pins, then
+// in-cap project pins, then in-cap global pins. Each bucket is cut from the end
+// so the highest-ranked/earliest rows survive.
+func responseCapCutOrder(unpinned, inCapProject, outCapProject, inCapGlobal, outCapGlobal []int) []int {
+	order := make([]int, 0, len(unpinned)+len(inCapProject)+len(outCapProject)+len(inCapGlobal)+len(outCapGlobal))
+	for i := len(unpinned) - 1; i >= 0; i-- {
+		order = append(order, unpinned[i])
+	}
+	for i := len(outCapProject) - 1; i >= 0; i-- {
+		order = append(order, outCapProject[i])
+	}
+	for i := len(outCapGlobal) - 1; i >= 0; i-- {
+		order = append(order, outCapGlobal[i])
+	}
+	for i := len(inCapProject) - 1; i >= 0; i-- {
+		order = append(order, inCapProject[i])
+	}
+	for i := len(inCapGlobal) - 1; i >= 0; i-- {
+		order = append(order, inCapGlobal[i])
+	}
+	return order
+}
+
+// asOfCutPick returns the index in rendered of the next row to drop when the
+// as_of render-cap cut needs to be attributed. It uses the same cut order as
+// capResponsePartsTrackedWithNotice: unpinned, then out-of-cap project pins,
+// then out-of-cap global pins, then in-cap project pins, then in-cap global
+// pins (each bucket from the end). "In-cap" is position within that bucket's
+// pinned rows in rendered order, using memory.PinnedProjectCap /
+// memory.PinnedGlobalCap, so out-of-cap status is stable across iterations.
+func asOfCutPick(rendered []memory.AsOfRow, cutIDs map[string]bool) int {
+	var unpinned, inCapProject, outCapProject, inCapGlobal, outCapGlobal []int
+	projectPinnedSeen := 0
+	globalPinnedSeen := 0
+	for i, r := range rendered {
+		if !r.Pinned {
+			if cutIDs[r.ID] {
+				unpinned = append(unpinned, i)
+			}
+			continue
+		}
+		isGlobal := r.ProjectID == memory.GlobalProjectID
+		var inCap bool
+		if isGlobal {
+			inCap = globalPinnedSeen < memory.PinnedGlobalCap
+			globalPinnedSeen++
+		} else {
+			inCap = projectPinnedSeen < memory.PinnedProjectCap
+			projectPinnedSeen++
+		}
+		if !cutIDs[r.ID] {
+			continue
+		}
+		if isGlobal {
+			if inCap {
+				inCapGlobal = append(inCapGlobal, i)
+			} else {
+				outCapGlobal = append(outCapGlobal, i)
+			}
+		} else {
+			if inCap {
+				inCapProject = append(inCapProject, i)
+			} else {
+				outCapProject = append(outCapProject, i)
+			}
+		}
+	}
+	order := responseCapCutOrder(unpinned, inCapProject, outCapProject, inCapGlobal, outCapGlobal)
+	if len(order) == 0 {
+		return -1
+	}
+	return order[0]
+}
+
 func capResponsePartsTrackedWithNotice(parts []responsePart, budget int, advice string, extraCut, extraPinnedCut, reserve int) (string, int, []bool, string) {
 	total := 0
 	framing := 0
-	var unpinned, pinned []int
+	var unpinned, pinnedProject, pinnedGlobal []int
 	for i, p := range parts {
 		total += len(p.text)
 		switch {
+		case p.cuttable && p.pinned && p.global:
+			pinnedGlobal = append(pinnedGlobal, i)
 		case p.cuttable && p.pinned:
-			pinned = append(pinned, i)
+			pinnedProject = append(pinnedProject, i)
 		case p.cuttable:
 			unpinned = append(unpinned, i)
 		default:
 			framing += len(p.text)
 		}
 	}
+	pinnedCount := len(pinnedProject) + len(pinnedGlobal)
+	inCapProject, outCapProject := splitPinnedByCap(pinnedProject, memory.PinnedProjectCap)
+	inCapGlobal, outCapGlobal := splitPinnedByCap(pinnedGlobal, memory.PinnedGlobalCap)
 	if budget <= 0 {
 		return joinResponseParts(parts), 0, nil, ""
 	}
@@ -142,13 +234,7 @@ func capResponsePartsTrackedWithNotice(parts []responsePart, budget int, advice 
 			limit = 1
 		}
 	}
-	order := make([]int, 0, len(parts))
-	for i := len(unpinned) - 1; i >= 0; i-- {
-		order = append(order, unpinned[i])
-	}
-	for i := len(pinned) - 1; i >= 0; i-- {
-		order = append(order, pinned[i])
-	}
+	order := responseCapCutOrder(unpinned, inCapProject, outCapProject, inCapGlobal, outCapGlobal)
 	cutSet := make([]bool, len(parts))
 	pinnedCut := 0
 	cutNotes := ""
@@ -180,7 +266,7 @@ func capResponsePartsTrackedWithNotice(parts []responsePart, budget int, advice 
 		if totalN == 0 {
 			return ""
 		}
-		notice := responseCapNoticeFor(totalN, budget, adv, len(pinned) > 0)
+		notice := responseCapNoticeFor(totalN, budget, adv, pinnedCount > 0)
 		if adv == "" {
 			notice = strings.TrimSuffix(notice, " )\n") + ")\n"
 		}
@@ -251,7 +337,7 @@ func capResponsePartsTrackedWithNotice(parts []responsePart, budget int, advice 
 	}
 	kept := strings.Join(trimmedParts(parts, cutSet), "")
 	rowAlone := len(parts[at].text) > budget
-	notice := responseCapNoticeFirstKept(cut+extraCut, budget, len(pinned) > 0, rowAlone) + responseCapPinnedNotice(pinnedCut+extraPinnedCut, budget) + cutNotes
+	notice := responseCapNoticeFirstKept(cut+extraCut, budget, pinnedCount > 0, rowAlone) + responseCapPinnedNotice(pinnedCut+extraPinnedCut, budget) + cutNotes
 	if len(kept) <= limit && len(kept)+len(notice) > limit {
 		totalN := cut + extraCut
 		pinnedN := pinnedCut + extraPinnedCut
@@ -349,7 +435,7 @@ func responseCapNoticeFirstKept(cut, budget int, pinned, rowAlone bool) string {
 	which := "first row"
 	where := "from the end of this answer,"
 	if pinned {
-		which = "first pinned row"
+		which = "highest-priority pinned row"
 		where = "from this answer, unpinned rows first,"
 	}
 	return "\n" + assemble.FirstKeptNotice(assemble.FirstKept{
@@ -366,10 +452,10 @@ func responseCapPinnedNotice(pinnedCut, budget int) string {
 		verb = "was"
 	}
 	return fmt.Sprintf("(%d of the cut rows %s pinned: the pinned rows alone exceed the %d-byte response budget, "+
-		"and the ones shown are the first of them. Call ghost_memories_list to see the rest.)\n",
+		"and the ones shown are those kept by priority, pinned global rows first. Call ghost_memories_list to see the rest.)\n",
 		pinnedCut, verb, budget)
 }
-func responseSection(priorLen int, heading string, rows []string, pinned []bool, notes string) []responsePart {
+func responseSection(priorLen int, heading string, rows []string, pinned []bool, global bool, notes string) []responsePart {
 	if len(rows) == 0 && notes == "" {
 		return nil
 	}
@@ -382,7 +468,7 @@ func responseSection(priorLen int, heading string, rows []string, pinned []bool,
 	parts := make([]responsePart, 0, len(rows))
 	parts = append(parts, responsePart{text: head.String()})
 	for i, r := range rows {
-		parts = append(parts, responsePart{text: r, cuttable: true, pinned: i < len(pinned) && pinned[i]})
+		parts = append(parts, responsePart{text: r, cuttable: true, pinned: i < len(pinned) && pinned[i], global: global})
 	}
 	if notes != "" {
 		parts = append(parts, responsePart{text: notes})
@@ -394,11 +480,12 @@ func responseSection(priorLen int, heading string, rows []string, pinned []bool,
 // responseItemSection is responseSection for memory items, tagging each row
 // part with its id so a render-level cut can be recorded against that row.
 func responseItemSection(priorLen int, heading string, items []assemble.Item, notes string) []responsePart {
-	parts := responseSection(priorLen, heading, itemLines(items), itemPins(items), notes)
+	parts := responseSection(priorLen, heading, itemLines(items), itemPins(items), false, notes)
 	if len(items) > 0 && len(parts) > 0 {
 		for i := range items {
 			if i+1 < len(parts) {
 				parts[i+1].itemID = items[i].ID
+				parts[i+1].global = items[i].ProjectID == memory.GlobalProjectID
 			}
 		}
 	}
