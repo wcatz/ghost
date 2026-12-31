@@ -465,6 +465,68 @@ func splitAsOfRowsByProject(rows []memory.AsOfRow) (own, globals []memory.AsOfRo
 	return own, globals
 }
 
+func demoteAsOfSupersededRows(rows []memory.AsOfRow) []memory.AsOfRow {
+	if len(rows) < 2 {
+		return rows
+	}
+	out := append([]memory.AsOfRow(nil), rows...)
+	order := make([]string, len(out))
+	for i := range out {
+		order[i] = out[i].ID
+	}
+	changed := false
+	for _, targetID := range order {
+		targetAt := -1
+		for i := range out {
+			if out[i].ID == targetID {
+				targetAt = i
+				break
+			}
+		}
+		if targetAt < 0 {
+			continue
+		}
+		superseders := out[targetAt].SupersededByAll
+		if len(superseders) == 0 && out[targetAt].SupersededBy != "" {
+			superseders = []string{out[targetAt].SupersededBy}
+		}
+		if len(superseders) == 0 {
+			continue
+		}
+		sources := make(map[string]bool, len(superseders))
+		for _, source := range superseders {
+			if source != targetID {
+				sources[source] = true
+			}
+		}
+		var moved []memory.AsOfRow
+		for i := targetAt + 1; i < len(out); i++ {
+			if sources[out[i].ID] {
+				moved = append(moved, out[i])
+			}
+		}
+		if len(moved) == 0 {
+			continue
+		}
+		next := make([]memory.AsOfRow, 0, len(out))
+		next = append(next, out[:targetAt]...)
+		next = append(next, moved...)
+		next = append(next, out[targetAt])
+		for i := targetAt + 1; i < len(out); i++ {
+			if sources[out[i].ID] {
+				continue
+			}
+			next = append(next, out[i])
+		}
+		out = next
+		changed = true
+	}
+	if !changed {
+		return rows
+	}
+	return out
+}
+
 func asOfPins(rows []memory.AsOfRow) []bool {
 	pins := make([]bool, len(rows))
 	for i, r := range rows {

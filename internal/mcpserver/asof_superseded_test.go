@@ -375,3 +375,31 @@ func TestProjectContextAsOfCapKeepsLastRowAndRecordsIt(t *testing.T) {
 		t.Fatalf("record keeps %d rows, want the 1 rendered row: %+v", kept, records[0].Verdicts)
 	}
 }
+
+func TestProjectContextAsOfDemotesSupersededRowBelowSuperseder(t *testing.T) {
+	srv, session := newCapSession(t)
+
+	oldID := saveMemoryID(t, session, "test-project", "old project fact", 1.0)
+	newID := saveMemoryID(t, session, "test-project", "new project fact", 0.1)
+	linkSupersedes(t, srv, newID, oldID)
+
+	asOf := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	out := resultText(callTool(t, session, "ghost_project_context", map[string]any{
+		"project_id": "test-project",
+		"as_of":      asOf,
+	}))
+
+	oldLine := lineForID(out, oldID)
+	newLine := lineForID(out, newID)
+	if oldLine == "" || newLine == "" {
+		t.Fatalf("expected both rows in output:\n%s", out)
+	}
+	if !strings.Contains(oldLine, "[superseded by a newer note]") {
+		t.Fatalf("old row missing superseded marker:\n%s", out)
+	}
+	oldPos := strings.Index(out, "`"+oldID+"`")
+	newPos := strings.Index(out, "`"+newID+"`")
+	if oldPos < newPos {
+		t.Errorf("superseded row appears before its superseder:\n%s", out)
+	}
+}
