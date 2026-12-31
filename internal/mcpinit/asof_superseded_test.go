@@ -37,7 +37,8 @@ func TestHistoricalSessionItemsKeepsSupersededBy(t *testing.T) {
 			},
 		},
 	}
-	items, _, _ := historicalSessionItems(rows, "proj", nil, 10, asOf)
+	items, _, _, notes := historicalSessionItems(rows, "proj", nil, 10, asOf)
+	_ = notes
 	if len(items) != 2 {
 		t.Fatalf("len(items) = %d, want 2", len(items))
 	}
