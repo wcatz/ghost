@@ -32,6 +32,39 @@ func TestGhostMemorySearch_RefusesRetentionOverAsOf(t *testing.T) {
 	}
 }
 
+// TestGhostMemorySearch_RetentionAsOfNoRetry verifies that the error
+// returned for as_of+retention does not suggest retrying. The original code
+// wrapped the assembly error in a generic message containing "retry", which is
+// wrong since the same arguments are always refused. This test fails on
+// origin/main and passes with the fix that returns the assembly error directly.
+func TestGhostMemorySearch_RetentionAsOfNoRetry(t *testing.T) {
+	store := testStore(t)
+	srv := New(store, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})), "test")
+	session := connectedClient(t, srv)
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "ghost_memory_search",
+		Arguments: map[string]any{"project_id": "test-project", "query": "tunnel", "as_of": "2026-01-01T00:00:00Z", "retention": "persistent"},
+	})
+	var text string
+	if err != nil {
+		text = err.Error()
+	} else {
+		if !res.IsError {
+			t.Fatalf("answered: %s", toolText(t, res))
+		}
+		text = toolText(t, res)
+	}
+	// The error must NOT contain "retry" since retrying provides no benefit
+	// (the same arguments are always refused).
+	if strings.Contains(text, "retry") {
+		t.Fatalf("error contains 'retry': %q", text)
+	}
+	// The error must contain the refusal guidance.
+	if !strings.Contains(text, "Drop the retention filter, or drop as_of") {
+		t.Fatalf("error missing refusal guidance: %q", text)
+	}
+}
+
 func TestGhostMemoriesList_KeepsItsOwnScopeWhenNothingIsFiltered(t *testing.T) {
 	store := testStore(t)
 	if err := store.EnsureProject(context.Background(), "_global", "_global", "global"); err != nil {

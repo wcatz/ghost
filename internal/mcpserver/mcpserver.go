@@ -1443,7 +1443,10 @@ func (s *Server) registerTools() {
 			if errors.Is(err, assemble.ErrResponseBudgetExceeded) {
 				return nil, nil, fmt.Errorf("response budget exceeded: even this answer's verdict does not fit in %d bytes, so nothing was returned \u2014 ask for fewer results (a lower `limit`) or narrow the query: %w", maxBytes, err)
 			}
-			return nil, nil, fmt.Errorf("search could not be completed, so it is unknown whether anything matches (the answer is incomplete, not empty \u2014 retry, or read the log): %w", err)
+			if strings.Contains(err.Error(), "a retention filter cannot describe a historical read") {
+				return nil, nil, err
+			}
+			return nil, nil, fmt.Errorf("search could not be completed, so it is unknown whether anything matches (the answer is incomplete, not empty \u2014 read the log): %w", err)
 		}
 		if !args.Explain {
 			ids := make([]string, 0, len(result.Items))
