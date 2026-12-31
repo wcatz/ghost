@@ -1817,6 +1817,11 @@ func (s *Server) registerTools() {
 				removed = append(removed, r)
 				rendered = append(rendered[:pick:pick], rendered[pick+1:]...)
 			}
+			rendered = demoteAsOfSupersededRows(rendered)
+			if len(rendered) > 0 {
+				parts := buildParts(rendered)
+				text, _, _, _ = capResponsePartsTrackedWithNotice(parts, budget, projectContextCutAdvice, len(removed), countRemovedPinned(removed), 0)
+			}
 			recordID := args.ProjectID
 			if unknownProject {
 				recordID = memory.GlobalProjectID
