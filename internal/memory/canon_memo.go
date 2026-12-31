@@ -10,8 +10,6 @@ const (
 	canonMemoRetry = 2 * time.Second
 )
 
-const canonMemoMax = 4096
-
 type canonEntry struct {
 	canon string
 	ok    bool
@@ -46,7 +44,7 @@ func (m *canonMemo) lookup(stored string) (string, bool) {
 	canon, err := canonicalPath(stored)
 	e = canonEntry{canon: canon, ok: err == nil, at: now}
 	m.mu.Lock()
-	if m.entries == nil || len(m.entries) >= canonMemoMax {
+	if m.entries == nil {
 		m.entries = make(map[string]canonEntry)
 	}
 	m.entries[stored] = e
