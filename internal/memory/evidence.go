@@ -130,6 +130,34 @@ func carryEvidenceTx(ctx context.Context, tx *sql.Tx, toMemoryID string, fromIDs
 	return nil
 }
 
+func ensureVerificationEvidenceTx(ctx context.Context, tx *sql.Tx, memoryID string) error {
+	var verifiedAt sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT verified_at FROM memories WHERE id = ?`, memoryID).Scan(&verifiedAt); err != nil {
+		return fmt.Errorf("read verified_at for %s: %w", RefusalArg("memory_id", memoryID), err)
+	}
+	if !verifiedAt.Valid || verifiedAt.String == "" {
+		return nil
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM memory_provenance
+		WHERE memory_id = ? AND verified_at IS NOT NULL AND verified_at != ''`, memoryID).Scan(&n); err != nil {
+		return fmt.Errorf("count verification evidence for %s: %w", RefusalArg("memory_id", memoryID), err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO memory_provenance
+			(memory_id, kind, agent, session_id, source_ref, confidence, observed_at, verified_at)
+		VALUES (?, 'verified', NULL, NULL, NULL, NULL, NULL, ?)`,
+		memoryID, verifiedAt.String,
+	); err != nil {
+		return fmt.Errorf("append inherited verification evidence for %s: %w", RefusalArg("memory_id", memoryID), err)
+	}
+	return nil
+}
+
 func uncarryRestoredSourcesTx(ctx context.Context, tx *sql.Tx, snapshotID string) error {
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM memory_provenance

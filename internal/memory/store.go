@@ -4604,6 +4604,9 @@ func absorbSourcesTx(ctx context.Context, tx *sql.Tx, projectID, id string, m, f
 	if err := fillReusedClaimsTx(ctx, tx, projectID, id, m, keptLive); err != nil {
 		return false, err
 	}
+	if err := ensureVerificationEvidenceTx(ctx, tx, id); err != nil {
+		return false, err
+	}
 	return stamped, nil
 }
 
@@ -5158,6 +5161,9 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 			return "", fmt.Errorf("insert memory: %w", err)
 		}
 		if err := carryEvidenceTx(ctx, tx, newID, claimedSourceIDs(folded)); err != nil {
+			return "", err
+		}
+		if err := ensureVerificationEvidenceTx(ctx, tx, newID); err != nil {
 			return "", err
 		}
 		return newID, nil
