@@ -137,6 +137,13 @@ var (
 
 // NearDuplicatePairsForProject returns near-duplicate pairs among consolidatable memories in a project.
 func (s *Store) NearDuplicatePairsForProject(ctx context.Context, projectID string) ([][2]string, bool, error) {
+	pairs, _, capped, err := s.NearDuplicatePairsForProjectLimited(ctx, projectID, 0)
+	return pairs, capped, err
+}
+
+// NearDuplicatePairsForProjectLimited returns near-duplicate pairs among consolidatable memories in a project.
+// When maxPairs > 0, at most maxPairs pairs are returned while total reports the full count.
+func (s *Store) NearDuplicatePairsForProjectLimited(ctx context.Context, projectID string, maxPairs int) ([][2]string, int, bool, error) {
 	rows, err := s.queryDB().QueryContext(ctx, `
 		SELECT `+memoryColumns+`
 		FROM memories
@@ -145,12 +152,12 @@ func (s *Store) NearDuplicatePairsForProject(ctx context.Context, projectID stri
 		LIMIT ?
 	`, projectID, maxNearDuplicateScanRows+1)
 	if err != nil {
-		return nil, false, fmt.Errorf("near duplicates: %w", err)
+		return nil, 0, false, fmt.Errorf("near duplicates: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	live, err := scanMemories(rows)
 	if err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 	truncated := false
 	if len(live) > maxNearDuplicateScanRows {
@@ -162,14 +169,15 @@ func (s *Store) NearDuplicatePairsForProject(ctx context.Context, projectID stri
 		tokens[i] = dedupTokenize(live[i].Content)
 	}
 	var out [][2]string
+	total := 0
 	for i := 0; i < len(live); i++ {
 		if err := ctx.Err(); err != nil {
-			return out, truncated, err
+			return out, total, truncated, err
 		}
 		for j := i + 1; j < len(live); j++ {
 			if j%64 == 0 {
 				if err := ctx.Err(); err != nil {
-					return out, truncated, err
+					return out, total, truncated, err
 				}
 			}
 			if !AreNearDuplicatesTokens(tokens[i], tokens[j]) {
@@ -179,10 +187,13 @@ func (s *Store) NearDuplicatePairsForProject(ctx context.Context, projectID stri
 			if a > b {
 				a, b = b, a
 			}
-			out = append(out, [2]string{a, b})
+			total++
+			if maxPairs <= 0 || len(out) < maxPairs {
+				out = append(out, [2]string{a, b})
+			}
 		}
 	}
-	return out, truncated, nil
+	return out, total, truncated, nil
 }
 
 // NearDuplicatePairs returns near-duplicate pairs among consolidatable memories.

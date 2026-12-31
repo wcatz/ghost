@@ -16,7 +16,7 @@ import (
 
 // TestHealthNearDuplicatesAlwaysListsGlobalUnderCap: _global has no
 // unattended consolidation path, so its pair line is never one the
-// per-project detail cap omits, even when ten other projects fill the list.
+// per-project detail cap omits, even when more projects than the scan cap have pairs.
 // The cap still holds the detail list at maxHealthNearDuplicateProjects.
 func TestHealthNearDuplicatesAlwaysListsGlobalUnderCap(t *testing.T) {
 	store, _ := testStoreWithPath(t)
@@ -58,8 +58,9 @@ func TestHealthNearDuplicatesAlwaysListsGlobalUnderCap(t *testing.T) {
 	}
 
 	out := ghostHealthText(t, srv)
-	if !strings.Contains(out, fmt.Sprintf("**Near duplicates:** %d live near-duplicate pair(s) across %d project(s)",
-		other+1, other+1)) {
+	wantHeader := fmt.Sprintf("**Near duplicates:** %d live near-duplicate pair(s) across %d project(s) (scanned %d of %d project(s))",
+		maxHealthNearDuplicateScanProjects, maxHealthNearDuplicateScanProjects, maxHealthNearDuplicateScanProjects, other+2)
+	if !strings.Contains(out, wantHeader) {
 		t.Fatalf("ghost_health near-duplicate header wrong:\n%s", out)
 	}
 	_, near, ok := strings.Cut(out, "**Near duplicates:**")
@@ -91,9 +92,9 @@ func TestHealthNearDuplicatesAlwaysListsGlobalUnderCap(t *testing.T) {
 	if details != maxHealthNearDuplicateProjects {
 		t.Errorf("near-duplicate detail lines = %d, want cap %d:\n%s", details, maxHealthNearDuplicateProjects, out)
 	}
-	wantMore := fmt.Sprintf("... and %d more project(s) with pairs", other+1-maxHealthNearDuplicateProjects)
-	if !strings.Contains(near, wantMore) {
-		t.Errorf("near-duplicate block missing %q:\n%s", wantMore, out)
+	wantCapped := fmt.Sprintf("_near-duplicate scan capped at %d projects; projects beyond the bound were not scanned", maxHealthNearDuplicateScanProjects)
+	if !strings.Contains(near, wantCapped) {
+		t.Errorf("near-duplicate block missing %q:\n%s", wantCapped, out)
 	}
 }
 
