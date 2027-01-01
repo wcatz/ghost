@@ -80,7 +80,7 @@ func TestCandidatesAsOfCannotResurrectARedactedCredential(t *testing.T) {
 	}
 	stampHistory(t, s, id, stamps...)
 
-	set, err := s.MemoriesAsOf(ctx, testProject, asOfAt(t, "2027-01-15 00:00:00"))
+	set, err := s.MemoriesAsOf(ctx, testProject, asOfAt(t, asOfStampBetween))
 	if err != nil {
 		t.Fatalf("MemoriesAsOf between the writes: %v", err)
 	}
@@ -215,10 +215,10 @@ func TestCandidatesAsOfAppliesDecayOnce(t *testing.T) {
 		content, created string
 		importance       float32
 	}{
-		{"zebra alpha overlays the archive", "2029-12-27 00:00:00", 1.0},
-		{"zebra bravo keeps the log fresh", "2030-01-01 00:00:00", 0.8},
-		{"zebra charlie ages on the long curve", "2029-06-15 00:00:00", 0.6},
-		{"zebra delta sits at the instant", "2030-01-01 00:00:00", 0.17},
+		{"zebra alpha overlays the archive", asOfStampBefore(t, 5), 1.0},
+		{"zebra bravo keeps the log fresh", asOfStampFarFuture, 0.8},
+		{"zebra charlie ages on the long curve", asOfStampBefore(t, 200), 0.6},
+		{"zebra delta sits at the instant", asOfStampFarFuture, 0.17},
 	}
 	ids := make([]string, len(seeds))
 	for i, sd := range seeds {
@@ -430,7 +430,7 @@ func TestCandidatesAsOfReportsAPreV17MemoryAsUnrecorded(t *testing.T) {
 func TestCandidatesAsOfKeepsALiveSupersedeEdgeWhenAnotherIsWithdrawn(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	at := asOfAt(t, "2030-01-01 00:00:00")
+	at := asOfAt(t, asOfStampFarFuture)
 
 	target, err := s.Create(ctx, testProject, Memory{
 		Category: "preference", Content: "checkpoint interval target", Source: "manual", Importance: 0.9,
@@ -460,7 +460,7 @@ func TestCandidatesAsOfKeepsALiveSupersedeEdgeWhenAnotherIsWithdrawn(t *testing.
 		t.Fatalf("invalidate sourceB: %v", err)
 	}
 
-	row := asOfContentByID(t, mustAsOf(t, s, "2030-01-01 00:00:00"))[target]
+	row := asOfContentByID(t, mustAsOf(t, s, asOfStampFarFuture))[target]
 	if row.SupersededBy != sourceA {
 		t.Errorf("SupersededBy at T = %q, want %s: the live edge from %s survives the withdrawal of %s's edge", row.SupersededBy, sourceA, sourceA, sourceB)
 	}
@@ -502,7 +502,7 @@ func TestCandidatesAsOfKeepsALiveSupersedeEdgeWhenAnotherIsWithdrawn(t *testing.
 func TestCandidatesAsOfDemotesTargetForAnyCoPresentLiveSuperseder(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	at := asOfAt(t, "2030-01-01 00:00:00")
+	at := asOfAt(t, asOfStampFarFuture)
 
 	target, err := s.Create(ctx, testProject, Memory{
 		Category: "fact", Content: "checkpoint interval target", Source: "manual", Importance: 0.9,
@@ -571,7 +571,7 @@ func TestCandidatesAsOfDemotesTargetForAnyCoPresentLiveSuperseder(t *testing.T) 
 func TestCandidatesAsOfIgnoresScopeConflictingSuperseder(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	at := asOfAt(t, "2030-01-01 00:00:00")
+	at := asOfAt(t, asOfStampFarFuture)
 
 	target, err := s.Create(ctx, testProject, Memory{
 		Category: "fact", Content: "checkpoint interval target", Source: "manual", Importance: 0.9,

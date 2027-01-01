@@ -13,24 +13,34 @@ import (
 // API, and the read decides "not yet created" by comparing it against the
 // request's instant. A stamp in the past would therefore make every fixture
 // read as a memory created after T, and the tests would be measuring the
-// wrong thing.
-const (
-	asOfStampSave    = "2027-01-01 00:00:00"
-	asOfStampRewrite = "2027-02-01 00:00:00"
-	asOfStampLate    = "2027-03-01 00:00:00"
+// wrong thing. They are derived from the run's clock rather than fixed dates so
+// they stay ahead of that clock on every run.
+var (
+	asOfBaseTime     = time.Now().UTC().Truncate(time.Second).Add(24 * time.Hour)
+	asOfStampSave    = asOfBaseTime.Format(StoredStampLayout)
+	asOfStampRewrite = asOfBaseTime.Add(24 * time.Hour).Format(StoredStampLayout)
+	asOfStampBetween = asOfBaseTime.Add(36 * time.Hour).Format(StoredStampLayout)
+	asOfStampLate    = asOfBaseTime.Add(48 * time.Hour).Format(StoredStampLayout)
 	// asOfStampFarFuture is past every stamp above, so an as_of read at it can
 	// only see the newest version of everything: the state the store is in now.
-	asOfStampFarFuture = "2030-01-01 00:00:00"
+	asOfStampFarFuture = asOfBaseTime.Add(7 * 24 * time.Hour).Format(StoredStampLayout)
 )
 
 // asOfAt parses one of the stamps above into the instant a read is asked for.
 func asOfAt(t *testing.T, stamp string) time.Time {
 	t.Helper()
-	parsed, err := time.Parse("2006-01-02 15:04:05", stamp)
+	parsed, err := time.Parse(StoredStampLayout, stamp)
 	if err != nil {
 		t.Fatalf("parse as_of stamp %q: %v", stamp, err)
 	}
 	return parsed
+}
+
+// asOfStampBefore returns the far-future stamp shifted back by days, for a
+// fixture row whose created_at must sit before a read at that stamp.
+func asOfStampBefore(t *testing.T, days int) string {
+	t.Helper()
+	return asOfAt(t, asOfStampFarFuture).AddDate(0, 0, -days).Format(StoredStampLayout)
 }
 
 // stampHistory moves a memory's history rows onto the given instants, oldest
@@ -392,10 +402,10 @@ func mustAsOf(t *testing.T, s *Store, stamp string) *AsOfSet {
 }
 
 // asOfStampSaveOrLater is a compile-time reminder that the stamps above are the
-// only ones these fixtures may use: they are all in the future relative to a test
-// run, because created_at is stamped by SQLite at write time and cannot be
-// backdated through any public API.
-var _ = []string{asOfStampSave, asOfStampRewrite, asOfStampLate, asOfStampFarFuture}
+// only ones these fixtures may use: they are all derived to stay in the future
+// relative to a test run, because created_at is stamped by SQLite at write time
+// and cannot be backdated through any public API.
+var _ = []string{asOfStampSave, asOfStampRewrite, asOfStampBetween, asOfStampLate, asOfStampFarFuture}
 
 // TestMemoriesAsOfOnAStoreBehindTheTierColumnStillReads: the historical reader
 // runs on handles that cannot migrate. `ghost context --as-of` opens the store

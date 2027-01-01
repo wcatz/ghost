@@ -1172,9 +1172,10 @@ func redundantVersionCount(t *testing.T, s *Store, memoryID string) int {
 // The read instant is BETWEEN the reflects, and that is the whole arrangement. An
 // as_of read names the newest version at or before the instant asked for, so a read
 // at the far future names the memory's newest version — which no guard in this file
-// will remove, and so a read there proves nothing. Reading at 2027-02-15 names the
-// SECOND reflect, which the repair does remove, and the pair of reads is what shows
-// the difference: the same question, the same content, a different version named.
+// will remove, and so a read there proves nothing. Reading between the reflects
+// names the SECOND reflect, which the repair does remove, and the pair of reads is
+// what shows the difference: the same question, the same content, a different
+// version named.
 //
 // A RETIRED memory is excluded from the repair instead, and that is a different
 // answer for a different reason: with no `memories` row, asOfCreatedAt falls back to
@@ -1184,14 +1185,12 @@ func TestCompactingRedundantVersionsLeavesTheAsOfStateAlone(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	const content = "a memory whose history is mostly the same version"
-	// Three future instants the read is placed between. They are in the future
-	// because `memories.created_at` cannot be backdated, so a fixture that wants an
-	// as_of read to land on a version has to put the versions after now; the run's
-	// bound is widened to reach them, on purpose.
-	const (
-		readBetween = "2027-02-15 00:00:00"
-		lastReflect = "2027-03-01 00:00:00"
-	)
+	// Three future instants the read is placed between. They are derived from the
+	// run's clock because `memories.created_at` cannot be backdated, so a fixture
+	// that wants an as_of read to land on a version has to put the versions after
+	// now; the run's bound is widened to reach them, on purpose.
+	readBetween := asOfStampBetween
+	lastReflect := asOfStampLate
 	id := mustSave(t, s, content)
 	// The restatements, one per instant so the read has versions to choose between
 	// and the run has rows spread across the side of the bound it removes.
