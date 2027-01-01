@@ -125,15 +125,18 @@ func projectContextNoticeReserve(cut, pinned, budget int, items []assemble.Item,
 	return len(notice)
 }
 
-func projectContextMemoryMeasure(projectID string, ownLimit, globalLimit, budget int) func([]assemble.Item, *assemble.Trace) int {
+func projectContextMemoryMeasure(projectID string, ownLimit, globalLimit, budget int, decisions []memory.Decision, learned string) func([]assemble.Item, *assemble.Trace) int {
 	return func(items []assemble.Item, trace *assemble.Trace) int {
 		ownM, globalsM := projectContextSplit(items)
 		ownLineM, foldedOwnM, globalLineM := projectContextPinnedLines(assemble.Result{Trace: trace}, projectID, ownM, globalsM, ownLimit, globalLimit)
 		var p []responsePart
 		p = append(p, responseItemSection(responsePartsLen(p), memorySectionHeading, ownM, ownLineM)...)
+		hasMemoryRows := len(items) > 0
+		fixed := projectContextFixedParts(decisions, learned, hasMemoryRows)
+		p = append(p, fixed...)
 		p = append(p, responseItemSection(responsePartsLen(p), globalSectionHeading, globalsM, foldedOwnM+globalLineM)...)
 		n := responsePartsLen(p)
-		if len(items) > 0 {
+		if hasMemoryRows {
 			n += len(dataDelimiterFraming)
 		}
 		cut, pinned := assemblerBudgetCuts(trace)
@@ -141,7 +144,7 @@ func projectContextMemoryMeasure(projectID string, ownLimit, globalLimit, budget
 	}
 }
 
-func (s *Server) projectContextResourceMemories(ctx context.Context, projectID string, limit, maxBytes int) (assemble.Result, error) {
+func (s *Server) projectContextResourceMemories(ctx context.Context, projectID string, limit, maxBytes int, decisions []memory.Decision, learned string) (assemble.Result, error) {
 	var b assemble.Budget
 	if projectID == memory.GlobalProjectID {
 		b = projectContextOwnBudget(projectID, limit)
@@ -153,7 +156,7 @@ func (s *Server) projectContextResourceMemories(ctx context.Context, projectID s
 		globalLimit = limit
 	}
 	b.MaxBytes = projectContextFitCap(maxBytes)
-	b.Measure = projectContextMemoryMeasure(projectID, limit, globalLimit, b.MaxBytes)
+	b.Measure = projectContextMemoryMeasure(projectID, limit, globalLimit, b.MaxBytes, decisions, learned)
 	return assembleProjectContextTo(ctx, s, assemble.Request{ProjectID: projectID, Budget: b})
 }
 

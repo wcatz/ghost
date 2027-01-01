@@ -292,3 +292,106 @@ func TestProjectContextToolWithAnUnknownProjectIDStaysWithinBudget(t *testing.T)
 		})
 	}
 }
+
+func TestProjectContextResourceMeasureAccountsForFixedSections(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	projectID := "abc123"
+	if err := store.EnsureProject(ctx, projectID, projectID, ""); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	if err := store.EnsureProject(ctx, memory.GlobalProjectID, memory.GlobalProjectID, "global"); err != nil {
+		t.Fatalf("EnsureProject global: %v", err)
+	}
+	learned := strings.Repeat("L", 8050)
+	if err := store.UpdateLearnedContext(ctx, projectID, learned, "summary"); err != nil {
+		t.Fatalf("UpdateLearnedContext: %v", err)
+	}
+	for i := 0; i < 20; i++ {
+		content := fmt.Sprintf("project memory %02d %s", i, strings.Repeat("p", 250))
+		if _, _, _, err := store.Upsert(ctx, projectID, "fact", content, "mcp", 0.5, nil); err != nil {
+			t.Fatalf("Upsert project: %v", err)
+		}
+	}
+	for i := 0; i < 15; i++ {
+		content := fmt.Sprintf("global memory %02d %s", i, strings.Repeat("g", 250))
+		if _, _, _, err := store.Upsert(ctx, memory.GlobalProjectID, "fact", content, "mcp", 0.5, nil); err != nil {
+			t.Fatalf("Upsert global: %v", err)
+		}
+	}
+
+	srv := New(store, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})), "test")
+
+	memRes, err := srv.projectContextResourceMemories(ctx, projectID, 20, 16000, nil, learned)
+	if err != nil {
+		t.Fatalf("projectContextResourceMemories: %v", err)
+	}
+	text, err := srv.buildProjectContext(ctx, projectID, "", 16000)
+	if err != nil {
+		t.Fatalf("buildProjectContext: %v", err)
+	}
+	if len(text) > 16000 {
+		t.Fatalf("rendered answer is %d bytes, want <= 16000", len(text))
+	}
+	renderedRows := strings.Count(text, "\n- [")
+	if len(memRes.Items) > renderedRows {
+		t.Fatalf("assembler admitted %d memory rows but the rendered answer kept only %d (%d bytes); fixed sections were omitted from the byte measure",
+			len(memRes.Items), renderedRows, len(text))
+	}
+}
+
+func TestProjectContextResourceMeasureMatchesRenderOrderWithEmptyOwnSection(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	projectID := memory.GlobalProjectID
+	if err := store.EnsureProject(ctx, projectID, projectID, "global"); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	learned := strings.Repeat("L", 200)
+	if err := store.UpdateLearnedContext(ctx, projectID, learned, "summary"); err != nil {
+		t.Fatalf("UpdateLearnedContext: %v", err)
+	}
+	for i := 0; i < 15; i++ {
+		content := fmt.Sprintf("global memory %02d %s", i, strings.Repeat("g", 250))
+		if _, _, _, err := store.Upsert(ctx, projectID, "fact", content, "mcp", 0.5, nil); err != nil {
+			t.Fatalf("Upsert global: %v", err)
+		}
+	}
+
+	srv := New(store, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})), "test")
+	learnedText, err := store.GetLearnedContext(ctx, projectID)
+	if err != nil {
+		t.Fatalf("GetLearnedContext: %v", err)
+	}
+	decisions, err := store.LiveDecisions(ctx, projectID, 5)
+	if err != nil {
+		t.Fatalf("LiveDecisions: %v", err)
+	}
+	memRes, err := srv.projectContextResourceMemories(ctx, projectID, 20, 16000, decisions, learnedText)
+	if err != nil {
+		t.Fatalf("projectContextResourceMemories: %v", err)
+	}
+
+	ownM, globalsM := projectContextSplit(memRes.Items)
+	ownLineM, foldedOwnM, globalLineM := projectContextPinnedLines(memRes, projectID, ownM, globalsM, 20, 20)
+	hasMemoryRows := len(memRes.Items) > 0
+
+	// Render order: own, fixed, global.
+	var render []responsePart
+	render = append(render, responseItemSection(responsePartsLen(render), memorySectionHeading, ownM, ownLineM)...)
+	fixed := projectContextFixedParts(decisions, learnedText, hasMemoryRows)
+	render = append(render, fixed...)
+	render = append(render, responseItemSection(responsePartsLen(render), globalSectionHeading, globalsM, foldedOwnM+globalLineM)...)
+	want := responsePartsLen(render)
+	if hasMemoryRows {
+		want += len(dataDelimiterFraming)
+	}
+
+	measure := projectContextMemoryMeasure(projectID, 20, 20, 16000, decisions, learnedText)
+	got := measure(memRes.Items, memRes.Trace)
+	cut, pinned := assemblerBudgetCuts(memRes.Trace)
+	reserve := projectContextNoticeReserve(cut, pinned, 16000, memRes.Items, "")
+	if got-reserve != want {
+		t.Fatalf("measure structural bytes=%d render bytes=%d (diff=%d): measure order does not match render order", got-reserve, want, got-reserve-want)
+	}
+}

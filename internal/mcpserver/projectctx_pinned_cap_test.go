@@ -138,7 +138,7 @@ func TestProjectContextResourceAndGlobalResourceByteFit(t *testing.T) {
 
 	srv := New(st, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
 	ctx := context.Background()
-	res, err := srv.projectContextResourceMemories(ctx, "vproj", projectContextMemoriesCap, srv.searchResponseCap())
+	res, err := srv.projectContextResourceMemories(ctx, "vproj", projectContextMemoriesCap, srv.searchResponseCap(), nil, "")
 	if err != nil {
 		t.Fatalf("projectContextResourceMemories: %v", err)
 	}
@@ -539,7 +539,7 @@ func TestProjectContextResourceKeepsGuaranteedGlobalPinsWhenPinsExceedByteBudget
 
 	srv := New(st, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
 	ctx := context.Background()
-	res, err := srv.projectContextResourceMemories(ctx, "vproj", projectContextMemoriesCap, 11000)
+	res, err := srv.projectContextResourceMemories(ctx, "vproj", projectContextMemoriesCap, 11000, nil, "")
 	if err != nil {
 		t.Fatalf("projectContextResourceMemories: %v", err)
 	}
