@@ -4473,7 +4473,7 @@ func raiseReusedRetentionTx(ctx context.Context, tx *sql.Tx, projectID, id strin
 	return true, nil
 }
 
-func fillReusedClaimsTx(ctx context.Context, tx *sql.Tx, projectID, id string, m Memory, keptLive map[string]bool) error {
+func fillReusedClaimsTx(ctx context.Context, tx *sql.Tx, projectID, id string, m Memory, keptLive map[string]bool) (bool, error) {
 	others := make([]string, 0, len(claimedSourceIDs(m)))
 	for _, replaced := range claimedSourceIDs(m) {
 		if replaced != "" && replaced != id {
@@ -4485,7 +4485,7 @@ func fillReusedClaimsTx(ctx context.Context, tx *sql.Tx, projectID, id string, m
 		var err error
 		inherited, err = inheritedClaims(ctx, tx, projectID, Memory{ReplacesIDs: others}, keptLive)
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 
@@ -4497,7 +4497,7 @@ func fillReusedClaimsTx(ctx context.Context, tx *sql.Tx, projectID, id string, m
 	sessionStated := m.SessionID != ""
 	hasStated := windowStated || sourceRefStated || verifiedStated || confidenceStated || agentStated || sessionStated
 	if !hasStated && inherited == (rowClaims{}) {
-		return nil
+		return false, nil
 	}
 
 	sourceRef := inherited.sourceRef
@@ -4505,23 +4505,23 @@ func fillReusedClaimsTx(ctx context.Context, tx *sql.Tx, projectID, id string, m
 		refs := append([]string(nil), decisionRefsInSourceRef(inherited.sourceRef)...)
 		var own sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT source_ref FROM memories WHERE id = ?`, id).Scan(&own); err != nil {
-			return fmt.Errorf("read the reused memory's source_ref: %w", err)
+			return false, fmt.Errorf("read the reused memory's source_ref: %w", err)
 		}
 		refs = append(refs, decisionRefsInSourceRef(own.String)...)
 		var err error
 		sourceRef, err = boundedDecisionRefs(m.SourceRef, refs)
 		if err != nil {
-			return err
+			return false, err
 		}
 	} else {
 		var own sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT source_ref FROM memories WHERE id = ?`, id).Scan(&own); err != nil {
-			return fmt.Errorf("read the reused memory's source_ref: %w", err)
+			return false, fmt.Errorf("read the reused memory's source_ref: %w", err)
 		}
 		if own.String != "" {
 			var err error
 			if sourceRef, err = boundedDecisionRefs(own.String, decisionRefsInSourceRef(inherited.sourceRef)); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
@@ -4572,9 +4572,9 @@ func fillReusedClaimsTx(ctx context.Context, tx *sql.Tx, projectID, id string, m
 		sessionStated, nullIfEmpty(sessionID), nullIfEmpty(inherited.sessionID),
 		sourceRefStated, nullIfEmpty(sourceRef), nullIfEmpty(sourceRef),
 		id); err != nil {
-		return fmt.Errorf("fill the reused memory's claims: %w", err)
+		return false, fmt.Errorf("fill the reused memory's claims: %w", err)
 	}
-	return nil
+	return verifiedStated || inherited.verifiedAt != nil, nil
 }
 
 func markReusedSuccessorSourceTx(ctx context.Context, tx *sql.Tx, id string, m Memory, consumed map[string]bool) (bool, error) {
@@ -4601,8 +4601,14 @@ func absorbSourcesTx(ctx context.Context, tx *sql.Tx, projectID, id string, m, f
 	if err := carryEvidenceTx(ctx, tx, id, claimedSourceIDs(folded)); err != nil {
 		return false, err
 	}
-	if err := fillReusedClaimsTx(ctx, tx, projectID, id, m, keptLive); err != nil {
+	verifiedProvided, err := fillReusedClaimsTx(ctx, tx, projectID, id, m, keptLive)
+	if err != nil {
 		return false, err
+	}
+	if verifiedProvided {
+		if err := ensureVerificationEvidenceTx(ctx, tx, id); err != nil {
+			return false, err
+		}
 	}
 	return stamped, nil
 }
@@ -5159,6 +5165,11 @@ func (s *Store) ReplaceNonManual(ctx context.Context, projectID string, memories
 		}
 		if err := carryEvidenceTx(ctx, tx, newID, claimedSourceIDs(folded)); err != nil {
 			return "", err
+		}
+		if claims.verifiedAt != nil {
+			if err := ensureVerificationEvidenceTx(ctx, tx, newID); err != nil {
+				return "", err
+			}
 		}
 		return newID, nil
 	}

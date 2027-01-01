@@ -284,12 +284,13 @@ func TestEveryVerifiedAtMentionIsClassified(t *testing.T) {
 	// tables a restore reads back, and the evidence table's own copies. Here so a
 	// new one is a decision rather than an omission.
 	snapshotSide := map[string]bool{
-		"evidence.go:appendEvidenceTx":          true,
-		"evidence.go:carryEvidenceTx":           true,
-		"evidence.go:importEvidenceTx":          true,
-		"evidence.go:restoreSnapshotEvidenceTx": true,
-		"portable.go:portableEvidence":          true,
-		"store.go:snapshotReplaceableTx":        true, // memory_snapshots + memory_snapshot_evidence, shared by ReplaceNonManual and FoldRows
+		"evidence.go:appendEvidenceTx":             true,
+		"evidence.go:carryEvidenceTx":              true,
+		"evidence.go:ensureVerificationEvidenceTx": true, // reads memory verified_at and appends a verification evidence row when one is missing
+		"evidence.go:importEvidenceTx":             true,
+		"evidence.go:restoreSnapshotEvidenceTx":    true,
+		"portable.go:portableEvidence":             true,
+		"store.go:snapshotReplaceableTx":           true, // memory_snapshots + memory_snapshot_evidence, shared by ReplaceNonManual and FoldRows
 	}
 	// migrations, readers, and the two functions the body scan cannot see.
 	//
