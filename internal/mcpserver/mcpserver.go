@@ -3594,7 +3594,7 @@ func (s *Server) buildProjectContext(ctx context.Context, projectID, asked strin
 		if err != nil {
 			return "", fmt.Errorf("get learned context for %s: %w", memory.RefusalArg("project_id", projectID), err)
 		}
-		memories, err = s.projectContextResourceMemories(ctx, projectID, projectContextMemoriesCap, budget)
+		memories, err = s.projectContextResourceMemories(ctx, projectID, projectContextMemoriesCap, budget, decisions, learned)
 		if err != nil {
 			return "", fmt.Errorf("get memories for %s: %w", memory.RefusalArg("project_id", projectID), err)
 		}

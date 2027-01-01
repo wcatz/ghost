@@ -163,7 +163,7 @@ func TestProjectContextResourceByteFitCountsDelimiterNote(t *testing.T) {
 	memoryOnly := len(section)
 	srv.searchMaxBytes = memoryOnly + 10
 
-	res, err := srv.projectContextResourceMemories(ctx, "vproj", projectContextMemoriesCap, srv.searchResponseCap())
+	res, err := srv.projectContextResourceMemories(ctx, "vproj", projectContextMemoriesCap, srv.searchResponseCap(), nil, "")
 	if err != nil {
 		t.Fatalf("projectContextResourceMemories: %v", err)
 	}
