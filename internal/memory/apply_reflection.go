@@ -423,6 +423,11 @@ func (s *Store) returnCandidateToProjectTx(ctx context.Context, tx *sql.Tx, proj
 		if err := appendHistoryForIDsTx(ctx, tx, deleteIDs, phaseDelete, Provenance{}); err != nil {
 			return Memory{}, err
 		}
+		for _, rid := range deleteIDs {
+			if err := linkSuccessorTx(ctx, tx, rid, id); err != nil {
+				return Memory{}, err
+			}
+		}
 		stmt, err := tx.PrepareContext(ctx, `DELETE FROM memories WHERE id = ? AND project_id = ?`)
 		if err != nil {
 			return Memory{}, fmt.Errorf("prepare delete replaced memory: %w", err)
