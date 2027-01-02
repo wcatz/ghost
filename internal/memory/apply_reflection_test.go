@@ -642,3 +642,81 @@ func TestApplyReflectionProtectsIDsWithoutEmissions(t *testing.T) {
 		}
 	})
 }
+
+func TestApplyReflectionGlobalOnlyFallbackLinksDeleteSuccessor(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		trigger string
+	}{
+		{
+			name: "ensure global fails",
+			trigger: `
+				CREATE TRIGGER fail_global_project BEFORE INSERT ON projects
+				WHEN NEW.id = '_global'
+				BEGIN SELECT RAISE(ABORT, 'injected global project failure'); END
+			`,
+		},
+		{
+			name: "direct promotion fails",
+			trigger: `
+				CREATE TRIGGER fail_global_insert BEFORE INSERT ON memories
+				WHEN NEW.project_id = '_global'
+				BEGIN SELECT RAISE(ABORT, 'injected global insert failure'); END
+			`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStore(t)
+			source, err := s.Create(ctx, testProject, reflectionMemory("fact", "old project memory"))
+			if err != nil {
+				t.Fatalf("create source: %v", err)
+			}
+			if _, err := s.db.ExecContext(ctx, tc.trigger); err != nil {
+				t.Fatalf("create trigger: %v", err)
+			}
+
+			_, promoted, kept, _, _, _, _, _, err := s.ApplyReflection(ctx, testProject, nil,
+				[]Memory{{Category: "fact", Content: "global candidate", Source: "reflection", Importance: 0.7, Tags: []string{}, ReplacesIDs: []string{source}}},
+				"", true, nil, nil)
+			if err != nil {
+				t.Fatalf("ApplyReflection: %v", err)
+			}
+			if promoted != 0 || len(kept) != 1 {
+				t.Fatalf("promoted=%d kept=%d, want 0/1 fallback result", promoted, len(kept))
+			}
+			if rowExists(t, s, source) {
+				t.Fatalf("source %s still exists after fallback replacement", source)
+			}
+
+			history, err := s.MemoryHistory(ctx, source, 10)
+			if err != nil {
+				t.Fatalf("MemoryHistory: %v", err)
+			}
+			var deleteEntry *HistoryEntry
+			for i := range history {
+				if history[i].Phase == phaseDelete {
+					deleteEntry = &history[i]
+					break
+				}
+			}
+			if deleteEntry == nil {
+				t.Fatalf("no delete history entry for %s: %+v", source, history)
+			}
+			if deleteEntry.RelatedID == "" {
+				t.Fatalf("delete history related_id is empty, want successor id: %+v", deleteEntry)
+			}
+
+			projectRows, err := s.GetAll(ctx, testProject, -1)
+			if err != nil {
+				t.Fatalf("GetAll: %v", err)
+			}
+			if len(projectRows) != 1 {
+				t.Fatalf("project rows = %+v, want 1 successor", projectRows)
+			}
+			if deleteEntry.RelatedID != projectRows[0].ID {
+				t.Fatalf("delete related_id = %q, want successor %q", deleteEntry.RelatedID, projectRows[0].ID)
+			}
+		})
+	}
+}
