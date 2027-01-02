@@ -387,6 +387,7 @@ func (s *Store) returnCandidateToProjectTx(ctx context.Context, tx *sql.Tx, proj
 		Provenance: provenanceFromMemory(m),
 		Scope:      scope,
 		Retention:  tier,
+		Validity:   Validity{ValidFrom: m.ValidFrom, ValidUntil: m.ValidUntil, VerifiedAt: m.VerifiedAt},
 	})
 	if err != nil {
 		return Memory{}, err
