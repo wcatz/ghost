@@ -1724,6 +1724,7 @@ func (s *Server) registerTools() {
 			}
 			inScope := set.Live()
 			live, decisions := partitionInvalidAt(inScope, *asOf)
+			validityNotes := asOfValidityUnparseableNotes(inScope, *asOf)
 			withheldAtT := len(inScope) - len(live)
 			totalPinned := make(map[string]int)
 			for _, r := range live {
@@ -1756,6 +1757,9 @@ func (s *Server) registerTools() {
 					ordered = append(append(ordered, own...), globals...)
 				}
 				if note := set.UnknownNote(); note != "" {
+					out = append(out, responsePart{text: "\n" + note + "\n"})
+				}
+				for _, note := range validityNotes {
 					out = append(out, responsePart{text: "\n" + note + "\n"})
 				}
 				if len(inScope) > 0 {
@@ -3871,6 +3875,17 @@ func renderMemoryLines(memories []memory.Memory, asOf *time.Time, withProject bo
 			sourceLabelForMemory(m), supersededLabel, assemble.Data(m.Content)))
 	}
 	return lines
+}
+
+func asOfValidityUnparseableNotes(rows []memory.AsOfRow, t time.Time) []string {
+	var notes []string
+	for _, r := range rows {
+		_, unreadable := memory.ValidityState(r.ValidFrom, r.ValidUntil, r.VerifiedAt, t)
+		for _, raw := range unreadable {
+			notes = append(notes, fmt.Sprintf("validity_unparseable: row %s has a validity value Ghost cannot read (%s), treated as unset", assemble.ShortID(r.ID), assemble.Data(raw)))
+		}
+	}
+	return notes
 }
 
 func partitionInvalidAt(rows []memory.AsOfRow, t time.Time) ([]memory.AsOfRow, []assemble.Decision) {
