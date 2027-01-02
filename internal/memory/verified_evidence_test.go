@@ -279,6 +279,9 @@ func TestEveryVerifiedAtMentionIsClassified(t *testing.T) {
 		// from the sources merged into it. Its caller carries those sources'
 		// evidence (carryEvidenceTx) in the same transaction, as the fresh insert does.
 		"store.go:fillReusedClaimsTx": true,
+		// Returns a global-only candidate to the project when promotion cannot
+		// proceed; the upsert writes the memory row with the candidate validity.
+		"apply_reflection.go:returnCandidateToProjectTx": true,
 	}
 	// snapshotSide touches a verified_at that is not a memory row: the snapshot
 	// tables a restore reads back, and the evidence table's own copies. Here so a
